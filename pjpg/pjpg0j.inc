@@ -44,7 +44,6 @@ struct pjpg0 : cinfo {
   uint f_stop_at_soi2;
   uint err_code;
   uint fatal_code;
-  uint f_exif_soft;
   const char* err_msg;
   uint n_err;
   uint n_warn;
@@ -74,8 +73,7 @@ struct pjpg0 : cinfo {
     if( fatal_code==0 && code!=E_BADEXIF ) fatal_code=code;
     pf( "ERROR [tag %02X]: %s\n", tag_id, msg );
   }
-  uint fatal_for_decoding( void ) { return f_exif_soft ? fatal_code : err_code && (err_code!=E_BADEXIF); }
-  uint ends_in_error( void ) { return f_exif_soft ? fatal_code : err_code; }
+  uint fatal_for_decoding( void ) { return fatal_code; }
   byte pr( uint c ) { return ((c>=0x20) && (c<=0x7E)) ? byte(c) : byte('.'); }
   __attribute__((format(printf,2,3)))
   void pf( const char* fmt, ... ) {

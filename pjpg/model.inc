@@ -231,10 +231,6 @@ struct Model : tc_rc<f_DEC> {
   u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
   bool rated_;   // its rates (the trainer's first round: them alone)
-  bool lsp_;     // (version 108) ls's trained start (an older archive: its plain start)
-  bool eb_v130_;  // (version 130 alone, not 131) edges coded place by place: ed's start jp_ed130, ja_ed130
-  bool ct_v134_;  // (version 134) the 7x7 count's first question whether it is 2^k or more (JModel::etree()): nz's start jp_nz, older archives' jp_nz133
-  bool zx_v151_;  // (version 151) the values' closed forms, and edge values and DCs by each of their predictions (JModel::code_plane()): ed's and dc's start jp_ed, jp_dc, older archives' jp_ed150, jp_dc150
   bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
   MatchModel mb_;
@@ -251,14 +247,9 @@ struct Model : tc_rc<f_DEC> {
   // (version 118) a progressive AC scan's end-of-band decisions (kSdEob):
   // one adaptive probability each of 16 contexts (the rule, the scan's
   // kind, the last two decisions), P(1) in 22 bits and how many it has
-  // seen (to kSdLim), not sd's model; sd_v118_ false decompressing an
-  // older archive
+  // seen (to kSdLim), not sd's model
   u32 sdp_[16];
   u16 sdn_[16];
-  bool sd_v118_;
-  // (version 119) bin's counters' slots fewer for an input holding a JPEG
-  // (bm_fam::kSlotMinJ); false decompressing an older archive
-  bool bs_v119_;
   static const int kSdLim = 255;
   // (version 80) bin's records (byte(), word_add()): the last four places
   // of each byte value (rcp_[0] the latest), the record length found
@@ -279,7 +270,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false, lsp_ = true, eb_v130_ = false, ct_v134_ = true, zx_v151_ = true;
+    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -293,8 +284,6 @@ struct Model : tc_rc<f_DEC> {
     wpos_ = 0, wnd_ = 1;
     memset(sd_hist_, 0, sizeof sd_hist_);
     for (int i = 0; i < 16; i++) sdp_[i] = 1u << 21, sdn_[i] = 0;
-    sd_v118_ = true;
-    bs_v119_ = true;
     memset(rcp_, 0, sizeof rcp_);
     rlen_ = rcand_ = 0, rcnt_ = 0;
     nbin_ = 64;  // (the window's 64 zeros)
@@ -361,28 +350,6 @@ struct Model : tc_rc<f_DEC> {
   // the tables, mapped, as the run starts; primed, the mixers' and the
   // fits' trained weights (prior.inc) in place of their plain start, and
   // the mixers' rates of that start (prime(); else rates() of the plain one)
-  // (version 130) ed's trained start, an archive of version 130's alone:
-  // learnt for edges coded place by place (JModel::code_block()), jp_ed (or
-  // jp_ed150) and ja_ed other archives'
-  template <class V>
-  static void vprime130(V&) {}
-  void vprime130(decltype(v_ed)& v) {
-    if (eb_v130_) v.prime(jp_ed130), v.prime_apm(ja_ed130);
-  }
-  // (version 134) nz's trained start, an archive of version 134's on: learnt
-  // with the 7x7 count's escape questions (JModel::etree()), the tree's
-  // nodes reached otherwise; jp_nz133 older archives' (version 133's, its
-  // rows of nodes 64 to 71 node 1's: none reached)
-  template <class F, class T>
-  static const T& fprime134(F&, const T& t) { return t; }
-  const decltype(jp_nz)& fprime134(decltype(f_nz)&, const decltype(jp_nz)& t) const { return ct_v134_ ? t : jp_nz133; }
-  // (version 151) ed's and dc's mixers, learnt with their predictions as
-  // the last four inputs (jv_fam::forms()); jp_ed150 and jp_dc150 older
-  // archives' (versions 100 to 150's), the APMs' start both's
-  template <class F, class T>
-  static const T& vprime151(F&, const T& t) { return t; }
-  const decltype(jp_ed)& vprime151(decltype(v_ed)&, const decltype(jp_ed)& t) const { return zx_v151_ ? t : jp_ed150; }
-  const decltype(jp_dc)& vprime151(decltype(v_dc)&, const decltype(jp_dc)& t) const { return zx_v151_ ? t : jp_dc150; }
   void start(bool primed) {
     primed_ = rated_ = primed;
 #ifdef PJ_PRIOR_PLAIN
@@ -396,13 +363,13 @@ struct Model : tc_rc<f_DEC> {
 #define H_MAP(F)                                                                       \
   if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
   f_##F.wire(t_##F, rco_);                                                             \
-  if (primed_) f_##F.prime(fprime134(f_##F, jp_##F)); else f_##F.rates(rated_);     \
+  if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                       \
   H_SNAP(f_##F)
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
-  if (primed_) v_##F.prime(vprime151(v_##F, jp_##F)), v_##F.prime_apm(ja_##F), vprime130(v_##F); \
+  if (primed_) v_##F.prime(jp_##F), v_##F.prime_apm(ja_##F);                         \
   else v_##F.rates(rated_);                                                          \
   H_SNAP(v_##F)
     PJ_VMAIN(H_VMAP)
@@ -415,16 +382,9 @@ struct Model : tc_rc<f_DEC> {
   }
   // the lossless family's table, mixers and APMs, mapped (once) as the first
   // lossless image starts: an archive of JPEG images never takes their
-  // memory (version 72's selectors made them 0.7 MB). Its trained start
-  // from version 108 (lsp_)
+  // memory (version 72's selectors made them 0.7 MB)
   void vll_map() {
     if (t_ls) return;
-#undef H_VMAP
-#define H_VMAP(F)                                                                    \
-  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
-  if (primed_ && lsp_) v_##F.prime(jp_##F), v_##F.prime_apm(ja_##F);                 \
-  else v_##F.rates(rated_);                                                          \
-  H_SNAP(v_##F)
     PJ_VLL(H_VMAP)
 #undef H_VMAP
 #define H_HUGE(F) v_##F.unpack(), tc_huge(t_##F);
@@ -488,12 +448,11 @@ struct Model : tc_rc<f_DEC> {
   // (n, compressing; decompressing, 0), 10 to 25, as 4 bits as they are.
   // The byte model's tables are sized by it: the counters' slots and the
   // match model's hash, so that a small input touches few pages. Then
-  // (version 32: meta 0 or 1, the compressor's; before it, -1) a bit as it
-  // is: whether the match model starts with metadata's text too (prime());
-  // then (version 34: iccp, the same) whether it starts with the known ICC
-  // profiles too. Then (version 109: hp 0 or 1, the compressor's; before
-  // it, -1, and 1 back) whether the byte model starts taught typical
-  // headers (PjCoro::hdr_prime()): 0 at 1/64 (6 bits; an archive with a
+  // (version 32: meta 0 or 1, the compressor's) a bit as it is: whether the
+  // match model starts with metadata's text too (prime()); then (version
+  // 34: iccp, the same) whether it starts with the known ICC profiles too.
+  // Then (version 109: hp 0 or 1, the compressor's, the archive's back)
+  // whether the byte model starts taught typical headers (PjCoro::hdr_prime()): 0 at 1/64 (6 bits; an archive with a
   // JPEG 0.02 bits).
   int size_class(u64 n, int meta, int iccp, int& hp) {
     stage(STG_CTL);
@@ -503,10 +462,10 @@ struct Model : tc_rc<f_DEC> {
     int v = 0;
     for (int i = 3; i >= 0; i--) v = v * 2 + tc_bit(this, CM_PHALF, ENC && (c >> i & 1));
     c = v + 10;
-    if (meta >= 0) meta = tc_bit(this, CM_PHALF, ENC && meta);
-    if (iccp >= 0) iccp = tc_bit(this, CM_PHALF, ENC && iccp);
-    hp = hp >= 0 ? (int)tc_bit(this, CM_PONE / 64, ENC && hp) : 1;
-    f_bin.size_class(c, !hp, hp && bs_v119_ ? f_bin.kSlotMinJ : f_bin.kSlotMin);
+    meta = tc_bit(this, CM_PHALF, ENC && meta);
+    iccp = tc_bit(this, CM_PHALF, ENC && iccp);
+    hp = (int)tc_bit(this, CM_PONE / 64, ENC && hp);
+    f_bin.size_class(c, !hp, hp ? f_bin.kSlotMinJ : f_bin.kSlotMin);
     mb_.Quit();
     mb_.Init(12, 4, 22, c + 1 < 20 ? c + 1 : 20);
     prime(meta > 0, iccp > 0);
@@ -690,7 +649,7 @@ struct Model : tc_rc<f_DEC> {
   // scan kind
   int side(int kind, int aux, int sk, int bit) {
     stage(STG_SD);
-    if (kind == kSdEob && sd_v118_) return eob_bit(aux, sk, bit);
+    if (kind == kSdEob) return eob_bit(aux, sk, bit);
     H_sd_v D;
     D.kind = kind;
     D.aux = aux > 7 ? 7 : aux;

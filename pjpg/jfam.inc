@@ -614,22 +614,21 @@ struct jv_fam {
   // after b; nodes 1 to 8 a counter each, the deeper ones the slot's last
   // 7 by a hash). Its input, x[JV_NP], is the counter's probability
   // stretched (0 where not seen); the counter learns at the rate 2 / (2n +
-  // 3) of its count n, up to 15 (there, from version 145, pxv, 2 / 99:
-  // kPxR145)
+  // 3) of its count n, up to 15 (there, from version 145, 2 / 99: kPxR145)
   u16* pxl;
   u16 pxc;
   u32 pxd, pxi;
-  // (version 144) x[JV_NP] the stretch doubled (pxs 1): mma.jpg 0.04 %
+  // (version 144) x[JV_NP] the stretch doubled: mma.jpg 0.04 %
   // smaller, web pages 0.2 %, screenshots 0.1 %, text and code 0.03 %
   // larger (x 2.5: code 0.3 % larger; x 1.5, x 3: mma.jpg larger)
-  // (version 145, pxv) a counter's rate at its count's top 2 / 99 (fam.inc's
+  // (version 145) a counter's rate at its count's top 2 / 99 (fam.inc's
   // kPxR145); and a prefix not in its line takes the slot of the fewer
   // visits only where that slot's first counter has 1 or none, else that
   // count drops by one and the value has no prefix input (its owner
   // decays): mma.jpg 0.043 % smaller, with the edges' counts' slots so too
   // (JModel::px_take()) 0.046 % (at 2 or 4 visits 0.028 % and 0.017 %
   // smaller, at 0 0.015 % larger), drawn images the same within a byte
-  // (version 146, pxw 3) a counter of a count 1 to pxw an input of its own
+  // (version 146) a counter of a count 1 to PXW an input of its own
   // too, x[JV_NQ] (its stretch, not doubled; its weights' start 0): the
   // mixers learn how far to trust a counter seen a few times. mma.jpg
   // 0.067 % smaller, its crops 0.055 % to 0.063 %, web pages 0.022 %, the
@@ -639,12 +638,12 @@ struct jv_fam {
   // weights' start 8192 0.002 % larger, 16384 0.008 %; the counter in
   // x[JV_NQ] alone, not in x[JV_NP] too, 0.004 % larger; counts of 15 there,
   // not of few, 0.012 % larger)
-  u8 pxs, pxv, pxw;
+  static constexpr u32 PXW = 3;
   INLINE void pxslot() {
     u16* s = pxl[0] == pxc ? pxl : pxl[16] == pxc ? pxl + 16 : nullptr;
     if (!s) {
       s = (pxl[17] & 15) < (pxl[1] & 15) ? pxl + 16 : pxl;
-      if (pxv && (s[1] & 15) > 1) {
+      if ((s[1] & 15) > 1) {
         s[1] = (u16)(s[1] - 1);
         pxl = nullptr;
         return;
@@ -658,13 +657,13 @@ struct jv_fam {
     pxi = pxd <= 8 ? pxd : 9 + (u32)(((u64)jv_mix(pxd) * 7) >> 32);
     const u32 c = pxl[pxi], n = c & 15;
     const i32 s = (i32)pj_st16[c >> 4];
-    x[JV_NP] = n ? s * (1 << pxs) : 0;
-    x[JV_NQ] = n - 1 < pxw ? s : 0;
+    x[JV_NP] = n ? s * 2 : 0;
+    x[JV_NQ] = n - 1 < PXW ? s : 0;
   }
   INLINE void pxupd(u32 b) {
     const u32 c = pxl[pxi], n = c & 15;
     i32 p = n ? (i32)(c >> 4) : 2048;
-    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)(n < 15 || !pxv ? jv_recip.r[n] : kPxR145)) >> 16);
+    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)(n < 15 ? jv_recip.r[n] : kPxR145)) >> 16);
     p = p < 1 ? 1 : p > 4094 ? 4094 : p;
     pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
     pxd = pxd < 0x10000u ? 2 * pxd + b : (jv_mix(2 * pxd + b) | 0x10000u);
@@ -679,22 +678,21 @@ struct jv_fam {
   // the bits each decision would take added to cost (in 1/65536 bits)
   bool dry, meter;
   u64 cost;
-  // (version 151; an older archive's planes neither) zf: pin and pin2 by the
-  // closed forms; zon: the forms of a value's predictions (zx: the value to
+  // (version 151) zon: the forms of a value's predictions (zx: the value to
   // code's) are x[20..23], in a plane that has none of these inputs' own
   // (x[JV_NH], x[JV_NM], x[JV_NP], x[JV_NQ]). The two uses have weights of
   // their own: those of the plane's in the mixers, the other's meanwhile in
   // zw (four a row, W[0]'s rows first), changed over by zmode()
-  bool zf, zon;
+  bool zon;
   const jzx* zx;
   i32* zw;
   static INLINE int psn() { return C::psn; }  // (value()'s scale)
   static constexpr bool HZX = jv_full<typename C::V>::zx;  // (the family's values have predictions: ed's, dc's)
   static INLINE sz zrows() { return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16; }
   // a plane's forms, as it starts
-  void forms(bool f, bool on) {
-    TC_DUMP(rec('F', (int)f, (int)on));
-    zf = f, zmode(on);
+  void forms(bool on) {
+    TC_DUMP(rec('F', (int)on));
+    zmode(on);
   }
   void zmode(bool on) {
     if (!HZX || on == zon || !W[0]) return;
@@ -712,10 +710,8 @@ struct jv_fam {
   }
   i64 pinv;  // 2^32 / ps8, rounded up
   // the tail masses of the value's last few bounds (tail(): one decision's
-  // bounds are mostly the last one's), cleared at each value; where every
-  // mantissa bit is coded so, the masses of value <= -a apart too (tml: the
-  // sign's masses from them)
-  i64 tk[4], tm[4][2], tml[4][2];
+  // bounds are mostly the last one's), cleared at each value
+  i64 tk[4], tm[4][2];
   int tn;
   static constexpr int FULL = jv_full<typename C::V>::m, START = jv_full<typename C::V>::s,
                        PARAM = jv_full<typename C::V>::par, HDC = jv_full<typename C::V>::dc;
@@ -737,9 +733,9 @@ struct jv_fam {
     hf = nullptr, hpc = 0;
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0, mdv = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
-    pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = pxv = pxw = 0;
+    pxl = nullptr, pxc = 0, pxd = pxi = 0;
     dry = meter = false, cost = 0;
-    zf = zon = false, zx = nullptr, zw = nullptr;
+    zon = false, zx = nullptr, zw = nullptr;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
     for (int i = 0; i < 5; i++) snap_[i] = nullptr;
@@ -902,7 +898,7 @@ struct jv_fam {
       memcpy(w, q, sizeof(i32) * n), q += n;
     }
     // (version 151) x[20..23]'s weights learnt are the predictions'
-    // (zmode()); of older archives' tables, no input's
+    // (zmode())
     i32* z = zw;
     for (int i = 0; i < 4 && HZX; i++)
       for (sz k = 0; k < r[i] * 16; k++, z += 4) memcpy(z, W[i] + k * JV_NIN + JV_NX, 4 * sizeof(i32));
@@ -1255,7 +1251,6 @@ struct jv_fam {
     for (int k = 0; k < 2; k++) {
       const i64 l = cdf(-8 * a + 4, k);
       t[k] = (65536 - cdf(8 * a - 4, k)) + l;
-      if constexpr (FULL >= 16) tml[i][k] = l;
     }
     tk[i] = a, tm[i][0] = t[0], tm[i][1] = t[1];
   }
@@ -1341,7 +1336,7 @@ struct jv_fam {
 #endif
     }
   }
-  // (archives before version 151) pin and pin2 for the decision "|value| in
+  // (the lossless family's: value_t<0>()) pin and pin2 for the decision "|value| in
   // [a, b)" given "in [lo, b)" (b 0: unbounded), from the tails' masses
   INLINE void set_param(i64 a, i64 lo, i64 b) {
     i64 ta[2], tb[2], tl[2] = {65536, 65536};
@@ -1403,15 +1398,17 @@ struct jv_fam {
   // (j_track()), its scale err * psn / 64, at least 2; may_be_zero 0 where
   // the value is known not to be zero
   i32 value(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 err) {
-    if constexpr (HZX)
-      if (zon) return value_t<2>(v, may_be_zero, pred8, spred8, mu8, err);
-    if constexpr (START == 0)
-      if (zf) return value_t<1>(v, may_be_zero, pred8, spred8, mu8, err);
-    return value_t<0>(v, may_be_zero, pred8, spred8, mu8, err);
+    if constexpr (START != 0)
+      return value_t<0>(v, may_be_zero, pred8, spred8, mu8, err);
+    else {
+      if constexpr (HZX)
+        if (zon) return value_t<2>(v, may_be_zero, pred8, spred8, mu8, err);
+      return value_t<1>(v, may_be_zero, pred8, spred8, mu8, err);
+    }
   }
-  // Z (version 151): 0 pin and pin2 from the tails' masses (older archives',
-  // and the lossless family's), 1 by the closed forms, 2 and the
-  // predictions' forms as the mixers' last four inputs
+  // Z (version 151): 0 pin and pin2 from the tails' masses (the lossless
+  // family's, whose exponent starts at START's), 1 by the closed forms, 2
+  // and the predictions' forms as the mixers' last four inputs
   template <int Z>
   NOINLINE i32 value_t(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 err) {
     if constexpr (Z == 2)
@@ -1522,21 +1519,9 @@ struct jv_fam {
     u32 close = cl > 255 ? 255 : (u32)cl;
     u32 mc = q_mb(close);
     dc = gt + q_db(spred8) * 8 + (mc < 7 ? mc : 7), dcx = JV_X0;
-    // (where every mantissa bit was coded so, the tails at m and m + 1 are
-    // kept: the masses at m and at -m from them)
-    int j0 = -1, j1 = -1;
     if constexpr (Z)
       zneg<Z>(m < 4095 ? 8 * m : 32767);
-    else if constexpr (FULL >= 16) {
-      if (on)
-        for (int i = 0; i < 4; i++) j0 = tk[i] == m ? i : j0, j1 = tk[i] == (i64)m + 1 ? i : j1;
-    }
-    if (j0 >= 0 && j1 >= 0) {
-      for (int k = 0; k < 2; k++) {
-        const i64 fn = tml[j0][k] - tml[j1][k], fp = (tm[j0][k] - tml[j0][k]) - (tm[j1][k] - tml[j1][k]);
-        (k ? pin2 : pin) = stretch_ratio(fn, fp + fn);
-      }
-    } else if (!Z && on) {
+    else if (on) {
       i64 m8 = 8 * (i64)m;
       i64 fp = cdf(m8 + 4, 0) - cdf(m8 - 4, 0);
       i64 fn = cdf(-m8 + 4, 0) - cdf(-m8 - 4, 0);

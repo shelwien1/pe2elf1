@@ -233,11 +233,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
           f->make_select(D);
           break;
         }
-        case 'F': {  // (version 151: a plane's forms, and a value's predictions)
-          const bool c = tc_dump_get(p, e) != 0;
-          f->forms(c, tc_dump_get(p, e) != 0);
-          break;
-        }
+        case 'F': f->forms(tc_dump_get(p, e) != 0); break;  // (version 151: a plane's forms, and a value's predictions)
         case 'X': {
           const i64 j = tc_dump_get(p, e);
           if (j < 0 || j > 7) err_raise("prediction %" PRId64 " of a value in a dump", j);

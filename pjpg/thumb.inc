@@ -331,7 +331,7 @@ static void th_ycc(u8* p) {  // and back
 // cut or damaged: what its data gives, the rest grey; with whole, null)
 static u8* th_pixels(const u8* p, size_t n, const ThHead& h, int w, int ht, bool whole) {
   pjpg* jp = parser_new();
-  parser_run(jp, p, n, kVersion);
+  parser_run(jp, p, n);
   bool ok = jp->cpl[0] && jp->n_spans && jp->num_components == h.nc && !jp->sof_lossless && jp->image_width && jp->image_height &&
             (jp->data_precision == 8 || jp->data_precision == 12);
   if (whole)

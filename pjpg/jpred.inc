@@ -783,11 +783,11 @@ struct jfeats {
       }
   }
 };
-// interior position j, class 0 luma 1 chroma (dir: version 120's inputs,
-// the directional prediction's coefficient and it by its coherence; cfs:
-// version 121's of a chroma fit, its last, the luma's coefficient by its
-// scale)
-static void j_ls_feats(jfeats& f, int cls, int j, bool tmp, bool dir, bool cfs) {
+// interior position j, class 0 luma 1 chroma (sources 9, 10: version 120's
+// inputs, the directional prediction's coefficient and it by its coherence;
+// 11: version 121's of a chroma fit, its last, the luma's coefficient by
+// its scale)
+static void j_ls_feats(jfeats& f, int cls, int j, bool tmp) {
   int n = jz.inter[j], u = n % 8, v = n / 8;
   f.n = 0;
   for (int g = 0; g < 8; g++) f.add(0, g * 8 + u), f.add(1, v * 8 + g);
@@ -805,13 +805,13 @@ static void j_ls_feats(jfeats& f, int cls, int j, bool tmp, bool dir, bool cfs) 
   if (cls == 1) f.add(5, n), f.add(6, n);
   if (tmp) f.add(8, n);
   f.add(7, 0);
-  if (dir) f.add(9, n), f.add(10, n);
-  if (cls == 1 && cfs) f.add(11, n);
+  f.add(9, n), f.add(10, n);
+  if (cls == 1) f.add(11, n);
   f.pad();
 }
 // edge coefficient i (edge 0: first row, across the top boundary; 1: first
 // column)
-static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp, bool dir, bool cfs) {
+static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp) {
   auto at = [edge](int fq, int g) { return edge == 0 ? g * 8 + fq : fq * 8 + g; };
   int across = edge == 0 ? 0 : 1, along = edge == 0 ? 1 : 0;
   f.n = 0;
@@ -821,8 +821,8 @@ static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp, bool dir
   if (cls == 1) f.add(5, at(i, 0)), f.add(6, at(i, 0));
   if (tmp) f.add(8, at(i, 0));
   f.add(7, 0);
-  if (dir) f.add(9, at(i, 0)), f.add(10, at(i, 0));
-  if (cls == 1 && cfs) f.add(11, at(i, 0));
+  f.add(9, at(i, 0)), f.add(10, at(i, 0));
+  if (cls == 1) f.add(11, at(i, 0));
   f.pad();
 }
 static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }

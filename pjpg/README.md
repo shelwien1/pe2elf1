@@ -110,12 +110,11 @@ plane learnt above the cut; it is still how a gray image is banded. Decompressin
 | big_gray (6000x4000 gray) | 2.86 619,850 | 1.71 621,926 | 1.64 621,926 |
 
 Four more 4:4:4 photographs of 9.2 MP and more decompress in 1.16 to 1.28 times less time than
-without `-b` (version 135's: 1.18 to 1.27), their archives 0.06 to 0.11 % larger (version
-135's: 0.10 to 0.15 %). Compressing takes less time too (orig_beach 6.85 s, version 135's
-`-b` 7.67, without 8.49), and the fourth state much less memory than version 135's third and
-fourth: decompressing orig_beach at its peak 144 MB (version 135's `-b` 187, without 136), big_420
-76 (75.5, 70.7). An archive of version 135 decompresses as before, its `-b` parts by version
-135's bands.
+without `-b` (version 135's: 1.18 to 1.27), their archives 0.06 to 0.11 % larger (version 135's:
+0.10 to 0.15 %). Compressing takes less time too (orig_beach 6.85 s, version 135's `-b` 7.67,
+without 8.49), and the fourth state much less memory than version 135's third and fourth:
+decompressing orig_beach at its peak 144 MB (version 135's `-b` 187, without 136), big_420 76
+(75.5, 70.7).
 
 Version 137 takes `-b` further: a large image's luma is coded in up to four bands, each by a
 model state of its own, and a gray image's too (version 136 still cut a gray image's every plane
@@ -148,12 +147,11 @@ Three more 4:4:4 photographs of the set (9.2 MP and more) decompress 7 to 12 % f
 version 136's `-b`, their archives 0.04 to 0.05 % larger; big_444_prog, as orig_coffee, is not
 banded. With `-t 1` decompressing takes the time version 136's `-b` takes; on two CPUs with
 `-t 2` big_420 takes 1.56 s instead of 2.42 and orig_beach 8.78 instead of 11.52, on three with
-`-t 3` 1.19 instead of 1.63 and 5.75 instead of 9.39. Compressing takes less
-time too (orig_common_kingfisher 1.79 s instead of version 136's `-b` 3.01, orig_beach 5.86
-instead of 6.82, big_gray 0.79 instead of 1.12), and the bands' states more memory:
-decompressing orig_beach at its peak 159 MB (version 136's `-b` 144), orig_common_kingfisher 95
-(83), big_420 86 (75), big_gray 86 (80); compressing orig_beach 245 MB (215). An archive of
-version 136 decompresses as before, its `-b` parts by version 136's bands.
+`-t 3` 1.19 instead of 1.63 and 5.75 instead of 9.39. Compressing takes less time too
+(orig_common_kingfisher 1.79 s instead of version 136's `-b` 3.01, orig_beach 5.86 instead of
+6.82, big_gray 0.79 instead of 1.12), and the bands' states more memory: decompressing
+orig_beach at its peak 159 MB (version 136's `-b` 144), orig_common_kingfisher 95 (83), big_420
+86 (75), big_gray 86 (80); compressing orig_beach 245 MB (215).
 
 Version 138 takes `-b` to medium photographs: with `-b` a colour image's chroma is coded
 beside its luma from 2,048 chroma blocks (a 0.5 MP 4:2:0 photograph; 8,192 without `-b`),
@@ -179,90 +177,84 @@ four CPUs (medians of five runs; seconds, then the archive's bytes):
 
 With `-t 2` on two CPUs big_15 takes 0.30 s instead of 0.48, kf_25 0.68 instead of 1.28,
 wheels_444 0.62 instead of 1.05; with `-t 1` 2 to 4 % more than without `-b` (kf_25 1.34 s
-instead of 1.29). The bands' states take memory: decompressing kf_25 at its peak 53 MB
-instead of 35, main_gray 37 instead of 21; compressing kf_25 87 MB instead of 49. Images of
-2^17 blocks or more give version 137's archives (but for the version byte), and an archive
-of version 137 decompresses as before. Since then the compressor guesses the planes' times of
-a 4:4:4 part by weights fitted on 4:4:4 photographs (the first weights took its chroma for
-1.2 to 1.4 times as slow as it is, so that its last luma band took the longest): with `-b`
-such photographs decompress on four CPUs up to 21 % faster (two of 13 2 to 3.5 % slower; wheels_444 0.346 s instead of
-0.432, A10 0.462 instead of 0.555, orig_all 1.19 instead of 1.44), their archives 0.03 %
-larger (13 of 110 files, +4,558 bytes); a subsampled or gray part's archive is unchanged.
+instead of 1.29). The bands' states take memory: decompressing kf_25 at its peak 53 MB instead
+of 35, main_gray 37 instead of 21; compressing kf_25 87 MB instead of 49. Images of 2^17 blocks
+or more give version 137's archives (but for the version byte). Since then the compressor
+guesses the planes' times of a 4:4:4 part by weights fitted on 4:4:4 photographs (the first
+weights took its chroma for 1.2 to 1.4 times as slow as it is, so that its last luma band took
+the longest): with `-b` such photographs decompress on four CPUs up to 21 % faster (two of 13 2
+to 3.5 % slower; wheels_444 0.346 s instead of 0.432, A10 0.462 instead of 0.555, orig_all 1.19
+instead of 1.44), their archives 0.03 % larger (13 of 110 files, +4,558 bytes); a subsampled or
+gray part's archive is unchanged.
 
 Version 139 bands with `-b` a luma that takes the match model too (until then never banded),
 each band's blocks its own match model's, where no more than 32 thousandths of its blocks of
-eight nonzero AC coefficients or more equal one before them: a 3840x2160 4:4:4 photograph of
-sea and clouds (one thousandth) decompresses on four CPUs in 3.67 s instead of 5.91 (medians
-of 11; with `-t 1` 10.17 instead of 10.19), its archive 0.12 % larger (3,467,088 bytes
-instead of 3,462,942), at its peak 168 MB instead of 150 (compressing 284 instead of 221).
-mma.jpg (551 thousandths; 3.5 % larger in four bands, 2.87 s instead of 5.85) is not banded,
-its archive one byte larger. Every other archive of the 110 `-b` files is as version 138's,
-and an archive of version 138 decompresses as before.
+eight nonzero AC coefficients or more equal one before them: a 3840x2160 4:4:4 photograph of sea
+and clouds (one thousandth) decompresses on four CPUs in 3.67 s instead of 5.91 (medians of 11;
+with `-t 1` 10.17 instead of 10.19), its archive 0.12 % larger (3,467,088 bytes instead of
+3,462,942), at its peak 168 MB instead of 150 (compressing 284 instead of 221). mma.jpg (551
+thousandths; 3.5 % larger in four bands, 2.87 s instead of 5.85) is not banded, its archive one
+byte larger. Every other archive of the 110 `-b` files is as version 138's.
 
 Version 140 makes the match model shallow in a plane where fewer than 64 thousandths of the
-blocks repeat (a photograph's): such a plane looks up and stores its blocks' prefixes up to
-the 16th symbol alone. A photograph's longer prefixes are new (of the photograph of sea and
-clouds' 5.0 million, 69 % are past the 16th symbol and 0.05 % of those are found), and each
-lookup missed a table of megabytes. That photograph decompresses on four CPUs in 4.88 s
-instead of 5.45 (with `-t 1` 8.95 instead of 9.67), at its peak in 142 MB instead of 150,
-its archive 0.020 % larger; two others whose chroma takes the match model 4.2 and 1.8 %
-faster. The 56 high-quality photographs are 0.0029 % larger (six of them), the 3,375 files of
-the round-trip lists 1,136 bytes (0.0005 %, eleven of them; a DICOM file's 113 colour frames
-40 bytes, each frame's flag); mma.jpg (128 to 317 thousandths) is unchanged. An archive of
-version 139 decompresses as before.
+blocks repeat (a photograph's): such a plane looks up and stores its blocks' prefixes up to the
+16th symbol alone. A photograph's longer prefixes are new (of the photograph of sea and clouds'
+5.0 million, 69 % are past the 16th symbol and 0.05 % of those are found), and each lookup
+missed a table of megabytes. That photograph decompresses on four CPUs in 4.88 s instead of 5.45
+(with `-t 1` 8.95 instead of 9.67), at its peak in 142 MB instead of 150, its archive 0.020 %
+larger; two others whose chroma takes the match model 4.2 and 1.8 % faster. The 56 high-quality
+photographs are 0.0029 % larger (six of them), the 3,375 files of the round-trip lists 1,136
+bytes (0.0005 %, eleven of them; a DICOM file's 113 colour frames 40 bytes, each frame's flag);
+mma.jpg (128 to 317 thousandths) is unchanged.
 
-Version 141 holds a luma block's DC predictions inside the range its AC leaves the pixels.
-With the AC known, a DC beyond a bound would put a pixel past 0 or 2^P − 1, and of the 55
-validation and komla test images' 294,233 luma DCs 15,138 blended predictions lay past it
-(clipped highlights, a logo's flat white). The AC's quantization rings such an edge past the
-range too (15,532 of the DCs lie past it), so each prediction is held to the bound widened by
-1 + q0 pixels before the blend. The 82 photographs are 0.012 % smaller (kodim08 at q90 4:4:4
-106 bytes, two logos 38 and 23 bytes larger), the 56 high-quality photographs 0.0005 %; the
-decompression time is unchanged. An archive of version 140 decompresses as before.
+Version 141 holds a luma block's DC predictions inside the range its AC leaves the pixels. With
+the AC known, a DC beyond a bound would put a pixel past 0 or 2^P − 1, and of the 55 validation
+and komla test images' 294,233 luma DCs 15,138 blended predictions lay past it (clipped
+highlights, a logo's flat white). The AC's quantization rings such an edge past the range too
+(15,532 of the DCs lie past it), so each prediction is held to the bound widened by 1 + q0
+pixels before the blend. The 82 photographs are 0.012 % smaller (kodim08 at q90 4:4:4 106 bytes,
+two logos 38 and 23 bytes larger), the 56 high-quality photographs 0.0005 %; the decompression
+time is unchanged.
 
-Version 142 adds prefix counters to a plane drawn again (one that takes the match model and
-is not shallow: a screenshot, a web page, a chart; a photograph's planes are shallow). The
-match model finds one earlier block whose symbols began as this block's have so far; the
-prefix counters keep, for each such beginning (the block's count, values and edge counts so
-far, with its plane and family), counters of what each decision of the next value was
-before, in a 64-byte line of a 16 MB table. mma.jpg is 3.8 % smaller (1,265,270 to 1,217,757
-bytes), web pages saved at quality 75 and 90 0.38 % and 0.27 %, screenshots 0.12 % and
-0.15 %, charts 0.3 % and 0.2 %, terminal text and code 0.01 % to 0.02 % larger; photographs,
-28 game screenshots and the quick set are the same bytes. mma.jpg decompresses 4.5 % slower
-with one thread and 4.8 % with the default threads, using 36 MB more; photographs are as fast.
-An archive of version 141 decompresses as before.
+Version 142 adds prefix counters to a plane drawn again (one that takes the match model and is
+not shallow: a screenshot, a web page, a chart; a photograph's planes are shallow). The match
+model finds one earlier block whose symbols began as this block's have so far; the prefix
+counters keep, for each such beginning (the block's count, values and edge counts so far, with
+its plane and family), counters of what each decision of the next value was before, in a 64-byte
+line of a 16 MB table. mma.jpg is 3.8 % smaller (1,265,270 to 1,217,757 bytes), web pages saved
+at quality 75 and 90 0.38 % and 0.27 %, screenshots 0.12 % and 0.15 %, charts 0.3 % and 0.2 %,
+terminal text and code 0.01 % to 0.02 % larger; photographs, 28 game screenshots and the quick
+set are the same bytes. mma.jpg decompresses 4.5 % slower with one thread and 4.8 % with the
+default threads, using 36 MB more; photographs are as fast.
 
-Version 143 gives the prefix counters of a luma of 2^15 blocks or more (about 2 megapixels)
-a table twice the size (32 MB): mma.jpg 0.21 % smaller (1,217,757 to 1,215,185 bytes), as fast
-to decompress, 16 MB more; a 3840x2160 crop of it 0.11 %, a 2560x1600 crop 0.07 %. Smaller
-images are the same bytes. An archive of version 142 decompresses as before.
+Version 143 gives the prefix counters of a luma of 2^15 blocks or more (about 2 megapixels) a
+table twice the size (32 MB): mma.jpg 0.21 % smaller (1,217,757 to 1,215,185 bytes), as fast to
+decompress, 16 MB more; a 3840x2160 crop of it 0.11 %, a 2560x1600 crop 0.07 %. Smaller images
+are the same bytes.
 
 Version 144 gives an edge's count (how many of an edge's seven coefficients are not zero) the
 prefix counters too, from the line of the edge's values, and doubles the values' input from
 them: mma.jpg 0.74 % smaller (1,215,185 to 1,206,171 bytes), as fast to decompress; crops of it
 0.5 % to 0.6 %, web pages 0.2 % to 0.26 %, screenshots 0.1 %. Photographs are the same bytes.
-An archive of version 143 decompresses as before.
 
 Version 145 slows the prefix counters' learning once a counter has been seen 15 times (to 2/99
-of the distance, from 2/33), and lets a new beginning take a slot of the table only from an owner
-seen once or never: an owner seen more often loses a visit instead, and the value goes without
-the input. mma.jpg is 0.17 % smaller (1,206,171 to 1,204,085 bytes) and decompresses 3 % faster
-(a value without the input skips its counters); crops of it 0.08 % to 0.12 %, drawn images within
-a few bytes, photographs the same bytes. An archive of version 144 decompresses as before.
+of the distance, from 2/33), and lets a new beginning take a slot of the table only from an
+owner seen once or never: an owner seen more often loses a visit instead, and the value goes
+without the input. mma.jpg is 0.17 % smaller (1,206,171 to 1,204,085 bytes) and decompresses 3 %
+faster (a value without the input skips its counters); crops of it 0.08 % to 0.12 %, drawn
+images within a few bytes, photographs the same bytes.
 
-Version 146 gives a prefix counter seen only once to three times an input of its own as well,
-so the mixers learn how far to trust a counter that has seen little. mma.jpg is 0.067 % smaller
+Version 146 gives a prefix counter seen only once to three times an input of its own as well, so
+the mixers learn how far to trust a counter that has seen little. mma.jpg is 0.067 % smaller
 (1,204,085 to 1,203,275 bytes), crops of it 0.055 % to 0.063 %, web pages 0.02 %; other drawn
-images within a few bytes, photographs the same bytes, and as fast to decompress. An archive of
-version 145 decompresses as before.
+images within a few bytes, photographs the same bytes, and as fast to decompress.
 
-Version 147 codes the count of a block's nonzeros, and of each edge's, knowing the count of
-the block the match model found for it: each decision of the count by whether it has followed
-the candidate's count so far (and which way it left it), and the block's count also by counters
-of the candidate's count. mma.jpg is 0.088 % smaller (1,203,275 to 1,202,220 bytes), crops of it
+Version 147 codes the count of a block's nonzeros, and of each edge's, knowing the count of the
+block the match model found for it: each decision of the count by whether it has followed the
+candidate's count so far (and which way it left it), and the block's count also by counters of
+the candidate's count. mma.jpg is 0.088 % smaller (1,203,275 to 1,202,220 bytes), crops of it
 0.08 % to 0.1 %, screenshots, code and text in a terminal 1.4 % to 2.5 %, charts 1.2 % to 1.7 %,
-web pages 0.5 % to 0.8 %; photographs the same bytes, and as fast to decompress. An archive of
-version 146 decompresses as before.
+web pages 0.5 % to 0.8 %; photographs the same bytes, and as fast to decompress.
 
 Version 148 codes each decision of a value that the match model has a candidate for with mixer
 weights picked by the candidate: whether its bit there is 1 or 0 and how sure its counter is of
@@ -271,25 +263,23 @@ candidate was found and how often it missed. mma.jpg is 0.51 % smaller (1,202,22
 bytes), crops of it 0.15 % to 0.37 %, screenshots, code and text in a terminal 2.5 % to 4.1 %,
 web pages 2.2 %; charts up to 0.4 % larger. A photograph's plane that takes the match model (its
 search kept shallow) codes as before: from 0.04 % smaller to 0.18 % larger with the new rows.
-Photographs the same bytes, and as fast to decompress; an archive of version 147 decompresses
-as before.
+Photographs the same bytes, and as fast to decompress.
 
 Version 149 takes those rows in a photograph's plane of 2^15 blocks or more too (in a smaller
 one they learn too little: Kodak's images at quality 50 were 0.13 % to 0.18 % larger, 1024x1024
 ones at quality 95 to 99 up to 0.12 %). Of 56 high-quality photographs the three of 8 megapixels
 that take the match model are 0.007 % to 0.04 % smaller (2,842 bytes fewer), the others the same
-bytes, as are mma.jpg and its crops; within 1 % as fast to decompress. An archive of version
-148 decompresses as before.
+bytes, as are mma.jpg and its crops; within 1 % as fast to decompress.
 
-Version 151 (150 moved the trials' choices: below) makes a value's expected distribution's inputs
-by closed forms rather than from tables of its tails and divisions, and gives an edge value's and
-a DC's eight predictions a distribution each beside their blend's, in four inputs of the mixers
-that photographs left unused; the edges' and the DC's start is learnt with them. Nine large
-photographs take 3,658,626 bytes instead of 3,665,031 (−0.17 %), the 19 validation photographs
-605,142 instead of 606,250 (−0.18 %), komla-jpeg's 36 test images 2,134,957 instead of 2,139,547
-(−0.21 %), the 478 files of the round-trip sets 133,071,537 instead of 133,149,353 (−0.058 %),
-mma.jpg 1,195,689 instead of 1,196,056 (−0.03 %); decompressing takes 2.5 to 4 % less time on one
-core for photographs. An archive of version 150 or older decompresses as before.
+Version 151 (150 moved the trials' choices: below) makes a value's expected distribution's
+inputs by closed forms rather than from tables of its tails and divisions, and gives an edge
+value's and a DC's eight predictions a distribution each beside their blend's, in four inputs of
+the mixers that photographs left unused; the edges' and the DC's start is learnt with them. Nine
+large photographs take 3,658,626 bytes instead of 3,665,031 (−0.17 %), the 19 validation
+photographs 605,142 instead of 606,250 (−0.18 %), komla-jpeg's 36 test images 2,134,957 instead
+of 2,139,547 (−0.21 %), the 478 files of the round-trip sets 133,071,537 instead of 133,149,353
+(−0.058 %), mma.jpg 1,195,689 instead of 1,196,056 (−0.03 %); decompressing takes 2.5 to 4 %
+less time on one core for photographs.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -391,81 +381,77 @@ larger), a 1.5 MB 4:4:4 progressive one with 7 bytes deleted at a fifth 900,784 
 1,093,964 (undamaged 900,495), and the 52 copies damaged in 2 or 3 places 18,849,601 (12
 smaller, one 4 larger).
 
-Since version 29 the model does not start from nothing: its mixers start from weights
-learnt on 63 photographs (the 27 tuning ones and komla-jpeg's 36 training images;
-`prior.inc`, written by version 29's `./mk.sh prior 16 FILE...`), each row of a new context
-from its own trained weights, so that a photograph's many new contexts start where others' ended (the
-other set's, komla-jpeg's contexts, as before: by slot they lost on sequences of frames), and
-its fits from trained weights held in their sums as if seen; its mixers learn more slowly
-for it at first. komla-jpeg's 36 test images take 2,208,368 bytes instead of 2,221,829 (0.61 %
-smaller, each of them), the 19 photographs not used in tuning 630,785 instead of 634,892
-(0.65 %; one 63 bytes larger), 56 high-quality photographs 0.07 % less (one, a film scan of
-5.7 MB at quality 100, 1,267 bytes larger), in about the same time (the tables' copies at
-each archive's start: 0.2 to 0.4 ms); the binary is 1.88 MB instead of 1.40. Archives of
-older versions decode as before. Since version 45 the value families' mixers and the fits
-start from weights learnt again on the same photographs by version 44's model, whose
+Since version 29 the model does not start from nothing: its mixers start from weights learnt on
+63 photographs (the 27 tuning ones and komla-jpeg's 36 training images; `prior.inc`, written by
+version 29's `./mk.sh prior 16 FILE...`), each row of a new context from its own trained
+weights, so that a photograph's many new contexts start where others' ended (the other set's,
+komla-jpeg's contexts, as before: by slot they lost on sequences of frames), and its fits from
+trained weights held in their sums as if seen; its mixers learn more slowly for it at first.
+komla-jpeg's 36 test images take 2,208,368 bytes instead of 2,221,829 (0.61 % smaller, each of
+them), the 19 photographs not used in tuning 630,785 instead of 634,892 (0.65 %; one 63 bytes
+larger), 56 high-quality photographs 0.07 % less (one, a film scan of 5.7 MB at quality 100,
+1,267 bytes larger), in about the same time (the tables' copies at each archive's start: 0.2 to
+0.4 ms); the binary is 1.88 MB instead of 1.40. Since version 45 the value families' mixers and
+the fits start from weights learnt again on the same photographs by version 44's model, whose
 centres, blends and errors changed since (`prior45.inc`: the mixers' as differences from
-`prior.inc`'s, which archives of versions 29 to 44 keep): komla-jpeg's 36 test images
-2,190,748 bytes instead of 2,192,326 (0.07 %, each smaller), the 27 tuning photographs 2,165,304 instead of
-2,166,525, 478 files of every kind 136,595,417 instead of 136,613,651 (16 larger, by 69 bytes
+`prior.inc`'s, which archives of versions 29 to 44 keep): komla-jpeg's 36 test images 2,190,748
+bytes instead of 2,192,326 (0.07 %, each smaller), the 27 tuning photographs 2,165,304 instead
+of 2,166,525, 478 files of every kind 136,595,417 instead of 136,613,651 (16 larger, by 69 bytes
 at most); the binary is 1.91 MB instead of 1.77. Version 70 learnt the whole start again (the
-count families' too, and the mixers' new contexts: the block's surprise so far, its
-orientation, the interior's extent) into `prior.inc` alone, with the families' parameters
-tuned again, and reads its own version alone (version 69's pjpg reads the older ones): the 82
-tuning photographs 4,932,516 bytes instead of version 69's 4,950,980 (0.37 %, each smaller),
-55 photographs it did not learn on 0.34 % less, 478 files of every kind 136,121,434 instead
-of 136,210,822 (228 larger, 214 of them by under 10 bytes, a panning Motion JPEG clip by
-2,992); the binary is 2.28 MB instead of 2.12 (the old versions' tests taken out of the decoder, 0.3 to 0.5 % fewer instructions).
-Version 71 rounds the value coders' mixers' and APMs' updates (a floor's half step down at
-each drove the weights down), gives their rates and the output's weights by the decision's
-kind (a zero, the sign, an exponent bit, a mantissa bit: the final mixer is now all but still
-but at the sign), and learns the start again: the 82 tuning photographs 4,925,940 bytes
-instead of 4,932,516 (0.13 %, 79 smaller), 55 photographs it did not learn on 0.13 % less,
-478 files of every kind 135,937,121 instead of 136,121,434 (60 larger, 56 of them by under
-10 bytes, a photograph at quality 97 by 1,006); it takes 0.5 to 1.2 % more instructions, and
-the binary is 2.29 MB. Version 72 gives a lossless image's samples' contexts the classes of
+count families' too, and the mixers' new contexts: the block's surprise so far, its orientation,
+the interior's extent) into `prior.inc` alone, with the families' parameters tuned again, and
+reads its own version alone (version 69's pjpg reads the older ones): the 82 tuning photographs
+4,932,516 bytes instead of version 69's 4,950,980 (0.37 %, each smaller), 55 photographs it did
+not learn on 0.34 % less, 478 files of every kind 136,121,434 instead of 136,210,822 (228
+larger, 214 of them by under 10 bytes, a panning Motion JPEG clip by 2,992); the binary is 2.28
+MB instead of 2.12 (the old versions' tests taken out of the decoder, 0.3 to 0.5 % fewer
+instructions). Version 71 rounds the value coders' mixers' and APMs' updates (a floor's half
+step down at each drove the weights down), gives their rates and the output's weights by the
+decision's kind (a zero, the sign, an exponent bit, a mantissa bit: the final mixer is now all
+but still but at the sign), and learns the start again: the 82 tuning photographs 4,925,940
+bytes instead of 4,932,516 (0.13 %, 79 smaller), 55 photographs it did not learn on 0.13 % less,
+478 files of every kind 135,937,121 instead of 136,121,434 (60 larger, 56 of them by under 10
+bytes, a photograph at quality 97 by 1,006); it takes 0.5 to 1.2 % more instructions, and the
+binary is 2.29 MB. Version 72 gives a lossless image's samples' contexts the classes of
 JPEG-LS's three local gradients, their sign kept (a near-lossless JPEG-LS image's its own
-context's), in three tables and the mixers' and APMs' selectors, and tunes those contexts
-again: 145 lossless images 51,593,719 bytes instead of 51,881,373 (0.55 %, 15 larger by 584
-bytes in all), 16-bit colour ultrasound DICOM files 9 % smaller, the JPEG-LS images 0.72 %
-and the DICOM files 1.52 %; a JPEG image's archive is the same size; 478 files of every kind
-135,649,648 instead of 135,937,121; it takes 2 to 3 % more instructions on lossless images.
-Version 73 recodes JPEG-LS images with restart intervals (a DRI in the frame, an interval a
-number of lines), which version 72 coded as bytes; an image's archive is otherwise the same.
-Version 74 gives a lossless colour image's samples, coded on the differences between its
-components, the classes of those differences' gradients too, and tunes the lossless contexts
-again: 145 lossless images 51,583,642 bytes instead of 51,593,719 (63 larger, by 747 bytes in
-all), in up to 1.7 % more instructions; a JPEG image's archive is the same size.
-Version 75 tunes the JPEG families' contexts and parameters again (`ac`, `ed`, `dc`, `nz`,
-`ne`; komla-jpeg's set, the mixers' contexts and the trained start kept), those of a kept
-image's blocks on files that take kept images too: the 82 tuning photographs 4,925,130 bytes
-instead of 4,925,940 (0.02 %, 12 larger by 90 bytes in all), 55 photographs it did not tune on
-0.02 % less, 41 web-size sets and clips 0.06 % less, 478 files of every kind 135,627,483
-instead of 135,639,411 (88 larger, by 1,368 bytes in all); a lossless image's archive is the
-same size.
-Version 76 recodes JPEG-LS images as CharLS writes them where T.87 and CharLS part: a MAXVAL
-below 2^P - 1 (CharLS codes those as if it were 2^P - 1), scans with mapping tables and frames
-past 65535 samples a side; 478 files of every kind 135,602,764 bytes instead of 135,627,483
-(four JPEG-LS images of such a MAXVAL smaller, the rest the same).
-Version 77 codes a colour image's chroma (of 8,192 blocks or more: 1 MP at 4:4:4, 2 MP at
-4:2:0) by a second state of the model, in a thread of its own beside the luma, unless the
-image takes the one before it as context: compressing an 8 MP 4:4:4 photograph at quality 99
-took 9.8 s instead of 12.3 and decompressing it 10.1 instead of 12.6, a 1 MP one 0.91 and 1.01
-instead of 1.31 and 1.47, a 12.6 MP 4:2:0 one 2.2 and 2.3 instead of 2.5 and 2.7, a 48 MP
-4:2:0 one 7.0 and 7.0 instead of 8.2 and 8.4 (in CPU time up to 6 % more); 56 photographs
+context's), in three tables and the mixers' and APMs' selectors, and tunes those contexts again:
+145 lossless images 51,593,719 bytes instead of 51,881,373 (0.55 %, 15 larger by 584 bytes in
+all), 16-bit colour ultrasound DICOM files 9 % smaller, the JPEG-LS images 0.72 % and the DICOM
+files 1.52 %; a JPEG image's archive is the same size; 478 files of every kind 135,649,648
+instead of 135,937,121; it takes 2 to 3 % more instructions on lossless images. Version 73
+recodes JPEG-LS images with restart intervals (a DRI in the frame, an interval a number of
+lines), which version 72 coded as bytes; an image's archive is otherwise the same. Version 74
+gives a lossless colour image's samples, coded on the differences between its components, the
+classes of those differences' gradients too, and tunes the lossless contexts again: 145 lossless
+images 51,583,642 bytes instead of 51,593,719 (63 larger, by 747 bytes in all), in up to 1.7 %
+more instructions; a JPEG image's archive is the same size. Version 75 tunes the JPEG families'
+contexts and parameters again (`ac`, `ed`, `dc`, `nz`, `ne`; komla-jpeg's set, the mixers'
+contexts and the trained start kept), those of a kept image's blocks on files that take kept
+images too: the 82 tuning photographs 4,925,130 bytes instead of 4,925,940 (0.02 %, 12 larger by
+90 bytes in all), 55 photographs it did not tune on 0.02 % less, 41 web-size sets and clips 0.06
+% less, 478 files of every kind 135,627,483 instead of 135,639,411 (88 larger, by 1,368 bytes in
+all); a lossless image's archive is the same size. Version 76 recodes JPEG-LS images as CharLS
+writes them where T.87 and CharLS part: a MAXVAL below 2^P - 1 (CharLS codes those as if it were
+2^P - 1), scans with mapping tables and frames past 65535 samples a side; 478 files of every
+kind 135,602,764 bytes instead of 135,627,483 (four JPEG-LS images of such a MAXVAL smaller, the
+rest the same). Version 77 codes a colour image's chroma (of 8,192 blocks or more: 1 MP at
+4:4:4, 2 MP at 4:2:0) by a second state of the model, in a thread of its own beside the luma,
+unless the image takes the one before it as context: compressing an 8 MP 4:4:4 photograph at
+quality 99 took 9.8 s instead of 12.3 and decompressing it 10.1 instead of 12.6, a 1 MP one 0.91
+and 1.01 instead of 1.31 and 1.47, a 12.6 MP 4:2:0 one 2.2 and 2.3 instead of 2.5 and 2.7, a 48
+MP 4:2:0 one 7.0 and 7.0 instead of 8.2 and 8.4 (in CPU time up to 6 % more); 56 photographs
 0.009 % larger, 478 files of every kind 135,611,752 bytes instead of 135,602,764. The model's
-tables are now shared memory wherever threads may code, which spares the system the work
-that threads faulting in a private table's pages make for it: a 15 MB input of three
-photographs and two text files, in four segments, 11.3 s instead of 13.8, the system's time
-0.6 s instead of 2.3.
-Version 78 gives the value coders' mixers rows of their own for an image that takes the one
+tables are now shared memory wherever threads may code, which spares the system the work that
+threads faulting in a private table's pages make for it: a 15 MB input of three photographs and
+two text files, in four segments, 11.3 s instead of 13.8, the system's time 0.6 s instead of
+2.3. Version 78 gives the value coders' mixers rows of their own for an image that takes the one
 before it as context (a clip's frame, a web size after a larger one, a burst's photograph),
-trained apart on 14 files of such images (`./mk.sh kprior`; the rest of the trained start as
-it was, so an archive with no such image is as version 77 wrote it but its version byte): 41
-web-size sets and clips 0.11 % smaller (21,788,694 bytes instead of 21,812,935, none larger),
-19 clips 0.11 % (10,546,762 instead of 10,558,398), 107 pairs of a photograph and a copy
-2,351 bytes smaller, 478 files of every kind 135,601,435 instead of 135,611,752 (47 smaller,
-2 larger by 67 bytes in all); the binary 0.28 MB larger, peak memory 1 MB more.
+trained apart on 14 files of such images (`./mk.sh kprior`; the rest of the trained start as it
+was, so an archive with no such image is as version 77 wrote it but its version byte): 41
+web-size sets and clips 0.11 % smaller (21,788,694 bytes instead of 21,812,935, none larger), 19
+clips 0.11 % (10,546,762 instead of 10,558,398), 107 pairs of a photograph and a copy 2,351
+bytes smaller, 478 files of every kind 135,601,435 instead of 135,611,752 (47 smaller, 2 larger
+by 67 bytes in all); the binary 0.28 MB larger, peak memory 1 MB more.
 
 Version 79 adds `-r RAW` (see Use): the bytes pjpg has no model of its own for go to a second
 file uncompressed, for a stronger general compressor. Over the 478 files the archives come to
@@ -475,7 +461,7 @@ five photographs and 1.1 MB of text 1,927 bytes smaller (16,901,809 instead of 1
 3 MB photograph with EXIF 1,115 smaller, a camera DNG, two PDFs of JPEG images and tars of
 images 20 to 123 bytes larger each (the second file's overhead); with `xz -9e` for RAW, the
 DNG 11,758 smaller (its TIFF tables), the tar with text 49,203 larger. An archive made without
-`-r` is version 78's but for its version byte, and version 79 reads version 78's archives.
+`-r` is version 78's but for its version byte.
 
 Version 80 gives the byte model paq8px's record contexts: in binary data whose bytes repeat
 at one distance (a table's rows, a raster image's lines, an ICC profile's colour tables, an
@@ -803,59 +789,56 @@ the same bytes as with version 101.
 Version 103 codes, in an image that takes the kept image's blocks as context, a flag for each
 block whether it is the kept block, and copies it where it is: an edited copy (a dialog over a
 web page, a line of code changed, a caption over a photograph) or a still scene's next frame
-coded each such block's symbols, about 1.5 to 2 bits a block. The compressor takes the flags
-for a plane where they cost fewer bits than it guesses the blocks they copy cost; and it no
-longer takes offsets for blocks the kept block predicts. A web page then with a dialog takes
-119,052 bytes instead of 135,361 (the page alone 116,163), code then with a line changed
-56,848 instead of 67,557 (55,600), a photograph then with a caption 61,176 instead of 65,241
-(57,841), 12 frames of a still scene with a moving patch 59,860 instead of 77,633, a DICOM
-file of 3D colour frames 2,522,727 instead of 2,694,475; those decompress faster (the DICOM
-file in 17.7 s instead of 23.4). The 478 files of the round-trip sets take 134,323,480 bytes
-instead of 134,515,922, the 615 small files 3,870,937 instead of 3,871,135, the 17 Xiph clips
-10,352,726 instead of 10,358,814 (two of them, of still backgrounds, 2.4 % smaller, the others
-within 5 bytes). Version 103 reads versions 100 to 102 too.
+coded each such block's symbols, about 1.5 to 2 bits a block. The compressor takes the flags for
+a plane where they cost fewer bits than it guesses the blocks they copy cost; and it no longer
+takes offsets for blocks the kept block predicts. A web page then with a dialog takes 119,052
+bytes instead of 135,361 (the page alone 116,163), code then with a line changed 56,848 instead
+of 67,557 (55,600), a photograph then with a caption 61,176 instead of 65,241 (57,841), 12
+frames of a still scene with a moving patch 59,860 instead of 77,633, a DICOM file of 3D colour
+frames 2,522,727 instead of 2,694,475; those decompress faster (the DICOM file in 17.7 s instead
+of 23.4). The 478 files of the round-trip sets take 134,323,480 bytes instead of 134,515,922,
+the 615 small files 3,870,937 instead of 3,871,135, the 17 Xiph clips 10,352,726 instead of
+10,358,814 (two of them, of still backgrounds, 2.4 % smaller, the others within 5 bytes).
 
-Version 104 takes runs of 32 KB or more that repeat bytes before them out of the input before
-it is cut into segments, and the decompressor puts them back as copies: a file stored twice in
-a tar, a photograph sent again after another, a frame repeated in another segment, random
-bytes twice. A run is cut so that an image (or image in text) is in it whole or not at all, as
-a run that cuts an image leaves the rest of it to be coded as bytes. The search takes 4.6 ms a
-MB (60 MB of random bytes in 0.28 s). As `pjpg c` makes them, a photograph six times (8.5 MB)
-takes 802,453 bytes instead of 1,604,928, in 4.2 s instead of 5.1 and 80 MB instead of 387
-(with `-t 1` in 3.5 s instead of 8.7); two photographs three times each 1,293,588 instead of
-2,591,211; a photograph, another and the first again 1,255,035 instead of 1,855,602; a tar of
-24 JPEG files and three texts (11 MB) with three of the JPEG files and a text in it again
-4,638,058 instead of 5,386,399; 4.5 MB of random bytes twice 4,500,037 instead of 9,000,010.
-An input without such runs takes version 103's archive but for the version byte: the 615 small
-files and 40 pairs of synthetic screens take the same bytes, and of the 478 files of the
-round-trip sets five are smaller (two DICOM files of ultrasound frames by 281 and 631 bytes, a
-photograph twice by 58) and one larger by 56 bytes (a DICOM file of 3D colour frames, whose
-seven repeated frames the kept image copied already), 134,322,423 bytes instead of
-134,323,480. Version 104 reads versions 100 to 103 too.
+Version 104 takes runs of 32 KB or more that repeat bytes before them out of the input before it
+is cut into segments, and the decompressor puts them back as copies: a file stored twice in a
+tar, a photograph sent again after another, a frame repeated in another segment, random bytes
+twice. A run is cut so that an image (or image in text) is in it whole or not at all, as a run
+that cuts an image leaves the rest of it to be coded as bytes. The search takes 4.6 ms a MB (60
+MB of random bytes in 0.28 s). As `pjpg c` makes them, a photograph six times (8.5 MB) takes
+802,453 bytes instead of 1,604,928, in 4.2 s instead of 5.1 and 80 MB instead of 387 (with `-t
+1` in 3.5 s instead of 8.7); two photographs three times each 1,293,588 instead of 2,591,211; a
+photograph, another and the first again 1,255,035 instead of 1,855,602; a tar of 24 JPEG files
+and three texts (11 MB) with three of the JPEG files and a text in it again 4,638,058 instead of
+5,386,399; 4.5 MB of random bytes twice 4,500,037 instead of 9,000,010. An input without such
+runs takes version 103's archive but for the version byte: the 615 small files and 40 pairs of
+synthetic screens take the same bytes, and of the 478 files of the round-trip sets five are
+smaller (two DICOM files of ultrasound frames by 281 and 631 bytes, a photograph twice by 58)
+and one larger by 56 bytes (a DICOM file of 3D colour frames, whose seven repeated frames the
+kept image copied already), 134,322,423 bytes instead of 134,323,480.
 
 Version 105 codes a lossless image's samples plus an offset modulo 2^16 where some of them are
-above the frame's precision, as a damaged image's are: past the damage its decoder resumes
-with each row's first sample off by what it misread (each row's first sample is predicted from
-the one above), so the rest of the image is the same picture plus a constant modulo 2^16, its
-dark places wrapped past 0 to near 2^16. The compressor takes the offset that starts the
-samples after the widest range of values few of them have (in steps of 256, 2^-14 of the
-samples at most in each), where that leaves the others fewer bits, and codes the samples as
-16-bit ones whose highest bit is that of most, the rest (the garbage decoded at the damage)
-coded whole; an image without such samples codes the offset 0. A Canon raw file with 4 KB
-zeroed in its image, which pjpg stored whole (7,489,126 bytes), takes 6,338,446 (the file
-undamaged 6,248,700), another with 2 KB zeroed 7,810,324 instead of 8,974,224 (undamaged
-7,636,139), a damaged 12-bit lossless test image 412,843 instead of 458,097 and a cut one
-244,194 instead of 257,241; a file damaged in 20 places, which leaves nine tenths of its rows
-garbage rather than offset, is still stored whole. The compressor also cuts an image short
-where its scan's data went bad when bytes written over it hold markers that parse as segments
-after the scan (random bytes: their FF C4, say, a bogus Huffman table), where it took the
-image as bytes whole: the Canon file with 64 KB of random bytes in its image 6,777,095 instead
-of 7,073,847, 30 copies of 15 test images with 4 KB or 512 random bytes in them 7,573,339
-instead of 7,715,031 (8 smaller, none larger). The 478 files of the round-trip sets take
-134,264,135 bytes instead of 134,322,423 (but for those two, within 4 bytes), the 615 small
-files 3,870,772 instead of 3,870,937 (three with random bytes in them 47 to 65 bytes smaller,
-the lossless ones within a byte), and 180 damaged copies of the corpus's images the same.
-Version 105 reads versions 100 to 104 too.
+above the frame's precision, as a damaged image's are: past the damage its decoder resumes with
+each row's first sample off by what it misread (each row's first sample is predicted from the
+one above), so the rest of the image is the same picture plus a constant modulo 2^16, its dark
+places wrapped past 0 to near 2^16. The compressor takes the offset that starts the samples
+after the widest range of values few of them have (in steps of 256, 2^-14 of the samples at most
+in each), where that leaves the others fewer bits, and codes the samples as 16-bit ones whose
+highest bit is that of most, the rest (the garbage decoded at the damage) coded whole; an image
+without such samples codes the offset 0. A Canon raw file with 4 KB zeroed in its image, which
+pjpg stored whole (7,489,126 bytes), takes 6,338,446 (the file undamaged 6,248,700), another
+with 2 KB zeroed 7,810,324 instead of 8,974,224 (undamaged 7,636,139), a damaged 12-bit lossless
+test image 412,843 instead of 458,097 and a cut one 244,194 instead of 257,241; a file damaged
+in 20 places, which leaves nine tenths of its rows garbage rather than offset, is still stored
+whole. The compressor also cuts an image short where its scan's data went bad when bytes written
+over it hold markers that parse as segments after the scan (random bytes: their FF C4, say, a
+bogus Huffman table), where it took the image as bytes whole: the Canon file with 64 KB of
+random bytes in its image 6,777,095 instead of 7,073,847, 30 copies of 15 test images with 4 KB
+or 512 random bytes in them 7,573,339 instead of 7,715,031 (8 smaller, none larger). The 478
+files of the round-trip sets take 134,264,135 bytes instead of 134,322,423 (but for those two,
+within 4 bytes), the 615 small files 3,870,772 instead of 3,870,937 (three with random bytes in
+them 47 to 65 bytes smaller, the lossless ones within a byte), and 180 damaged copies of the
+corpus's images the same.
 
 After version 105, `-t N` counts every thread pjpg runs against N: each segment's thread
 started its image's chroma thread too (and `-b` its halves' and their chroma's), so a
@@ -872,51 +855,46 @@ hashed to a table of one to two entries a sample (16 KB to 4 MB), each the sampl
 after them, and where the entry's check holds, that sample is a candidate for the value coder,
 with a state by how often it came again there and how many of the image's last candidates were
 right. Images with few values or repeated areas gain most: JPEG-LS images made from three of
-pydicom's test images take 9,017 bytes instead of 16,960 (12 bits, 528 values), 6,478 instead
-of 8,436 (8 bits) and 149,082 instead of 155,948 (an ultrasound image of 67 values); a
-two-frame ultrasound image in JPEG-LS 29,273 instead of 31,389, the multi-frame DICOM files of
-lossless frames 0.1 to 2.7 % less. The 478 files of the round-trip sets take 134,212,301 bytes
-instead of 134,264,135 (58 smaller, 7 larger by 16 bytes in all; the photographs the same),
-the 615 small files 3,869,538 instead of 3,870,772. It costs 0.5 % more instructions on a
-lossless image (times within their noise) and 4 MB more memory on a large one. Version 106
-reads versions 100 to 105 too.
+pydicom's test images take 9,017 bytes instead of 16,960 (12 bits, 528 values), 6,478 instead of
+8,436 (8 bits) and 149,082 instead of 155,948 (an ultrasound image of 67 values); a two-frame
+ultrasound image in JPEG-LS 29,273 instead of 31,389, the multi-frame DICOM files of lossless
+frames 0.1 to 2.7 % less. The 478 files of the round-trip sets take 134,212,301 bytes instead of
+134,264,135 (58 smaller, 7 larger by 16 bytes in all; the photographs the same), the 615 small
+files 3,869,538 instead of 3,870,772. It costs 0.5 % more instructions on a lossless image
+(times within their noise) and 4 MB more memory on a large one.
 
-Version 107 codes the samples of a lossless image that takes few of its range's values as
-their places in a map of those values, coded first (each value's distance from the one before,
-mostly the distance before again): 8-bit data scaled to 16 bits, an ultrasound image's
-palette. The compressor takes the map where, near the values of most samples, fewer than a
-quarter of the values are taken; the frame before, as context, has its samples mapped too.
-JPEG-LS images made from pydicom's test images take 52,248 bytes instead of 149,082 (an
-ultrasound image of 67 values) and 4,703 instead of 9,017 (a 12-bit MR image whose values are
-8 apart); four frames of the ultrasound image, a rectangle of each moved, 91,978 instead of
-266,067; a 16-bit test image made from an 8-bit one 29,695 instead of 79,585. The 478 files of
-the round-trip sets take 134,148,844 bytes instead of 134,212,301 (14 smaller, 14 a byte
-larger), the 615 small files 3,869,237 instead of 3,869,538; the time and memory are the same.
-Version 107 reads versions 100 to 106 too.
+Version 107 codes the samples of a lossless image that takes few of its range's values as their
+places in a map of those values, coded first (each value's distance from the one before, mostly
+the distance before again): 8-bit data scaled to 16 bits, an ultrasound image's palette. The
+compressor takes the map where, near the values of most samples, fewer than a quarter of the
+values are taken; the frame before, as context, has its samples mapped too. JPEG-LS images made
+from pydicom's test images take 52,248 bytes instead of 149,082 (an ultrasound image of 67
+values) and 4,703 instead of 9,017 (a 12-bit MR image whose values are 8 apart); four frames of
+the ultrasound image, a rectangle of each moved, 91,978 instead of 266,067; a 16-bit test image
+made from an 8-bit one 29,695 instead of 79,585. The 478 files of the round-trip sets take
+134,148,844 bytes instead of 134,212,301 (14 smaller, 14 a byte larger), the 615 small files
+3,869,237 instead of 3,869,538; the time and memory are the same.
 
 Version 108 gives the lossless family's mixers a trained start, as the JPEG families' have had
 since version 29: learnt in 8 rounds from 14 lossless images made from the even Kodak images
-(`test/mkll.py`: lossless JPEG and JPEG-LS, grey and RGB, 8 to 16 bits, two camera mosaics,
-two near-lossless images, crops from 4,096 samples; `./mk.sh lsprior 8`), none of them in the
-test sets. The 154 lossless files take 48,272,401 bytes instead of 48,282,960 (111 smaller, 5
-larger by 24 bytes in all), small images most: a 12-bit MR image 3,918 instead of 3,976, an
-8-bit test image of 97 samples 77 instead of 82, a Canon sRAW 271,419 instead of 271,723. The
-478 files of the round-trip sets take 134,135,636 bytes instead of 134,148,844, the 615 small
-files 3,867,749 instead of 3,869,237. The table is 0.43 MB of the program's 4.1 MB; it adds no
-work a sample. Version 108 reads versions 100 to 107 too, their lossless images from the plain
-start.
+(`test/mkll.py`: lossless JPEG and JPEG-LS, grey and RGB, 8 to 16 bits, two camera mosaics, two
+near-lossless images, crops from 4,096 samples; `./mk.sh lsprior 8`), none of them in the test
+sets. The 154 lossless files take 48,272,401 bytes instead of 48,282,960 (111 smaller, 5 larger
+by 24 bytes in all), small images most: a 12-bit MR image 3,918 instead of 3,976, an 8-bit test
+image of 97 samples 77 instead of 82, a Canon sRAW 271,419 instead of 271,723. The 478 files of
+the round-trip sets take 134,135,636 bytes instead of 134,148,844, the 615 small files 3,867,749
+instead of 3,869,237. The table is 0.43 MB of the program's 4.1 MB; it adds no work a sample.
 
-Version 109 teaches the byte model version 98's five typical headers only when the input
-holds a JPEG's start (as bytes, or as base64, hex, ASCII85 or a C array's text), a bit after
-the size class saying so: for other bytes they cost an archive's start 3.5 ms, in the pages
-they reach, and 5 to 18 bytes. The byte model's counters then are private memory made at
-once, in 2 MB pages. An empty input takes 3.0 ms to compress instead of 4.7, a 1 KB text 5.2
-instead of 8.0, 250 KB of text 168 ms instead of 192; the 21 small raw files 0.224 s
-compressing and 0.221 s decompressing instead of 0.304 and 0.295 (komla-jpeg 0.249 and
-0.250), their archives 30,586 bytes instead of 30,752. Images are as before: the 478 files of
-the round-trip sets take 134,135,609 bytes instead of 134,135,636, the 615 small files
-3,867,742 instead of 3,867,749, with the same time and memory. Version 109 reads versions 100
-to 108 too.
+Version 109 teaches the byte model version 98's five typical headers only when the input holds a
+JPEG's start (as bytes, or as base64, hex, ASCII85 or a C array's text), a bit after the size
+class saying so: for other bytes they cost an archive's start 3.5 ms, in the pages they reach,
+and 5 to 18 bytes. The byte model's counters then are private memory made at once, in 2 MB
+pages. An empty input takes 3.0 ms to compress instead of 4.7, a 1 KB text 5.2 instead of 8.0,
+250 KB of text 168 ms instead of 192; the 21 small raw files 0.224 s compressing and 0.221 s
+decompressing instead of 0.304 and 0.295 (komla-jpeg 0.249 and 0.250), their archives 30,586
+bytes instead of 30,752. Images are as before: the 478 files of the round-trip sets take
+134,135,609 bytes instead of 134,135,636, the 615 small files 3,867,742 instead of 3,867,749,
+with the same time and memory.
 
 Since version 109 the compressor's pre-pass also takes a run that holds a JPEG image's scans
 whole but starts in its headers, from the segment where the repeat starts: the same photograph
@@ -932,47 +910,44 @@ date changed (9.0 MB, the two in two segments) 3,482,659 instead of 6,953,860, i
 CPU instead of 34.9. The 478 files of the round-trip sets, the 615 small files and the 154
 lossless ones take the same bytes.
 
-Version 110 lets an image take as its context an earlier image of the run, not only the one
-kept before it: a part of a new kind (8) gives the earlier image's place (the bytes from its
-end to the next part's start, and its length) and how it is kept (its coefficients, or its
-pixels, reduced 2, 4 or 8 times where it is that much larger), and each side parses those
-bytes again, the decompressor from its output, and keeps that image as version 8's or version
-9's kept part would be. The compressor remembers the last 1,024 images it coded whole (not
-nested nor in text, neither cut nor with gaps, of 64 luma blocks to 2^20 blocks) and takes one
-whose coefficients and steps are the image's (a hash of them: the same photograph saved again
-progressive or with other Huffman tables, by jpegtran), else, where the image kept is not of
-the image's picture, the one of the last 256 whose thumbnail (version 57's) is nearest the
-image's, if near enough (both 64 pixels or more each way): one of its planes' sizes (the
-photograph at another quality), else of another size or sampling (its pixels). Kodak's 24
-photographs at qualities 95, 90, 75 and 50 (8.2 MB), the 24 of each quality together, take
-3,700,238 bytes instead of 5,890,018 (each photograph's four together 3,328,940, as before),
-in 21.2 s instead of 20.7 compressing and 17.6 instead of 18.6 decompressing, in 73 MB instead
-of 63; three photographs at quality 90 and the first again saved progressive by jpegtran
-190,381 instead of 301,567; the three and the three at quality 75 278,420 instead of 382,534;
-the three at 768x512 and then at 384x256 266,729 instead of 298,260, at 192x128 and then
-768x512 255,870 instead of 260,560; a gray copy of a photograph, another and the photograph
-212,681 instead of 279,299; a photograph, another and the first at 4:2:2 218,212 instead of
-270,716, at 500x333 209,121 instead of 241,633; 350 overlapping 128x128 crops of five
-photographs 767,141 instead of 768,641. The 478 files of the round-trip sets, the 615 small
-files and the 154 lossless ones take the same bytes as before. Version 110 reads versions 100
-to 109 too.
+Version 110 lets an image take as its context an earlier image of the run, not only the one kept
+before it: a part of a new kind (8) gives the earlier image's place (the bytes from its end to
+the next part's start, and its length) and how it is kept (its coefficients, or its pixels,
+reduced 2, 4 or 8 times where it is that much larger), and each side parses those bytes again,
+the decompressor from its output, and keeps that image as version 8's or version 9's kept part
+would be. The compressor remembers the last 1,024 images it coded whole (not nested nor in text,
+neither cut nor with gaps, of 64 luma blocks to 2^20 blocks) and takes one whose coefficients
+and steps are the image's (a hash of them: the same photograph saved again progressive or with
+other Huffman tables, by jpegtran), else, where the image kept is not of the image's picture,
+the one of the last 256 whose thumbnail (version 57's) is nearest the image's, if near enough
+(both 64 pixels or more each way): one of its planes' sizes (the photograph at another quality),
+else of another size or sampling (its pixels). Kodak's 24 photographs at qualities 95, 90, 75
+and 50 (8.2 MB), the 24 of each quality together, take 3,700,238 bytes instead of 5,890,018
+(each photograph's four together 3,328,940, as before), in 21.2 s instead of 20.7 compressing
+and 17.6 instead of 18.6 decompressing, in 73 MB instead of 63; three photographs at quality 90
+and the first again saved progressive by jpegtran 190,381 instead of 301,567; the three and the
+three at quality 75 278,420 instead of 382,534; the three at 768x512 and then at 384x256 266,729
+instead of 298,260, at 192x128 and then 768x512 255,870 instead of 260,560; a gray copy of a
+photograph, another and the photograph 212,681 instead of 279,299; a photograph, another and the
+first at 4:2:2 218,212 instead of 270,716, at 500x333 209,121 instead of 241,633; 350
+overlapping 128x128 crops of five photographs 767,141 instead of 768,641. The 478 files of the
+round-trip sets, the 615 small files and the 154 lossless ones take the same bytes as before.
 
-Since version 111 an image of a segmented archive's segment (an input of 8 MB or more) may
-take as its earlier image one of the segments before it, as it may one of its own: the
-compressor first parses each segment's input for the images it may keep (`PjCoro::ref_scan()`,
-in threads), and each segment's run looks among those of the segments before it too, after its
-own; the decompressor of that segment waits until the segments before it have given the
-image's bytes (their outputs are read as they grow), then parses it as version 110 does.
-Kodak's 96 images by quality and the 24 at qualities 90 and 50 saved progressive by jpegtran
-(11.3 MB, three segments) take 3,704,520 bytes instead of 6,648,049 (one run, `-s`:
-3,701,241), in 12.8 s instead of 12.4 compressing on four CPUs and 25.5 instead of 32.0 on
-one, 17.8 s instead of 10.7 decompressing on four CPUs and 21.0 instead of 26.2 on one; 12
-photographs of 3000x2000 a few pixels apart (9.5 MB, two segments) 2,659,069 instead of
-2,895,889 (`-s`: 2,657,839), in 18.9 s instead of 18.1 compressing and 28.0 instead of 19.3
-decompressing on four CPUs: a segment whose first image takes the last of the segment before
-it waits for nearly all of it, so its decompression loses the threads' speed (and gains the
-archive's bytes). The 478 files of the round-trip sets and the 615 small files take the same
-bytes as before. Version 111 reads versions 100 to 110 too.
+Since version 111 an image of a segmented archive's segment (an input of 8 MB or more) may take
+as its earlier image one of the segments before it, as it may one of its own: the compressor
+first parses each segment's input for the images it may keep (`PjCoro::ref_scan()`, in threads),
+and each segment's run looks among those of the segments before it too, after its own; the
+decompressor of that segment waits until the segments before it have given the image's bytes
+(their outputs are read as they grow), then parses it as version 110 does. Kodak's 96 images by
+quality and the 24 at qualities 90 and 50 saved progressive by jpegtran (11.3 MB, three
+segments) take 3,704,520 bytes instead of 6,648,049 (one run, `-s`: 3,701,241), in 12.8 s
+instead of 12.4 compressing on four CPUs and 25.5 instead of 32.0 on one, 17.8 s instead of 10.7
+decompressing on four CPUs and 21.0 instead of 26.2 on one; 12 photographs of 3000x2000 a few
+pixels apart (9.5 MB, two segments) 2,659,069 instead of 2,895,889 (`-s`: 2,657,839), in 18.9 s
+instead of 18.1 compressing and 28.0 instead of 19.3 decompressing on four CPUs: a segment whose
+first image takes the last of the segment before it waits for nearly all of it, so its
+decompression loses the threads' speed (and gains the archive's bytes). The 478 files of the
+round-trip sets and the 615 small files take the same bytes as before.
 
 Since then the compressor (its archives version 111's) also takes as an earlier image one
 whose picture the image's is turned or mirrored from, as jpegtran turns it, or cut from,
@@ -999,22 +974,21 @@ segmented inputs above take the same bytes as before; 96 photographs with no cop
 decompressor reads the archives.
 
 Version 112 also takes a crop cut off an earlier image's block lines and saved again, whose
-coefficients then do not give the earlier image's: where the crop's thumbnail is found as a
-part of the earlier image's (now at every place half a cell apart, `PjCoro::crop_diff()`),
-nearer than any image as a whole, the earlier image's pixels are kept as they are, and the
-crop takes a rectangle of them as version 58's thumbnails do, at the place about the
-thumbnail's whose pixels differ least from the crop's (`JModel::ks_pick()`); a crop of the
-earlier image's shape, which took the whole of it resampled, first codes whether it takes a
-rectangle. After a photograph at quality 90 (4:4:4) and two others, eight crops of it saved
-again, seven at places off its block lines (300x200 to 700x300, at qualities 75 to 95, 4:4:4
-or 4:2:0) take 5,616 to 28,232 bytes instead of 24,901 to 111,459, its crop at 100,50 saved
-again 13,668 instead of 70,995; eight photographs at quality 90, then a crop of each so cut
-and saved again (1.6 MB), 896,976 instead of 1,185,099 (the eight alone 832,058), compressing
-in 3.7 s and decompressing in 3.5, about as before. The 478 files of the round-trip sets take
-2 bytes more (the flag), the 41 web-size sets 2 fewer, the 615 small files, the 154 lossless
-ones and the segmented inputs the same bytes; 96 photographs with no copies among them
-compress in 11.8 s instead of 11.9 (the least of two runs). Version 112 reads versions 100 to
-111 too.
+coefficients then do not give the earlier image's: where the crop's thumbnail is found as a part
+of the earlier image's (now at every place half a cell apart, `PjCoro::crop_diff()`), nearer
+than any image as a whole, the earlier image's pixels are kept as they are, and the crop takes a
+rectangle of them as version 58's thumbnails do, at the place about the thumbnail's whose pixels
+differ least from the crop's (`JModel::ks_pick()`); a crop of the earlier image's shape, which
+took the whole of it resampled, first codes whether it takes a rectangle. After a photograph at
+quality 90 (4:4:4) and two others, eight crops of it saved again, seven at places off its block
+lines (300x200 to 700x300, at qualities 75 to 95, 4:4:4 or 4:2:0) take 5,616 to 28,232 bytes
+instead of 24,901 to 111,459, its crop at 100,50 saved again 13,668 instead of 70,995; eight
+photographs at quality 90, then a crop of each so cut and saved again (1.6 MB), 896,976 instead
+of 1,185,099 (the eight alone 832,058), compressing in 3.7 s and decompressing in 3.5, about as
+before. The 478 files of the round-trip sets take 2 bytes more (the flag), the 41 web-size sets
+2 fewer, the 615 small files, the 154 lossless ones and the segmented inputs the same bytes; 96
+photographs with no copies among them compress in 11.8 s instead of 11.9 (the least of two
+runs).
 
 Version 112's compressor now also finds a part of an earlier image resized smaller, as a web
 page's sizes of a photograph are (a 16:9 or square part at 480x270 or 300x300): the crop's
@@ -1049,90 +1023,84 @@ header before it takes 785 bytes instead of 1,120. The compressor also looks onc
 image, inside the bytes a candidate it refuses has parsed, from the first FF D8 FF after its
 start (once: the bytes that candidates found there parse are not looked at again), so a
 photograph cut short before its frame, as a download stopped in its first kilobytes, codes its
-Exif thumbnail, whole or cut, as a JPEG: five photographs with thumbnails of 6 to 19 KB, cut
-in the middle of the thumbnail, just after it and just before the frame's scan, take 87,858
-bytes instead of 121,536 (21 to 34 % fewer each). The 478 files of the round-trip sets, the
-154 lossless ones, the 41 web-size sets and the segmented inputs take the same bytes, the 615
-small files 1,088 fewer (a photograph's first 5,179 bytes 3,476 instead of 4,657; four copies
-of a small image in four APPn segments of an image whose Exif segment holds no TIFF header,
-1,398 instead of 1,305: each copy recoded, which the byte model took as repeats). Version 113
-reads versions 100 to 112 too, as they were made; version 112's refuses version 113's.
+Exif thumbnail, whole or cut, as a JPEG: five photographs with thumbnails of 6 to 19 KB, cut in
+the middle of the thumbnail, just after it and just before the frame's scan, take 87,858 bytes
+instead of 121,536 (21 to 34 % fewer each). The 478 files of the round-trip sets, the 154
+lossless ones, the 41 web-size sets and the segmented inputs take the same bytes, the 615 small
+files 1,088 fewer (a photograph's first 5,179 bytes 3,476 instead of 4,657; four copies of a
+small image in four APPn segments of an image whose Exif segment holds no TIFF header, 1,398
+instead of 1,305: each copy recoded, which the byte model took as repeats).
 
 Version 114 recodes a JPEG image in an HTTP body sent in chunks (`Transfer-Encoding: chunked`,
-as a WARC file's responses and a capture's often are), which a chunk's line (its length in
-hex, then CR LF) cuts every few kilobytes, whole: the chunks are a text whose bytes are coded
-as any text's (its images as images), with their lengths (less 1); the last may be cut short
-by the input's end. The image must start a chunk (one starting inside a chunk, as a frame of a
+as a WARC file's responses and a capture's often are), which a chunk's line (its length in hex,
+then CR LF) cuts every few kilobytes, whole: the chunks are a text whose bytes are coded as any
+text's (its images as images), with their lengths (less 1); the last may be cut short by the
+input's end. The image must start a chunk (one starting inside a chunk, as a frame of a
 multipart stream sent in chunks, is not found), the chunks be of 16 bytes to 16 MB and their
-lengths' digits of one case. A photograph of 145,746 bytes in chunks of 4 KB takes 102,547
-bytes instead of 105,441 (alone 102,492), in chunks of 20 to 3,000 bytes 102,555 instead of
-104,271, of 100 bytes 102,532 instead of 143,912, with lengths in upper case 102,544 instead
-of 133,617, cut short in a chunk 50,238 instead of 51,916. An image in a text (base64, hex,
-ASCII85, a C array, DICOM items or HTTP chunks) now also takes an earlier image as the kept
-part (version 110), and is one that a later image takes, in a text or not (the texts' bytes
-are kept for that, at most 256 MB of them): four photographs, the fourth the first again, in
-mails of other line widths take 296,540 bytes instead of 397,340 (as files 296,473), in chunks
-296,633 instead of 458,936, in one base64 block 296,427 instead of 397,227; fourteen
-photographs in base64 and again in reverse order 422,053 instead of 728,399; a WARC file of
-five chunked responses (photographs of 146 and 169 KB, the first again last, and two small
-images) 163,475 instead of 378,053 (its bodies sent whole: 163,193, as before). 25 MB of
-mails, responses chunked and whole and random bytes take 4,888,498 bytes instead of 10,629,987
-with `-s` (44 s compressing instead of 110, 21 decompressing instead of 48), and 8,719,268
-instead of 12,052,438 segmented (a segment now cut before the chunk's line or DICOM item's tag
-before its image). Inputs with no text take the same bytes: the 478 files of the round-trip
-sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the segmented
-inputs. Version 114 reads versions 100 to 113 too, as they were made; version 113's refuses
-version 114's.
+lengths' digits of one case. A photograph of 145,746 bytes in chunks of 4 KB takes 102,547 bytes
+instead of 105,441 (alone 102,492), in chunks of 20 to 3,000 bytes 102,555 instead of 104,271,
+of 100 bytes 102,532 instead of 143,912, with lengths in upper case 102,544 instead of 133,617,
+cut short in a chunk 50,238 instead of 51,916. An image in a text (base64, hex, ASCII85, a C
+array, DICOM items or HTTP chunks) now also takes an earlier image as the kept part (version
+110), and is one that a later image takes, in a text or not (the texts' bytes are kept for that,
+at most 256 MB of them): four photographs, the fourth the first again, in mails of other line
+widths take 296,540 bytes instead of 397,340 (as files 296,473), in chunks 296,633 instead of
+458,936, in one base64 block 296,427 instead of 397,227; fourteen photographs in base64 and
+again in reverse order 422,053 instead of 728,399; a WARC file of five chunked responses
+(photographs of 146 and 169 KB, the first again last, and two small images) 163,475 instead of
+378,053 (its bodies sent whole: 163,193, as before). 25 MB of mails, responses chunked and whole
+and random bytes take 4,888,498 bytes instead of 10,629,987 with `-s` (44 s compressing instead
+of 110, 21 decompressing instead of 48), and 8,719,268 instead of 12,052,438 segmented (a
+segment now cut before the chunk's line or DICOM item's tag before its image). Inputs with no
+text take the same bytes: the 478 files of the round-trip sets, the 615 small files, the 154
+lossless ones, the 41 web-size sets and the segmented inputs.
 
 Version 115 puts an SQLite database's payloads together again before the input is compressed.
-SQLite keeps a row (or an index's key) too long for a page's cell in a chain of overflow
-pages, each one's first 4 bytes the next one's number, so that a JPEG image in a BLOB is cut
-every page (4 KB by default), its first bytes, in the cell, usually on a page written after
-the others: pjpg coded nearly all of it as bytes. Now each chain's bytes are put after its
-cell's own, where the number of its first page was, and the pages' numbers left out, before
-the input is compressed (with a table of the chains after it: where each one's number was, its
-length, its pages); an index's chains only where they hold a JPEG image's start (an index of a
-text column's keys took 0.2 % more). The databases are found where "SQLite format 3" starts a
-header SQLite writes, the chains in the cells of their table and index pages, each checked to
-the end (its pages' numbers in the database, none twice nor another chain's, the last pointing
-to none). Twelve photographs (596,964 bytes, alone 301,029) in a database of 4 KB pages take
-304,997 bytes instead of 569,018, of 1 KB pages 301,270 instead of 573,420; an MBTiles file of
-409 map tiles of 256x256 (3,272,704 bytes; its tiles alone 1,687,127) 1,705,281 instead of
-2,045,655; databases of photographs with rows deleted and added since, with auto_vacuum
-546,062 instead of 1,036,411, without 669,281 instead of 932,121 (pages left by the rows
-deleted coded as bytes), in a WITHOUT ROWID table 275,601 instead of 506,548, in WAL mode
-172,077 instead of 318,168, of 512-byte pages 218,368 instead of 407,165, of 64 KB pages (most
-of the photographs in their cells) 224,720 instead of 260,312; a tar of three databases
-573,774 instead of 1,190,723. Text gains too: 13.8 MB of text in BLOBs takes 427,112 bytes
-instead of 803,510 (pages of 1 KB) and 428,075 instead of 710,252 (4 KB); PROJ's proj.db (9.1
-MB, two chains) 781,918 instead of 782,016. Inputs with no SQLite database take the same
-bytes: the 478 files of the round-trip sets, the 615 small files, the 154 lossless ones, the
-41 web-size sets and the segmented inputs. Version 115 reads versions 100 to 114 too, as they
-were made; version 114's refuses version 115's.
+SQLite keeps a row (or an index's key) too long for a page's cell in a chain of overflow pages,
+each one's first 4 bytes the next one's number, so that a JPEG image in a BLOB is cut every page
+(4 KB by default), its first bytes, in the cell, usually on a page written after the others:
+pjpg coded nearly all of it as bytes. Now each chain's bytes are put after its cell's own, where
+the number of its first page was, and the pages' numbers left out, before the input is
+compressed (with a table of the chains after it: where each one's number was, its length, its
+pages); an index's chains only where they hold a JPEG image's start (an index of a text column's
+keys took 0.2 % more). The databases are found where "SQLite format 3" starts a header SQLite
+writes, the chains in the cells of their table and index pages, each checked to the end (its
+pages' numbers in the database, none twice nor another chain's, the last pointing to none).
+Twelve photographs (596,964 bytes, alone 301,029) in a database of 4 KB pages take 304,997 bytes
+instead of 569,018, of 1 KB pages 301,270 instead of 573,420; an MBTiles file of 409 map tiles
+of 256x256 (3,272,704 bytes; its tiles alone 1,687,127) 1,705,281 instead of 2,045,655;
+databases of photographs with rows deleted and added since, with auto_vacuum 546,062 instead of
+1,036,411, without 669,281 instead of 932,121 (pages left by the rows deleted coded as bytes),
+in a WITHOUT ROWID table 275,601 instead of 506,548, in WAL mode 172,077 instead of 318,168, of
+512-byte pages 218,368 instead of 407,165, of 64 KB pages (most of the photographs in their
+cells) 224,720 instead of 260,312; a tar of three databases 573,774 instead of 1,190,723. Text
+gains too: 13.8 MB of text in BLOBs takes 427,112 bytes instead of 803,510 (pages of 1 KB) and
+428,075 instead of 710,252 (4 KB); PROJ's proj.db (9.1 MB, two chains) 781,918 instead of
+782,016. Inputs with no SQLite database take the same bytes: the 478 files of the round-trip
+sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the segmented inputs.
 
 Version 116 takes Ogg pages' headers out of the packets that hold a JPEG image. An Ogg stream
 (an Opus or Vorbis file) keeps its tags in a comment packet, a cover picture in it as base64
-text (METADATA_BLOCK_PICTURE, a FLAC picture block), and a packet longer than a page goes on
-in pages of its own, each after a header of 27 bytes or more: every 4 KB where mutagen
-(Picard, beets) wrote the tags, every 8 KB with TagLib, every 64 KB with libogg. pjpg recoded
-the picture up to the first of them and coded the rest as bytes. Now, where a packet that goes
-on in other pages holds a JPEG image's start (FF D8 FF, or its base64 at any of its three
-places), the headers of those pages are taken out before the input is compressed, with a table
-of their types, granule positions and lacing values after it; their stream's and page's
-numbers come from the page before, their CRC from the page (one whose CRC is wrong keeps its
-header). The pages are found where "OggS" and a 0 start a page, each one right after the one
-before, a packet going on only in a page of its stream numbered one after the page before and
-marked as going on. Twenty seconds of Opus at 96 kb/s (177,102 bytes, 174,414 as an archive)
-with a 112,525-byte cover picture (74,801 alone) take 249,305 bytes instead of 285,911 (the
-tags in pages of 4 KB), 249,308 instead of 284,672 (8 KB), 249,294 instead of 270,183 (64 KB);
-the same as Vorbis 278,374 instead of 315,731, 278,364 instead of 314,481 and 278,359 instead
-of 299,804; the picture in an older COVERART tag (its own base64) 249,272 instead of 286,823;
-three such files one after another 454,991 instead of 619,597. Base64 text of a JPEG image
-right after an '=' (a tag's or a query's "key=/9j/...") is recoded too, where pjpg took it for
-the inside of a text before: the picture after "COVERART=" alone 74,819 bytes instead of
-112,071. The 478 files of the round-trip sets, the 615 small files, the 154 lossless ones, the
-41 web-size sets and the segmented inputs take the bytes they took before. Version 116 reads
-versions 100 to 115 too, as they were made; version 115's refuses version 116's.
+text (METADATA_BLOCK_PICTURE, a FLAC picture block), and a packet longer than a page goes on in
+pages of its own, each after a header of 27 bytes or more: every 4 KB where mutagen (Picard,
+beets) wrote the tags, every 8 KB with TagLib, every 64 KB with libogg. pjpg recoded the picture
+up to the first of them and coded the rest as bytes. Now, where a packet that goes on in other
+pages holds a JPEG image's start (FF D8 FF, or its base64 at any of its three places), the
+headers of those pages are taken out before the input is compressed, with a table of their
+types, granule positions and lacing values after it; their stream's and page's numbers come from
+the page before, their CRC from the page (one whose CRC is wrong keeps its header). The pages
+are found where "OggS" and a 0 start a page, each one right after the one before, a packet going
+on only in a page of its stream numbered one after the page before and marked as going on.
+Twenty seconds of Opus at 96 kb/s (177,102 bytes, 174,414 as an archive) with a 112,525-byte
+cover picture (74,801 alone) take 249,305 bytes instead of 285,911 (the tags in pages of 4 KB),
+249,308 instead of 284,672 (8 KB), 249,294 instead of 270,183 (64 KB); the same as Vorbis
+278,374 instead of 315,731, 278,364 instead of 314,481 and 278,359 instead of 299,804; the
+picture in an older COVERART tag (its own base64) 249,272 instead of 286,823; three such files
+one after another 454,991 instead of 619,597. Base64 text of a JPEG image right after an '=' (a
+tag's or a query's "key=/9j/...") is recoded too, where pjpg took it for the inside of a text
+before: the picture after "COVERART=" alone 74,819 bytes instead of 112,071. The 478 files of
+the round-trip sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the
+segmented inputs take the bytes they took before.
 
 Version 117 writes the value-set trials' choices into the archive. Since version 15 a finely
 quantized plane of 4,096 blocks or more codes its first rows with both sets of value contexts
@@ -1140,76 +1108,69 @@ and takes, for each of the three value families, the set that coded them in fewe
 decompressor ran the other set over those rows too, only to make the same choice. Now the
 compressor writes each trial's choice after the archive's first six bytes (since version 150 at
 its end), a byte a trial (the set each family took, whether the later planes of that size keep
-them, and whether each family's other set codes again after it, in a later plane or a
-sequence's frames), and the decompressor runs a trial's other set only for the families that
-code with it later: none, for most trials (226 of the 239 over the round-trip sets keep pjpg's
-set for all three families). The 16 of the 46 tuning photographs that have a trial decompress
-in 4.74 s instead of 5.49 (13.7 % less, up to 26 % for one), a 6.9 MB photograph at quality 100
+them, and whether each family's other set codes again after it, in a later plane or a sequence's
+frames), and the decompressor runs a trial's other set only for the families that code with it
+later: none, for most trials (226 of the 239 over the round-trip sets keep pjpg's set for all
+three families). The 16 of the 46 tuning photographs that have a trial decompress in 4.74 s
+instead of 5.49 (13.7 % less, up to 26 % for one), a 6.9 MB photograph at quality 100
 (3840x2160) in 16.5 s instead of 18.1 and in 134 MB instead of 155; each of their archives is 3
 to 6 bytes larger (103 of the 478 files of the round-trip sets, 431 bytes in all; 22 of the 615
 small files, 87; 15 of the 41 web-size sets, 51). Compressing takes the time it took, and an
-archive with no trial is version 116's but for its version byte. Version 117 reads versions 100
-to 116 too, as they were made (their trials run both sets in the decompressor, as before);
-version 116's refuses version 117's.
+archive with no trial is version 116's but for its version byte.
 
 Version 118 codes a progressive image's end-of-band decisions more cheaply. Where a block ends
-its band in a progressive AC scan and the block after it has nothing to code in the band
-either, the archive records whether the encoder ended its run of empty blocks there; libjpeg's
-rule predicts it almost always (a 4096x3072 progressive photograph, 4:4:4: 670,789 such
-decisions in 29 bytes), yet each went through the side information's model, its counters,
-mixers and APMs, 1.7 % of the decompressor's instructions. Now each is one adaptive
-probability of 16 (by the rule's choice, a first or a refinement scan, the last two
-decisions), coded as it is: that photograph decompresses in 44.12 G instructions instead of
-44.79 G (1.5 % fewer), its archive 888,610 bytes instead of 888,635; a Kodak image made
-progressive by jpegli in 2.63 G instead of 2.68 G (1.7 % fewer), by jpegtran 1.26 G instead of
-1.27 G (0.8 %). The 55 photographs of the validation set and of komla-jpeg's test images made
-progressive by jpegtran take 2,777,574 bytes instead of 2,777,559, jpegli's 34 progressive
-files 2,168,459 instead of 2,168,466, the 478 files of the round-trip sets 134,135,149 instead
-of 134,136,042, the 615 small files 3,866,748 instead of 3,866,741; a sequential image's
-archive is version 117's but for its version byte. Version 118 reads versions 100 to 117 too,
-as they were made; version 117's refuses version 118's.
+its band in a progressive AC scan and the block after it has nothing to code in the band either,
+the archive records whether the encoder ended its run of empty blocks there; libjpeg's rule
+predicts it almost always (a 4096x3072 progressive photograph, 4:4:4: 670,789 such decisions in
+29 bytes), yet each went through the side information's model, its counters, mixers and APMs,
+1.7 % of the decompressor's instructions. Now each is one adaptive probability of 16 (by the
+rule's choice, a first or a refinement scan, the last two decisions), coded as it is: that
+photograph decompresses in 44.12 G instructions instead of 44.79 G (1.5 % fewer), its archive
+888,610 bytes instead of 888,635; a Kodak image made progressive by jpegli in 2.63 G instead of
+2.68 G (1.7 % fewer), by jpegtran 1.26 G instead of 1.27 G (0.8 %). The 55 photographs of the
+validation set and of komla-jpeg's test images made progressive by jpegtran take 2,777,574 bytes
+instead of 2,777,559, jpegli's 34 progressive files 2,168,459 instead of 2,168,466, the 478
+files of the round-trip sets 134,135,149 instead of 134,136,042, the 615 small files 3,866,748
+instead of 3,866,741; a sequential image's archive is version 117's but for its version byte.
 
-Version 119 gives the byte model fewer counters for an input that holds a JPEG image. Of such
-an input the byte model codes only the headers, a few KB, yet each of its ten hashed tables
-had at least 2^14 slots of 64 bytes, 1 MB, and the headers' bytes, with the typical headers
-it is taught at the start, reached most of their pages. Now the least is 2^10 slots (the size
-class gives more where the headers are longer); where the bytes the byte model is told of (raw
-parts, header blobs) come to more than twice the compressor's guess of them, the slots are
-made again as version 118 made them (an image the guess counted as scan data and coded as
-bytes: a damaged lossless image, a JPEG-LS image of a form pjpg does not recode). A 36 KB
-photograph decompresses with 2,902 page faults instead of 3,929, in 5.0 ms of the system's
-time instead of 6.0 (of about 71 ms), and compresses in 7.5 ms of it instead of 8.5; a small
-image's peak memory is about 1.7 MB lower. The archives: the 478 files of the round-trip sets
-134,135,060 bytes instead of 134,135,149 (88 larger, by 12 at most, 58 smaller, by 26 at
-most), the 615 small files 3,866,856 instead of 3,866,748 (116 larger, by 7 at most), the 82
-photographs of the tuning and test sets 15 bytes larger, the 97 high-quality and web files 43
-larger. Version 119 reads versions 100 to 118 too, as they were made; version 118's refuses
-version 119's.
+Version 119 gives the byte model fewer counters for an input that holds a JPEG image. Of such an
+input the byte model codes only the headers, a few KB, yet each of its ten hashed tables had at
+least 2^14 slots of 64 bytes, 1 MB, and the headers' bytes, with the typical headers it is
+taught at the start, reached most of their pages. Now the least is 2^10 slots (the size class
+gives more where the headers are longer); where the bytes the byte model is told of (raw parts,
+header blobs) come to more than twice the compressor's guess of them, the slots are made again
+as version 118 made them (an image the guess counted as scan data and coded as bytes: a damaged
+lossless image, a JPEG-LS image of a form pjpg does not recode). A 36 KB photograph decompresses
+with 2,902 page faults instead of 3,929, in 5.0 ms of the system's time instead of 6.0 (of about
+71 ms), and compresses in 7.5 ms of it instead of 8.5; a small image's peak memory is about 1.7
+MB lower. The archives: the 478 files of the round-trip sets 134,135,060 bytes instead of
+134,135,149 (88 larger, by 12 at most, 58 smaller, by 26 at most), the 615 small files 3,866,856
+instead of 3,866,748 (116 larger, by 7 at most), the 82 photographs of the tuning and test sets
+15 bytes larger, the 97 high-quality and web files 43 larger.
 
 Version 120 gives the least-squares fits a directional prediction of each block from its
-neighbours' pixels. Where the blocks above, to the left and above-left are there, the
-structure tensor of the Sobel gradients of their pixels (the three rows above the row next to
-the block, the three columns left of the column next to it) gives the orientation of the
-edges they show; the row above the block and the column to its left are carried along that
-orientation into the block (49 angles, 0 to 135 degrees in steps of 2.8125: from the left,
-straight down, from above-right; each pixel between two of the row or the column by a weight
-in 256ths, tables from `tools/gentab.cpp`; a flat area straight down), and the result's coefficients are an input of each interior and edge
-fit, beside them the same scaled by the orientation's coherence squared (how clear an edge
-the neighbours show: the fit weighs the prediction by it), and the DC fit takes its DC; all
-in integers. The fits' trained start has the new inputs' weights (`./mk.sh fprior`, four
-rounds over the 63 training photographs). The 27 tuning photographs take 2,121,559 bytes
-instead of 2,132,949 (-0.53 %), the 19 validation ones 610,692 instead of 614,004 (-0.54 %),
-komla-jpeg's 36 test images 2,153,816 instead of 2,162,882 (-0.42 %): the prediction alone
--0.41, -0.40 and -0.29 %, its scaled copy -0.10, -0.09 and -0.10 %, the DC -0.01, -0.01 and
--0.02 %, the trained start the rest. The 478 files of the round-trip sets take 133,917,924 bytes
-instead of 134,135,060 (-0.16 %; 11 larger, by 199 at most, the most two Motion JPEG files and
-two large high-quality photographs; 293 smaller), the 615 small files 3,850,019 instead of
-3,866,856 (-0.44 %; 46 larger, by 47 at most). It costs about 5 % more instructions to
-compress and to decompress (the prediction, 2 % of the time, and the fits' two more inputs):
-`main.jpg` (`-t 1`) compresses in 3.06 s of CPU time instead of 2.93 and decompresses in 3.21
-instead of 3.03.
-Each plane keeps two rows of its blocks' pixels for it, 136 bytes a block. Version 120 reads
-versions 100 to 119 too, as they were made; version 119's refuses version 120's.
+neighbours' pixels. Where the blocks above, to the left and above-left are there, the structure
+tensor of the Sobel gradients of their pixels (the three rows above the row next to the block,
+the three columns left of the column next to it) gives the orientation of the edges they show;
+the row above the block and the column to its left are carried along that orientation into the
+block (49 angles, 0 to 135 degrees in steps of 2.8125: from the left, straight down, from
+above-right; each pixel between two of the row or the column by a weight in 256ths, tables from
+`tools/gentab.cpp`; a flat area straight down), and the result's coefficients are an input of
+each interior and edge fit, beside them the same scaled by the orientation's coherence squared
+(how clear an edge the neighbours show: the fit weighs the prediction by it), and the DC fit
+takes its DC; all in integers. The fits' trained start has the new inputs' weights
+(`./mk.sh fprior`, four rounds over the 63 training photographs). The 27 tuning photographs take
+2,121,559 bytes instead of 2,132,949 (-0.53 %), the 19 validation ones 610,692 instead of
+614,004 (-0.54 %), komla-jpeg's 36 test images 2,153,816 instead of 2,162,882 (-0.42 %): the
+prediction alone -0.41, -0.40 and -0.29 %, its scaled copy -0.10, -0.09 and -0.10 %, the DC
+-0.01, -0.01 and -0.02 %, the trained start the rest. The 478 files of the round-trip sets take
+133,917,924 bytes instead of 134,135,060 (-0.16 %; 11 larger, by 199 at most, the most two
+Motion JPEG files and two large high-quality photographs; 293 smaller), the 615 small files
+3,850,019 instead of 3,866,856 (-0.44 %; 46 larger, by 47 at most). It costs about 5 % more
+instructions to compress and to decompress (the prediction, 2 % of the time, and the fits' two
+more inputs): `main.jpg` (`-t 1`) compresses in 3.06 s of CPU time instead of 2.93 and
+decompresses in 3.21 instead of 3.03. Each plane keeps two rows of its blocks' pixels for it,
+136 bytes a block.
 
 Version 121 sharpens a chroma block's predictions from luma and from the first chroma. Their
 scales (the least-squares ratio of this chroma's coefficients to the luma's, or to the first
@@ -1221,49 +1182,46 @@ more input (beside the luma's coefficient as it is, whose weight is the fit's ow
 the chroma DC fit the luma's and the first chroma's DC differences from the blocks above and to
 the left times their scales; the fits' trained start gives the new inputs weight 0. The 27
 tuning photographs take 2,119,037 bytes instead of 2,121,559 (-0.12 %), the 19 validation ones
-609,423 instead of 610,692 (-0.21 %), komla-jpeg's 36 test images 2,150,458 instead of
-2,153,816 (-0.16 %): the scales -0.05, -0.14 and -0.07 %, the fits' input -0.04, -0.05 and
--0.06 %, the DC fit's -0.02, -0.01 and -0.03 %. The 478 files of the round-trip sets take
-133,846,816 bytes instead of 133,917,924 (-0.05 %; 34 larger, by 7 at most; 173 smaller), the
-615 small files 3,845,710 instead of 3,850,019 (-0.11 %; 95 larger, by 15 at most). Grey images
-are coded as before; colour ones take 0.5 to 1 % more instructions (the fits' one more input):
-a Kodak photograph at q90 4:4:4 0.9 % more to compress and 1.0 % more to decompress, at q75
-4:2:0 0.6 % more. `main.jpg` (`-t 1`) takes about the same time: 3.29 s of CPU time to compress
-instead of 3.26, 3.27 to decompress instead of 3.25. Version 121 reads versions 100 to 120 too,
-as they were made; version 120's refuses version 121's.
+609,423 instead of 610,692 (-0.21 %), komla-jpeg's 36 test images 2,150,458 instead of 2,153,816
+(-0.16 %): the scales -0.05, -0.14 and -0.07 %, the fits' input -0.04, -0.05 and -0.06 %, the DC
+fit's -0.02, -0.01 and -0.03 %. The 478 files of the round-trip sets take 133,846,816 bytes
+instead of 133,917,924 (-0.05 %; 34 larger, by 7 at most; 173 smaller), the 615 small files
+3,845,710 instead of 3,850,019 (-0.11 %; 95 larger, by 15 at most). Grey images are coded as
+before; colour ones take 0.5 to 1 % more instructions (the fits' one more input): a Kodak
+photograph at q90 4:4:4 0.9 % more to compress and 1.0 % more to decompress, at q75 4:2:0 0.6 %
+more. `main.jpg` (`-t 1`) takes about the same time: 3.29 s of CPU time to compress instead of
+3.26, 3.27 to decompress instead of 3.25.
 
-Version 122 lets a chroma block's directional prediction (version 120's) see the luma inside
-the block. The orientation came from the gradients of the chroma neighbours' pixels alone; now
-the structure tensor also sums the Sobel gradients of the luma's pixels at the chroma's
-resolution inside the block (its rows and columns 1 to 6), which are known when the chroma is
-coded and show the edges the chroma shares. The 27 tuning photographs take 2,118,063 bytes
-instead of 2,119,037 (-0.05 %), the 19 validation ones 609,314 instead of 609,423 (-0.02 %),
-komla-jpeg's 36 test images 2,149,844 instead of 2,150,458 (-0.03 %); the 478 files of the
-round-trip sets 133,828,171 instead of 133,846,816 (-0.01 %; 51 larger, by 966 bytes at most,
-0.02 % of a 5.7 MB photograph; 160 smaller), the 615 small files 3,844,555 instead of 3,845,710
-(-0.03 %; 75 larger, by 52 at most). Grey images are coded as before; colour ones take 0.1 to
-0.2 % more instructions. Version 122 reads versions 100 to 121 too, as they were made; version
-121's refuses version 122's.
+Version 122 lets a chroma block's directional prediction (version 120's) see the luma inside the
+block. The orientation came from the gradients of the chroma neighbours' pixels alone; now the
+structure tensor also sums the Sobel gradients of the luma's pixels at the chroma's resolution
+inside the block (its rows and columns 1 to 6), which are known when the chroma is coded and
+show the edges the chroma shares. The 27 tuning photographs take 2,118,063 bytes instead of
+2,119,037 (-0.05 %), the 19 validation ones 609,314 instead of 609,423 (-0.02 %), komla-jpeg's
+36 test images 2,149,844 instead of 2,150,458 (-0.03 %); the 478 files of the round-trip sets
+133,828,171 instead of 133,846,816 (-0.01 %; 51 larger, by 966 bytes at most, 0.02 % of a 5.7 MB
+photograph; 160 smaller), the 615 small files 3,844,555 instead of 3,845,710 (-0.03 %; 75
+larger, by 52 at most). Grey images are coded as before; colour ones take 0.1 to 0.2 % more
+instructions.
 
 Version 123 codes a block's edges under a constraint across its corner. The mean of the block's
 first row less the mean of its first column, each extrapolated half a pixel outward, is about
 the like difference of the block above's last two rows and the block to the left's last two
 columns. A row's mean holds the first column's coefficients alone, a column's the first row's,
-and the DCs cancel, so this is one linear relation between the fourteen edge coefficients,
-which no prediction used. Each edge coefficient's blend is now taken for the mean of a
-Gaussian, its expected error for the variance, and replaced by its mean given the relation and
-the values known: edge 0's with edge 1's still unknown, edge 1's with edge 0's known, value by
-value, the expected error reduced with it (the relation's noise a tracked multiple of the
-blends' variances); both edges' blends are made before either is coded. The 27 tuning
-photographs take 2,106,680 bytes instead of 2,118,063 (-0.54 %), the 19 validation ones 606,671
-instead of 609,314 (-0.43 %), komla-jpeg's 36 test images 2,141,785 instead of 2,149,844 (-0.37
-%), `main.jpg` 840,068 instead of 856,005 (-1.86 %); the 478 files of the round-trip sets
+and the DCs cancel, so this is one linear relation between the fourteen edge coefficients, which
+no prediction used. Each edge coefficient's blend is now taken for the mean of a Gaussian, its
+expected error for the variance, and replaced by its mean given the relation and the values
+known: edge 0's with edge 1's still unknown, edge 1's with edge 0's known, value by value, the
+expected error reduced with it (the relation's noise a tracked multiple of the blends'
+variances); both edges' blends are made before either is coded. The 27 tuning photographs take
+2,106,680 bytes instead of 2,118,063 (-0.54 %), the 19 validation ones 606,671 instead of
+609,314 (-0.43 %), komla-jpeg's 36 test images 2,141,785 instead of 2,149,844 (-0.37 %),
+`main.jpg` 840,068 instead of 856,005 (-1.86 %); the 478 files of the round-trip sets
 133,181,199 instead of 133,828,171 (-0.48 %; 2 larger, by 90 bytes at most; 308 smaller), the
-615 small files 3,827,823 instead of 3,844,555 (-0.44 %; 29 larger, by 23 at most). It takes
-1.0 to 1.3 % more instructions (a Kodak photograph at q90 4:4:4 1.0 % more to compress and to
+615 small files 3,827,823 instead of 3,844,555 (-0.44 %; 29 larger, by 23 at most). It takes 1.0
+to 1.3 % more instructions (a Kodak photograph at q90 4:4:4 1.0 % more to compress and to
 decompress, at q75 4:2:0 1.3 and 1.2 % more), `main.jpg` (`-t 1`) about 2 % more time to
-decompress. Version 123 reads versions 100 to 122 too, as they were made; version 122's refuses
-version 123's.
+decompress.
 
 Version 124 puts the directional prediction (version 120's) among the predictions an edge
 coefficient's blend weighs by their errors here and at the blocks around, where it was only an
@@ -1275,8 +1233,7 @@ instead of 2,141,785 (-0.14 %), `main.jpg` 839,488 instead of 840,068 (-0.07 %);
 of the round-trip sets 133,128,842 instead of 133,181,199 (-0.04 %; 101 larger, by 537 bytes at
 most, 0.015 % of a 3.5 MB photograph; 201 smaller), the 615 small files 3,824,383 instead of
 3,827,823 (-0.09 %; 137 larger, by 24 at most). It takes 0.4 to 0.8 % more instructions,
-`main.jpg` (`-t 1`) about 1 % more time to decompress. Version 124 reads versions 100 to 123
-too, as they were made; version 123's refuses version 124's.
+`main.jpg` (`-t 1`) about 1 % more time to decompress.
 
 Version 125 codes a split image's planes after its first chroma (Cr; with four planes the last
 two) by a third state of the model, in a thread of its own beside the luma's and Cb's, where
@@ -1284,17 +1241,16 @@ version 77 coded them after Cb in Cb's state, which left Cr's whole plane to cod
 luma's thread was done: Cr waits for the luma's rows and Cb's as Cb waits for the luma's. On
 four CPUs a 12.6 MP 4:2:0 photograph (`main.jpg`) decompresses in 2.43 s instead of 3.00 and
 compresses in 2.43 instead of 3.09, a 12.6 MP 4:4:4 progressive one 2.25 and 3.16 instead of
-3.82 and 4.41, a 1 MP 4:4:4 one of fine quantization (A10) 0.82 instead of 1.20 (up to 10 %
-more CPU time, 4 to 8 MB more memory); with `-t 1` about the time it took. Cr's state learns
-from Cr alone, where it learnt from all of Cb first: the 27 tuning photographs take 2,104,907
-bytes instead of 2,104,609 (+0.014 %), the 19 validation ones 606,128 instead of 605,976
-(+0.025 %), komla-jpeg's 36 test images 2,139,208 instead of 2,138,875 (+0.016 %), `main.jpg`
-839,647 instead of 839,488 (+0.019 %); the 478 files of the round-trip sets 133,147,273 instead
-of 133,128,842 (+0.014 %; 86 larger, by 0.2 % at most, 4:4:4 photographs of fine quantization
-the most, 2,231 bytes of 1.26 MB at most; 6 smaller), the 615 small files 3,824,833 instead of
+3.82 and 4.41, a 1 MP 4:4:4 one of fine quantization (A10) 0.82 instead of 1.20 (up to 10 % more
+CPU time, 4 to 8 MB more memory); with `-t 1` about the time it took. Cr's state learns from Cr
+alone, where it learnt from all of Cb first: the 27 tuning photographs take 2,104,907 bytes
+instead of 2,104,609 (+0.014 %), the 19 validation ones 606,128 instead of 605,976 (+0.025 %),
+komla-jpeg's 36 test images 2,139,208 instead of 2,138,875 (+0.016 %), `main.jpg` 839,647
+instead of 839,488 (+0.019 %); the 478 files of the round-trip sets 133,147,273 instead of
+133,128,842 (+0.014 %; 86 larger, by 0.2 % at most, 4:4:4 photographs of fine quantization the
+most, 2,231 bytes of 1.26 MB at most; 6 smaller), the 615 small files 3,824,833 instead of
 3,824,383. A cut image whose Cr reached fewer than 4,096 blocks, and `-b`'s bands, keep Cr in
-Cb's state as before. Version 125 reads versions 100 to 124 too, as they were made; version
-124's refuses version 125's.
+Cb's state as before.
 
 After version 125 the compressor codes a plane's decisions in a thread beside the one that
 works out their contexts (bit-exact: the archive is the same, and the decompressor, which needs
@@ -1322,54 +1278,53 @@ at most 116,224, an order-0 entropy of 7.995 bits a byte or more) and whose pair
 the one before are as many as random bytes' (40,000 of the 65,536 or more: 41,427 expected; a
 few hundred where bytes repeat or count up). The byte model gained nothing on such bytes, and
 took 1.6 µs a byte: compressing on one thread, xz's and 7z's output and random bytes take 10
-bytes more in 65536 than they are (as they did) in about a twentieth of the time (2.1 MB of
-xz's in 0.14 s instead of 3.5, 3 MB of random bytes in 0.23 instead of 4.0), gzip's
-slightly less (2,881,238 bytes 2,877,632 instead of 2,878,198, its parts that look random
-taken, in 2.4 s instead of 4.4), and bzip2's, text, fonts and JPEG images' parts are as they were
-(no part of them so taken). Not with `-r`, whose RAW bytes are another compressor's. Version
-126 reads versions 100 to 125 too.
+bytes more in 65536 than they are (as they did) in about a twentieth of the time (2.1 MB of xz's
+in 0.14 s instead of 3.5, 3 MB of random bytes in 0.23 instead of 4.0), gzip's slightly less
+(2,881,238 bytes 2,877,632 instead of 2,878,198, its parts that look random taken, in 2.4 s
+instead of 4.4), and bzip2's, text, fonts and JPEG images' parts are as they were (no part of
+them so taken). Not with `-r`, whose RAW bytes are another compressor's.
 
-With it, inputs of several gigabytes that are mostly another compressor's output (an archive
-of archives) took too long and too much memory: a 6 GB archive ran out of memory after taking
-20 GB. pjpg read its input into a buffer that doubled as it grew, kept each segment's archive
-and then a copy of them all, and copied a segment or an input stored as it is again. Since
-then it maps an input of 16 MB or more into memory rather than reading it (on 64-bit builds;
-a pipe or a device is read as before, into a buffer of the length the file says), a segment's
-archive or output takes room for its length at once rather than doubling, the segments'
-archives and outputs are written one after another from where they are rather than copied into
-one, and a segment or an input stored as it is is written from the input, its archive's bytes
-the input's (decompressing, a stored segment's output is the archive's bytes, checked). 256 MB
-of random bytes on four CPUs: compressing, 268 MB of private memory instead of 778, in 7.8 s
-instead of 119; decompressing, 155 MB of memory in 0.9 s. A 60 MB file of text, random bytes
-and a photograph (8 of its 12 segments stored): 54,684,263 bytes instead of 54,689,688 in 6.2 s
-instead of 28.5, private memory 240 MB instead of 308; decompressing, 6.0 s instead of 8.7,
-217 MB instead of 321. Since the release after version 149 decompressing writes each segment to
-its place in the output's file as it decodes, and reads copies and earlier images back from there:
-a 608 MB file of random bytes and photographs takes 73 MB of private memory instead of 591, in
-the same time or less. Compressing writes the segments' archives as they are done, 256 MB of
-them waiting in memory at most: the same file takes 296 MB instead of 597, in the same time.
-A segment is 64 MB long at most since then, so that the first is written early: Linux 6.8's
-source tar (1.89 GB, segments of 112 MB before) has it on the disk after 71 s instead of 138, in
-the same time in all and 0.04 % less space; inputs up to 1 GB are cut as before.
-An input with long repeats (version 104), Ogg pages' headers or SQLite's chains taken out or
-moved was copied as it was left; since then it is a list of pieces of the input where they are:
-the 608 MB file with 60 MB of it once more at its end takes 293 MB instead of 898, in 7.7 s
-instead of 8.3. The same release's `-y` and `t` check each segment as it is made rather than the
-archive put together in memory, a pipe's input past 16 MB and what the archives of databases and
-Ogg files decompress to first go through a file, and a 32-bit build reads an input of more than
-128 MB by windows of 256 KB, 2 MB a thread, rather than whole into memory: with `-y` the 608 MB
-file takes 295 MB of private memory instead of 1,737 and 8.3 s instead of 10.2, by a pipe 327 MB
-instead of 883, and a 32-bit build compresses and restores 6 GB in 1.5 GB of memory. Version
-150 puts the trials' choices (version 117) at the end of a run's archive rather than in front of
-it, in reverse, the last byte first to be read: the archives are as large as version 149's, and
-the run whose turn it is is written as it is coded, a megabyte at a time. With `-s` the 608 MB
-file has its first bytes on the disk after 2.4 s instead of 15.0, 15 s in all as before, and takes
-91 MB of private memory instead of 327. Version 150 reads versions 100 to 149 too.
-What the compressor looks for in the whole input before it codes any (repeats, images, where
-segments are cut) took a pass each; since then it is one walk (`index.inc`), 64 MB at a time, so
-that a file larger than memory is read once for it instead of 11 times: with 1.4 GB of memory, a
-3 GB file of random bytes and photographs takes 44 s instead of 79; from the page cache the
-walk takes half the time (Linux's tar: 6.2 s instead of 14.6). The archives are the same.
+With it, inputs of several gigabytes that are mostly another compressor's output (an archive of
+archives) took too long and too much memory: a 6 GB archive ran out of memory after taking 20
+GB. pjpg read its input into a buffer that doubled as it grew, kept each segment's archive and
+then a copy of them all, and copied a segment or an input stored as it is again. Since then it
+maps an input of 16 MB or more into memory rather than reading it (on 64-bit builds; a pipe or a
+device is read as before, into a buffer of the length the file says), a segment's archive or
+output takes room for its length at once rather than doubling, the segments' archives and
+outputs are written one after another from where they are rather than copied into one, and a
+segment or an input stored as it is is written from the input, its archive's bytes the input's
+(decompressing, a stored segment's output is the archive's bytes, checked). 256 MB of random
+bytes on four CPUs: compressing, 268 MB of private memory instead of 778, in 7.8 s instead of
+119; decompressing, 155 MB of memory in 0.9 s. A 60 MB file of text, random bytes and a
+photograph (8 of its 12 segments stored): 54,684,263 bytes instead of 54,689,688 in 6.2 s
+instead of 28.5, private memory 240 MB instead of 308; decompressing, 6.0 s instead of 8.7, 217
+MB instead of 321. Since the release after version 149 decompressing writes each segment to its
+place in the output's file as it decodes, and reads copies and earlier images back from there: a
+608 MB file of random bytes and photographs takes 73 MB of private memory instead of 591, in the
+same time or less. Compressing writes the segments' archives as they are done, 256 MB of them
+waiting in memory at most: the same file takes 296 MB instead of 597, in the same time. A
+segment is 64 MB long at most since then, so that the first is written early: Linux 6.8's source
+tar (1.89 GB, segments of 112 MB before) has it on the disk after 71 s instead of 138, in the
+same time in all and 0.04 % less space; inputs up to 1 GB are cut as before. An input with long
+repeats (version 104), Ogg pages' headers or SQLite's chains taken out or moved was copied as it
+was left; since then it is a list of pieces of the input where they are: the 608 MB file with 60
+MB of it once more at its end takes 293 MB instead of 898, in 7.7 s instead of 8.3. The same
+release's `-y` and `t` check each segment as it is made rather than the archive put together in
+memory, a pipe's input past 16 MB and what the archives of databases and Ogg files decompress to
+first go through a file, and a 32-bit build reads an input of more than 128 MB by windows of 256
+KB, 2 MB a thread, rather than whole into memory: with `-y` the 608 MB file takes 295 MB of
+private memory instead of 1,737 and 8.3 s instead of 10.2, by a pipe 327 MB instead of 883, and
+a 32-bit build compresses and restores 6 GB in 1.5 GB of memory. Version 150 puts the trials'
+choices (version 117) at the end of a run's archive rather than in front of it, in reverse, the
+last byte first to be read: the archives are as large as version 149's, and the run whose turn
+it is is written as it is coded, a megabyte at a time. With `-s` the 608 MB file has its first
+bytes on the disk after 2.4 s instead of 15.0, 15 s in all as before, and takes 91 MB of private
+memory instead of 327. What the compressor looks for in the whole input before it codes any
+(repeats, images, where segments are cut) took a pass each; since then it is one walk
+(`index.inc`), 64 MB at a time, so that a file larger than memory is read once for it instead of
+11 times: with 1.4 GB of memory, a 3 GB file of random bytes and photographs takes 44 s instead
+of 79; from the page cache the walk takes half the time (Linux's tar: 6.2 s instead of 14.6).
+The archives are the same.
 
 The passes over the whole input before its segments start then ran on one thread, at about 60
 MB/s: the search for long repeats (version 104) and the walk that finds where segments are cut.
@@ -1408,28 +1363,28 @@ earlier image of its planes' sizes whose luma's first row of blocks and steps ar
 hash of them) is taken before one whose thumbnail is nearer. 111 JPEGs of the test sets (67 MB,
 12 segments) take 33,500,209 bytes instead of 37,081,339 (with `-s` 33,624,278 instead of
 35,825,287: the segments' cuts no longer cost, as most of their 3.4 % was such copies, whose
-earlier image was in a segment before), in 50.0 s instead of 53.3 compressing on four CPUs
-(52.0 to 54.4 instead of 45.3 to 49.6 decompressing: more segments wait); the 1,259 of them (248
-MB) 100,910,827 instead of 103,886,854; a Kodak photograph at quality 90, another, and the first
+earlier image was in a segment before), in 50.0 s instead of 53.3 compressing on four CPUs (52.0
+to 54.4 instead of 45.3 to 49.6 decompressing: more segments wait); the 1,259 of them (248 MB)
+100,910,827 instead of 103,886,854; a Kodak photograph at quality 90, another, and the first
 with 16 bytes zeroed among its scans 166,157 instead of 260,426; the two and the first at
 quality 75 cut short 173,715 instead of 197,017; three photographs, the first cut short and the
 first damaged 208,413 instead of 303,429. The 3,375 files of the round-trip sets (whole, cut,
-with gaps, lossless) take the same bytes as before. Version 127 reads versions 100 to 126 too.
+with gaps, lossless) take the same bytes as before.
 
 Version 128 splits an image that takes the kept image's blocks as context moved, by a motion
 vector or tile by tile (a clip's frame, a burst's shot, a crop of a panning sequence), by planes
 as version 77 splits an image that takes none: its chroma by states of their own, in threads of
 their own. Version 77 kept such an image's chroma in its luma's state, which learns from the
 luma how well the kept blocks predict (a photograph and seven encodings of it, crops, other
-qualities and progressive, are 0.4 % larger split); one taken moved costs little split. 12
-shots of 3000x2000 (two segments) take 2,651,497 bytes instead of 2,649,169 (+0.09 %) and
-decompress in 15.1 to 15.6 s instead of 17.2 (2.0 of four CPUs busy instead of 1.6; 192 MB of
-memory instead of 288), compressing in about the time they took; 16 frames of 1920x1080 Motion
-JPEG 2,677,929 instead of 2,679,324, compressed in 10.0 s instead of 12.6 and decompressed in
-10.3 instead of 13.3; five crops of 2880x1620 panning across a photograph 2,168,532 instead of
+qualities and progressive, are 0.4 % larger split); one taken moved costs little split. 12 shots
+of 3000x2000 (two segments) take 2,651,497 bytes instead of 2,649,169 (+0.09 %) and decompress
+in 15.1 to 15.6 s instead of 17.2 (2.0 of four CPUs busy instead of 1.6; 192 MB of memory
+instead of 288), compressing in about the time they took; 16 frames of 1920x1080 Motion JPEG
+2,677,929 instead of 2,679,324, compressed in 10.0 s instead of 12.6 and decompressed in 10.3
+instead of 13.3; five crops of 2880x1620 panning across a photograph 2,168,532 instead of
 2,168,528, in 12.5 and 13.4 s instead of 13.4 and 15.2. The photograph and its seven encodings
 (none moved) take the same bytes, the 111 JPEGs 33,500,324 instead of 33,499,973, the 1,259
-100,902,954 instead of 100,901,293. Version 128 reads versions 100 to 127 too.
+100,902,954 instead of 100,901,293.
 
 Since the release after version 128 the compressor (the format unchanged) takes an earlier image
 whose luma's first row of blocks and steps are the image's first for a whole image too, where
@@ -1448,72 +1403,67 @@ expect nonzero and their sum, from the first 12 fits in zigzag order rather than
 makes each other fit's sum only where its value is coded (most blocks' last nonzero comes
 before): the 4096x3072 4:2:0 image compresses in 2.7 % less CPU time and decompresses in 4.1 %
 less (`-t 1`, the least of five runs), the 3840x2560 4:2:0 progressive one in 2.4 and 2.5 %
-less, a 550x660 grey photograph in 2.0 and 3.4 % less; a 1152x864 4:2:0 one at quality 90,
-whose blocks code more of their places, in the same time. The 478 files of the round-trip
-sets take 133,150,183 bytes instead of 133,148,292 (+0.0014 %), the 615 small files 3,824,997
-instead of 3,824,833. Version 129 reads versions 100 to 128 too.
+less, a 550x660 grey photograph in 2.0 and 3.4 % less; a 1152x864 4:2:0 one at quality 90, whose
+blocks code more of their places, in the same time. The 478 files of the round-trip sets take
+133,150,183 bytes instead of 133,148,292 (+0.0014 %), the 615 small files 3,824,997 instead of
+3,824,833.
 
 Version 130 codes an edge's seven places one by one, each value with its zero decision, rather
 than the edge's count first and its values while the count left is short of the places left (a
 block with a match candidate, whose count the edge's could copy, keeps the count): the edge
 value coder's contexts that took the count left and the count take instead how many of the
 places after this one, and of this one on, the count's blends put a half step or more from 0,
-with the edge's nonzeros so far, and the coder's trained start is learnt for it (`jp_ed130`,
-`ja_ed130`; `./mk.sh eprior`). Nine large photographs take 3,645,476 bytes instead of 3,665,934
-(-0.56 %), the 19 validation photographs 605,147 instead of 606,164 (-0.17 %), 36 others
-2,136,554 instead of 2,139,313 (-0.13 %), 14 files that take kept images 2,033,876 instead of
-2,044,942, a tar of 11 scanned booklet pages at 600 dpi 27,303,984 instead of 27,403,370
-(-0.36 %); the 478 files of the round-trip sets 132,871,823 instead of 133,150,183 (-0.21 %),
-the 615 small files 3,817,994 instead of 3,824,997 (-0.18 %). It costs time where edges have
-few nonzeros, each edge now coding seven decisions: the 4096x3072 4:2:0 image decompresses in
-3.98 s instead of 3.55 and compresses in 3.82 instead of 3.57 (`-t 1`, the least of five),
-another photograph of that size 4.31 and 4.42 instead of 3.76 and 3.74; 1152x864 images at
-quality 90, 4:2:0 and grey, 0.3 to 1.2 % more decompressing and 3 to 4 % more compressing.
-Version 130 reads versions 100 to 129 too.
+with the edge's nonzeros so far, and the coder's trained start is learnt for it. Nine large
+photographs take 3,645,476 bytes instead of 3,665,934 (-0.56 %), the 19 validation photographs
+605,147 instead of 606,164 (-0.17 %), 36 others 2,136,554 instead of 2,139,313 (-0.13 %), 14
+files that take kept images 2,033,876 instead of 2,044,942, a tar of 11 scanned booklet pages at
+600 dpi 27,303,984 instead of 27,403,370 (-0.36 %); the 478 files of the round-trip sets
+132,871,823 instead of 133,150,183 (-0.21 %), the 615 small files 3,817,994 instead of 3,824,997
+(-0.18 %). It costs time where edges have few nonzeros, each edge now coding seven decisions:
+the 4096x3072 4:2:0 image decompresses in 3.98 s instead of 3.55 and compresses in 3.82 instead
+of 3.57 (`-t 1`, the least of five), another photograph of that size 4.31 and 4.42 instead of
+3.76 and 3.74; 1152x864 images at quality 90, 4:2:0 and grey, 0.3 to 1.2 % more decompressing
+and 3 to 4 % more compressing.
 
 Version 131 codes an edge's count first again, as version 129 did: its archives are version
 129's but for their version byte. Decompressing large photographs (`-t 1`, the least of five)
 version 130 took 6 to 12 % more time than version 129 (the 4096x3072 4:2:0 image 3.84 s against
 3.61, two 3.3 MP photographs 4.11 against 3.75 and 5.02 against 4.47, a 1 MP 4:2:2 one 0.445
 against 0.414) for archives 0.2 to 1.0 % smaller (A10, 4:4:4 of fine quantization, 0.07 %
-larger and 0.6 % slower), and decompression's speed comes first. Version 131 reads version 130
-too (its edges place by place, `jp_ed130`), and 100 to 129.
+larger and 0.6 % slower), and decompression's speed comes first.
 
-Version 132 solves a model state's edge fits at every fourth batch of 16 samples, not each,
-once the state has coded 2^13 blocks (each batch still merged into the fits' sums at once):
-a large photograph's edge fits then remember four times as many samples, and the solves'
-time, most of it the edge fits', mostly goes. Decompressing (`-t 1`, the least of five,
-against version 131): the 4096x3072 4:2:0 image in 3.35 s instead of 3.50 (783,480 bytes
-instead of 783,609), two 3.3 MP photographs in 3.52 and 4.22 s instead of 3.61 and 4.40
-(each 0.02 % smaller), A10 in 1.64 instead of 1.66 (609,185 bytes instead of 609,309),
-mma.jpg (20.7 MP at quality 98) in 9.95 s instead of 10.29 (1,265,210 bytes instead of
-1,265,574; with the default threads 7.89 s instead of 8.10). Nine large photographs take
-3,665,045 bytes instead of 3,665,934 (-0.024 %), the 19 validation photographs 606,175
-instead of 606,164, 36 others 2,139,324 instead of 2,139,313: an image of fewer than 2^13
-blocks a state is coded as before. Version 132 reads versions 100 to 131 too.
+Version 132 solves a model state's edge fits at every fourth batch of 16 samples, not each, once
+the state has coded 2^13 blocks (each batch still merged into the fits' sums at once): a large
+photograph's edge fits then remember four times as many samples, and the solves' time, most of
+it the edge fits', mostly goes. Decompressing (`-t 1`, the least of five, against version 131):
+the 4096x3072 4:2:0 image in 3.35 s instead of 3.50 (783,480 bytes instead of 783,609), two 3.3
+MP photographs in 3.52 and 4.22 s instead of 3.61 and 4.40 (each 0.02 % smaller), A10 in 1.64
+instead of 1.66 (609,185 bytes instead of 609,309), mma.jpg (20.7 MP at quality 98) in 9.95 s
+instead of 10.29 (1,265,210 bytes instead of 1,265,574; with the default threads 7.89 s instead
+of 8.10). Nine large photographs take 3,665,045 bytes instead of 3,665,934 (-0.024 %), the 19
+validation photographs 606,175 instead of 606,164, 36 others 2,139,324 instead of 2,139,313: an
+image of fewer than 2^13 blocks a state is coded as before.
 
-Version 133 goes on from there: past a state's 2^13th block its edge fits solve at every
-eighth batch and its interior fits at every second, each forgetting twice as much at a solve,
-so that they remember as many samples as before. Decompressing (`-t 1`, the least of five,
-against version 132): the 4096x3072 image 3.35 s instead of 3.40, the two 3.3 MP photographs
-3.41 and 4.24 s instead of 3.48 and 4.27, A10 1.63 instead of 1.65 (1.3 % fewer instructions);
-the nine large photographs 3,665,217 bytes instead of 3,665,045 (+0.005 %), the validation
-photographs 606,185 instead of 606,175, the 36 others 2,139,334 instead of 2,139,324.
-Version 133 reads versions 100 to 132 too.
+Version 133 goes on from there: past a state's 2^13th block its edge fits solve at every eighth
+batch and its interior fits at every second, each forgetting twice as much at a solve, so that
+they remember as many samples as before. Decompressing (`-t 1`, the least of five, against
+version 132): the 4096x3072 image 3.35 s instead of 3.40, the two 3.3 MP photographs 3.41 and
+4.24 s instead of 3.48 and 4.27, A10 1.63 instead of 1.65 (1.3 % fewer instructions); the nine
+large photographs 3,665,217 bytes instead of 3,665,045 (+0.005 %), the validation photographs
+606,185 instead of 606,175, the 36 others 2,139,334 instead of 2,139,324.
 
-Version 134 codes the 7x7 count (the interior's nonzero coefficients, 0 to 49) by a tree
-that first asks whether it is 2^k or more: below, its k low bits alone; else the old tree of
-six decisions, one of them known. k follows the block's expected count (from the fits) and
-whether it is luma or chroma, chosen as the counts go by which k would have taken the fewest
-decisions; a high-quality block keeps the old tree. Decisions a count: main.jpg saved again at
-quality 75 2.44 instead of 6, main.jpg 3.15, A10 5.19. Decompressing (`-t 1`, the least of
-three to five, against version 133): main.jpg 3.15 s instead of 3.25, main.jpg at quality 75
-2.22 instead of 2.37, a 1 MP photograph at quality 75 (4:2:2) 0.353 instead of 0.381, at 90
-(4:2:0) 0.431 instead of 0.458, A10 the same, mma.jpg 1.8 % fewer instructions (1,265,273
-bytes instead of 1,264,919); the 19 validation photographs 2.6 % faster in
-all, 606,339 bytes instead of 606,185 (+0.025 %), the 36 others 3.7 % faster, 2,139,856
-instead of 2,139,334 (+0.024 %); the nine large photographs 3,665,256 bytes instead of
-3,665,217. Version 134 reads versions 100 to 133 too.
+Version 134 codes the 7x7 count (the interior's nonzero coefficients, 0 to 49) by a tree that
+first asks whether it is 2^k or more: below, its k low bits alone; else the old tree of six
+decisions, one of them known. k follows the block's expected count (from the fits) and whether
+it is luma or chroma, chosen as the counts go by which k would have taken the fewest decisions;
+a high-quality block keeps the old tree. Decisions a count: main.jpg saved again at quality 75
+2.44 instead of 6, main.jpg 3.15, A10 5.19. Decompressing (`-t 1`, the least of three to five,
+against version 133): main.jpg 3.15 s instead of 3.25, main.jpg at quality 75 2.22 instead of
+2.37, a 1 MP photograph at quality 75 (4:2:2) 0.353 instead of 0.381, at 90 (4:2:0) 0.431
+instead of 0.458, A10 the same, mma.jpg 1.8 % fewer instructions (1,265,273 bytes instead of
+1,264,919); the 19 validation photographs 2.6 % faster in all, 606,339 bytes instead of 606,185
+(+0.025 %), the 36 others 3.7 % faster, 2,139,856 instead of 2,139,334 (+0.024 %); the nine
+large photographs 3,665,256 bytes instead of 3,665,217.
 
 Since the release after version 134 the decompressor writes a sequential Huffman scan of 8,192
 blocks or more in threads where one is left: its MCUs in up to 32 ranges of whole restart
@@ -1806,9 +1756,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh prior [+]ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start (its mixers' and fits' weights, the value families' APMs' rows), from the files (`IDX/prior.py`; with `+`, learning on from `prior.inc` as it is; changes every archive: a new archive version) |
 | `./mk.sh lsprior ROUNDS FILE...` | after them, train apart the lossless family's mixers (`IDX/prior.py --ls`), from lossless images (version 108's: `./mk.sh lsprior 8` on the 14 of `test/mkll.py`) |
 | `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
-| `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits120`, the means over the files of the fits' weights after each), each round from the one before (the first from `jp_fits` with the new inputs' weights 0) (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
-| `./mk.sh zprior ROUNDS FILE...` | rewrite the mixers' trained start of `ed` and `dc` alone (`prior.inc`'s `jp_ed` and `jp_dc`: with a value's predictions as inputs, version 151; `jp_ed150` and `jp_dc150`, older archives', and the APMs' rows stay), each round from the one before, then `PRIOR_FAMS="ed dc" ./mk.sh kprior` for their rows of `tm` 1 (version 151's: `./mk.sh zprior 32` on the 63 photographs of `./mk.sh prior`, then `kprior 8` on its 14 files) |
-| `./mk.sh eprior ROUNDS FILE...` | (version 130's sources) rewrite `ed`'s trained start alone (`prior.inc`'s `jp_ed130` and `ja_ed130`, version 130's alone, which later versions read: an edge's places coded one by one), each round from the one before (the first from `jp_ed` and `ja_ed` where `prior.inc` has no `jp_ed130`), then `PRIOR_FAMS=ed ./mk.sh kprior` for its rows of `tm` 1 alone (version 130's: 32 rounds on the 63 photographs of `./mk.sh prior`, then `PRIOR_FAMS=ed ./mk.sh kprior 16` on its 14 files) |
+| `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits`, the means over the files of the fits' weights after each), each round from the one before (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -2769,106 +2717,21 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of versions 100 to 151 (version 101's archive made without `-b` is
-version 100's but for its version byte, version 104's without copies version 103's, version 105's, 106's, 107's
-and 108's without lossless images version 104's, 105's, 106's and 107's, version 110's without
-earlier images' parts version 109's, version 111's without segments version 110's, version
-112's in which no image follows an image kept as pixels of its shape and larger version 111's,
-version 113's in which no image's headers hold an Exif block with no TIFF structure version
-112's, version 114's with no image in a text taking an earlier image or taken by a later one,
-nor a text of HTTP chunks, version 113's, version 115's of an input with no SQLite database's
-chains version 114's, version 116's of an input with no Ogg page's header taken out version
-115's, version 117's with no trial version 116's, and version 127's in which no cut image nor
-one with gaps takes an earlier image version 126's, and version 128's in which no image that
-takes the kept image's blocks moved is split version 127's, and version 150's with no trial
-version 149's) and no older: it names an older archive's version and stops; version 150's pjpg
-(commit 07209c6) reads versions 100 to 150, version 149's (commit 87a4744) versions 100 to 149,
-version 127's (commit 60f9aa3) versions 100 to 127,
-version 126's pjpg (commit cca61b3) reads versions 100 to 126, version
-116's pjpg (commit 6c649b5) reads versions 100 to 116,
-version 115's pjpg (commit 92c14f2) reads versions 100 to 115, version 114's pjpg (commit
-f468aaa) reads versions 100 to 114, version 113's (commit 9f3842b) versions 100 to 113,
-version 112's (commit 3d0c896) reads versions 100 to 112, version 111's (commit ae869f7) reads
-versions 100 to 111, version 110's (commit 7912044) versions 100 to 110, version 109's (commit
-5374f39) versions 100 to 109, version 108's (commit 652e571) versions 100 to 108, version
-107's (commit 1067d3e) versions 100 to 107, version 106's (commit 4c15217) versions 100 to
-106, version 105's (commit 5f2c536) versions 100 to 105, version 104's (commit d0c5d02)
-versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit
-d00e4aa) versions 100 to 102, version 101's (commit 4c07b59) versions 101 and 100, version
-100's (commit 69f3faa) version 100, version 99's (commit 87469b6) version 99, version 98's
-(commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit
-6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d)
-version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version
-92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90,
-version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88,
-version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version
-85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's
-(commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit
-26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5)
-versions 79 and 78 (an archive it made without `-r` is version 78's but for its version byte),
-version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77,
-version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version
-74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's
-(commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit
-9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1:
-pjpg's before 12-bit, arithmetic coding, shifted coefficients and nested images, and it has
-neither of the last two; version 2: before cut images; version 3: before lossless images;
-version 4: before Motion JPEG frames and a lossless image's rows, which it reads as the
-mosaic's rows; version 5: before an image's tables were given, whose images that do not define
-a table take 1s for it; version 6: before parts continued earlier ones; version 7: before
-images took the image before as context; version 8: before images took one of another size as
-context; version 9: before JPEG-LS images; version 10: before lossless images took the frame
-before as context; version 11: before cut JPEG-LS images; version 12: before base64 and hex
-text; version 13: before segmented archives; version 14: before the second set of value
-contexts; version 15: before that set was tried only in planes quantized finely; version 16:
-before a sequence's frames were learnt by both sets; version 17: before near-lossless JPEG-LS
-images; version 18: before images were coded transposed; version 19: before DNL images;
-version 20: before cut arithmetic-coded images; version 21: before gaps; version 22: before
-gaps ended where the data resynchronises; version 23: before refinement scans' gaps did;
-version 24: before such a gap resumed with the DC predictions the image gives, rather than 0;
-version 25: before scan headers were named; version 26: before fill bytes before restart
-markers were recoded and 16-bit quantization tables named; version 27: before ICC profiles'
-curves and tables were coded as differences; version 28: before the model's trained start;
-version 29: before known ICC profiles were coded against a dictionary of them; version 30:
-before Apple's Display P3 was among them; version 31: before an input with XMP started the
-match model with XMP's boilerplate; version 32: before an ICC profile's ID was computed;
-version 33: before an input with an unknown profile started the match model with the known
-ones; version 34: before the lossless model predicted on the differences between components;
-version 35: before it corrected its prediction by the mean of its errors in its context;
-version 36: before its blend weighted its predictions by their errors at the samples around;
-version 37: before it took their errors at the components before at the pixel, and a mosaic's
-at its colour's row above; version 38: before it took two predictions more, from fits of the
-others; version 39: before a JPEG image's predictions' errors at the blocks around were taken;
-version 40: before they were scaled by the block's own; version 41: before the edges' and the
-DC's blends weighed their predictions by their errors' fourth powers; version 42: before an
-edge value's centre moved toward the blend, a DC value's to the fit's prediction, and the fits
-forgot at a rate by set; version 43: before a lossless residual's centre was the faster
-stacking fit's prediction, and a luma interior value's distance contexts took the fit's
-prediction; version 44: before the value families' and the fits' start was learnt again;
-version 45: before a mosaic's residual's centre moved a learnt fraction of the way to that
-fit's prediction; version 46: before a nested image that its segment's end cuts short was
-recoded; version 47: before an image of more than 2^22 blocks was; version 48: before an image
-took the one before of other quantization tables as context, or its pixels through a tone
-curve; version 49: before the image kept moved tile by tile; version 50: before a JPEG image's
-DC took the medians of its boundary pixels' predictions, a chroma DC's fit the luma's DC
-differences, and chroma contexts the luma at the chroma's resolution unscaled; version 51:
-before a scan's restart interval could be another than its DRI's; version 52: before ASCII85
-text; version 53: before a C array's hex bytes; version 54: before an image kept was turned or
-cut to the next one's frame; version 55: before a gray image took the luma of a colour one
-kept before it; version 56: before an image of the kept one's shape that no transform gave its
-frame took that one's pixels; version 57: before an image of another shape took a rectangle of
-it; version 58: before that rectangle could be past its edges; version 59: before a part of 16
-times the blocks of the one before started the fits' sums again; version 60: before an ICC
-profile's 16-bit grid took the residuals of the grid before of its shape; version 61: before a
-nested image that goes on in the APP11 segments after its own was recoded; version 62: before
-an image in an XMP packet's base64 text was recoded; version 63: before an image kept,
-resampled, went through a tone curve; version 64: before an image whose coefficients are those
-of the image kept was copied; version 65: before a luma edge value's context took the two
-values before it on its edge; version 66: before an edge's count's contexts took the interior
-beside it, the side block's and the other component's counts; version 67: before an edge's
-count's and values' contexts took the interior's extent along the edge and an interior value's
-the block's orientation so far; version 68: before a DC's contexts took which side of its
-prediction the DCs around are).
+`pjpg d` reads archives of version 151 alone: it names another archive's version and stops. An
+older archive is read by the pjpg of an older commit:
+
+| Archive's version | pjpg of commit |
+|---|---|
+| 100 to 151 | 34ec5e0 |
+| 99, 98, 97, 96 | 87469b6, 897cb54, 8f74834, 6190fc7 (each its own alone) |
+| 95, 94, 93, 92 | a0ce8f8, 0ef5a5d, 37d9106, 279eca8 |
+| 91, 90, 89, 88 | dcea8f5, a020baa, f48eb49, 2df9d5e |
+| 87, 86, 85, 84 | 2e06270, f9f7ec5, fc6565c, b226755 |
+| 83, 82, 81, 80 | 21594fd, 53e21f1, 26d609c, b9aced3 |
+| 79 and 78, 77, 76 | 51716b5, da4c088, d1297ab |
+| 75, 74, 73, 72 | 904a252, 3162ba2, 91e082c, c928cd9 |
+| 71, 70 | 110002e, 9ead184 |
+| 1 to 69 | 48f21bb |
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

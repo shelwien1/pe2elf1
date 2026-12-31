@@ -379,151 +379,119 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // takes reduced as far as that allows (JModel::kp_by()).
 // 103: of each plane that takes the kept part's blocks, a flag (kCtlKb)
 // whether its blocks take a flag each whether it is the kept block, which
-// is then copied, none of its symbols coded (JModel::kb_flag(),
-// kb_pick()): an edited copy of an image, a still scene's next frame.
-// Version 103 reads versions 100 to 102 too (JModel::kb_v103_).
-// 104: repeats of 32 KB or more in the input (PjDupOf: a file stored
-// twice in a tar, the same photograph sent again, a frame repeated in
-// another segment) taken out before it is cut into segments and put back
-// by the decompressor as copies of the bytes before (kLevelDup's frame);
-// an input without them gives version 103's archive but for the version
-// byte. Version 104 reads versions 100 to 103 too.
-// 105: an offset added to a lossless image's samples modulo 2^16 while
-// they are coded (kCtlLlOff, JModel::ll_off()): a damaged image's, whose
-// samples after the damage are off by a constant and those of its dark
-// places wrapped past 0 to 2^16, coded as an image of fewer bits. Version
-// 105 reads versions 100 to 104 too (JModel::ll_v105_).
+// is then copied, none of its symbols coded (JModel::kb_flag(), kb_pick()):
+// an edited copy of an image, a still scene's next frame.
+// 104: repeats of 32 KB or more in the input (PjDupOf: a file stored twice
+// in a tar, the same photograph sent again, a frame repeated in another
+// segment) taken out before it is cut into segments and put back by the
+// decompressor as copies of the bytes before (kLevelDup's frame); an input
+// without them gives version 103's archive but for the version byte.
+// 105: an offset added to a lossless image's samples modulo 2^16 while they
+// are coded (kCtlLlOff, JModel::ll_off()): a damaged image's, whose samples
+// after the damage are off by a constant and those of its dark places
+// wrapped past 0 to 2^16, coded as an image of fewer bits.
 // 106: a lossless image's samples (but a near-lossless JPEG-LS image's)
 // take a match model: the samples around each (W, N, NW, NE, WW, NN) and
 // its colour hashed to the sample that last had them, a candidate for the
-// value coder (JModel::code_ll_group()). Version 106 reads versions 100
-// to 105 too (JModel::ll_v106_).
+// value coder (JModel::code_ll_group()).
 // 107: a lossless image that takes few of its range's values (8-bit data
 // scaled to 16 bits, an ultrasound image's palette) coded as its values'
 // places in a map of them, coded first (kCtlLlMap, JModel::ll_vmap()).
-// Version 107 reads versions 100 to 106 too (JModel::ll_v107_).
 // 108: the lossless family's (ls) mixers take a trained start (prior.inc's
-// jp_ls, learnt from lossless images alone: ./mk.sh lsprior). Version 108
-// reads versions 100 to 107 too, ls from its plain start (Model::lsp_).
+// jp_ls, learnt from lossless images alone: ./mk.sh lsprior).
 // 109: the byte model starts taught typical headers (hdr_prime(), version
 // 98) only where the input holds a JPEG's start, as bytes or text (a bit
 // after the size class: Model::size_class(), pj_has_jpeg()); else its
-// counters' pages private, made at once (2 MB pages). Version 109 reads
-// versions 100 to 108 too.
+// counters' pages private, made at once (2 MB pages).
 // 110: an image takes an earlier image of the run's (not the kept part) as
-// the kept part, parsed again from the output (kPartRef, PjCoro::ref_find()):
-// one of its coefficients, else of its picture (its planes' sizes, as
-// such; another size, its pixels, reduced where it is 2 to 8 times as
-// large). Version 110 reads versions 100 to 109 too.
+// the kept part, parsed again from the output (kPartRef,
+// PjCoro::ref_find()): one of its coefficients, else of its picture (its
+// planes' sizes, as such; another size, its pixels, reduced where it is 2
+// to 8 times as large).
 // 111: of a segmented archive's segment, the earlier image in the segments
 // before it too (the compressor finds their images first, PjCoro::
 // ref_scan(); the decompressor waits for their output, PjArgs::seg_read).
-// Version 111 reads versions 100 to 110 too.
 // 112: an image of the kept part's shape, smaller, where the kept part is
 // pixels, a rectangle of it if ctl(kCtlKss) (a crop cut off its block lines
-// and saved again: JModel::ks_open(true)). Version 112 reads versions 100
-// to 111 too.
+// and saved again: JModel::ks_open(true)).
 // 113: an Exif block with no TIFF structure an error no decoder minds, not
 // one that ends the parse (parser_reset(): fatal_code, f_exif_soft).
-// Version 113 reads versions 100 to 112 too.
 // 114: an HTTP chunked body's chunks a text (enc 7, eol 1 or 2: their
-// lengths, kCtlChunk, tx_scanh()); an image in a text takes an earlier image
-// (of the texts' bytes, ts, if ctl(kCtlRefT), else of the output) and is one
-// a later image takes (PjCoro::ref_find()). Version 114 reads versions 100
-// to 113 too.
+// lengths, kCtlChunk, tx_scanh()); an image in a text takes an earlier
+// image (of the texts' bytes, ts, if ctl(kCtlRefT), else of the output) and
+// is one a later image takes (PjCoro::ref_find()).
 // 115: an SQLite database's payloads that overflow their cells put after
 // their cells' bytes, the pages' numbers left out, before the input is
-// compressed (kLevelSql's frame, pj_sql_db()). Version 115 reads versions
-// 100 to 114 too.
+// compressed (kLevelSql's frame, pj_sql_db()).
 // 116: Ogg pages' headers taken out of packets that hold a JPEG image (a
 // Vorbis or Opus stream's cover art) before the input is compressed
-// (kLevelOgg's frame, pj_ogg_run()). Version 116 reads versions 100 to 115
-// too.
+// (kLevelOgg's frame, pj_ogg_run()).
 // 117: the trials' choices of the value-context sets after the archive's
 // first six bytes, where its level byte has kLevelVc (PjCoro::vc_out()):
 // the decompressor runs a trial's other sets only where they code later,
-// and takes its choice from there (JModel::code_plane()). Version 117
-// reads versions 100 to 116 too (JModel::vc117_).
+// and takes its choice from there (JModel::code_plane()).
 // 118: a progressive AC scan's end-of-band decisions (kSdEob) by one
 // adaptive probability each of 16 contexts, not sd's model
-// (Model::eob_bit()). Version 118 reads versions 100 to 117 too
-// (Model::sd_v118_).
+// (Model::eob_bit()).
 // 119: bin's counters' slots at least 2^10 per table, not 2^14, for an
-// input holding a JPEG (bm_fam::kSlotMinJ). Version 119 reads versions 100
-// to 118 too (Model::bs_v119_).
+// input holding a JPEG (bm_fam::kSlotMinJ).
 // 120: the lossy fits' inputs of a directional prediction from the
 // neighbours' pixels and it by its coherence (j_dir_pred()), and the DC
 // fit's of its DC; the fits' trained start for them (prior.inc's
-// jp_fits120). Version 120 reads versions 100 to 119 too
-// (JModel::dp_v120_).
-// 121: the chroma fits' input of the luma's coefficient by the scale of
-// the blocks around, and that scale and the first chroma's (of the
-// predictions from luma and the first chroma) from the blocks to the left
-// and above three times, above-left and above-right once and the plane's
-// sums by 2^-8; the chroma DC fit's inputs of the luma's and the first
-// chroma's DC differences by them. Version 121 reads versions 100 to 120
-// too (JModel::cs_v121_).
+// jp_fits).
+// 121: the chroma fits' input of the luma's coefficient by the scale of the
+// blocks around, and that scale and the first chroma's (of the predictions
+// from luma and the first chroma) from the blocks to the left and above
+// three times, above-left and above-right once and the plane's sums by
+// 2^-8; the chroma DC fit's inputs of the luma's and the first chroma's DC
+// differences by them.
 // 122: a chroma block's directional prediction by the gradients of the
-// luma's pixels inside it as well as the neighbours'. Version 122 reads
-// versions 100 to 121 too (JModel::dl_v122_).
+// luma's pixels inside it as well as the neighbours'.
 // 123: the edges' blends under a constraint across the block's corner (the
-// first row's mean less the first column's against the neighbours'), as
-// the mean given it and the values known. Version 123 reads versions 100
-// to 122 too (JModel::cc_v123_).
+// first row's mean less the first column's against the neighbours'), as the
+// mean given it and the values known.
 // 124: the directional prediction among an edge coefficient's blended
-// predictions (luma's twice, the second by its coherence). Version 124
-// reads versions 100 to 123 too (JModel::dr_v124_).
+// predictions (luma's twice, the second by its coherence).
 // 125: a split part's planes after the first chroma (Cr) coded by a third
-// state, in a thread of its own beside the luma's and the first chroma's
-// (a third stream; that state's trials' choices a fifth list). Version 125
-// reads versions 100 to 124 too (JModel::cr_v125_).
+// state, in a thread of its own beside the luma's and the first chroma's (a
+// third stream; that state's trials' choices a fifth list).
 // 126: a raw part of 65536 bytes that look random (no value more frequent
-// than random bytes' give, pairs of bytes as many) as it is, each byte
-// one of 256 equally likely: kPartFlat (PjCoro::raw_part()). Version 126
-// reads versions 100 to 125 too.
+// than random bytes' give, pairs of bytes as many) as it is, each byte one
+// of 256 equally likely: kPartFlat (PjCoro::raw_part()).
 // 127: a cut image, or one with gaps, takes an earlier image as version
-// 110's (a kPartRef part before its kPartJpegCut or kPartGaps one), but
-// is none an image after it takes (PjCoro::ref_find(); compressing, its
+// 110's (a kPartRef part before its kPartJpegCut or kPartGaps one), but is
+// none an image after it takes (PjCoro::ref_find(); compressing, its
 // thumbnail of the blocks some scan reached, compared over the cells they
-// cover, looked for though the image kept is near, and one whose first
-// row of luma blocks is its own first). Version 127 reads versions 100 to
-// 126 too.
-// 128: a part that takes the kept part's blocks as context moved (a
-// motion vector, or tile by tile) split as version 77's (its chroma by
-// states of their own, in threads), as one that takes none is
-// (JModel::code_planes()). Version 128 reads versions 100 to 127 too
-// (JModel::mo_v128_).
+// cover, looked for though the image kept is near, and one whose first row
+// of luma blocks is its own first).
+// 128: a part that takes the kept part's blocks as context moved (a motion
+// vector, or tile by tile) split as version 77's (its chroma by states of
+// their own, in threads), as one that takes none is
+// (JModel::code_planes()).
 // 129: the 7x7 count's contexts of how many the interior fits expect
 // nonzero from the first 12 fits alone (in zigzag order), the others' sums
-// made where their values are coded: 4 % less time decoding. Version 129
-// reads versions 100 to 128 too (JModel::np_v129_).
+// made where their values are coded: 4 % less time decoding.
 // 130: an edge's places coded one by one, each value with its zero
 // decision, rather than the edge's count first (where no candidate block
-// gives the count), and ed's trained start learnt for it (jp_ed130,
-// ja_ed130): nine large photographs 0.56 % smaller (each from 0.06 %
-// larger to 0.96 % smaller). Version 130 reads versions 100 to 129 too
-// (Model::eb_v130_).
+// gives the count), and ed's trained start learnt for it: nine large
+// photographs 0.56 % smaller (each from 0.06 % larger to 0.96 % smaller).
 // 131: an edge's count first again, as before version 130 (the archive
 // version 129's but its version byte): version 130's places one by one took
-// 6 to 12 % more time decompressing large photographs (-t 1) for 0.2 to
-// 1.0 % smaller archives, and decompression's speed comes first. Version 131
-// reads version 130 too, and 100 to 129.
+// 6 to 12 % more time decompressing large photographs (-t 1) for 0.2 to 1.0
+// % smaller archives, and decompression's speed comes first.
 // 132: a state's edge fits solved at every fourth batch of 16 samples once
-// it has coded 2^13 blocks (each batch's products still merged at once):
-// a large photograph's edge fits remember four times as many samples, and
-// most of the solves' time is saved. Version 132 reads versions 100 to 131
-// too (JModel::fs_v132_).
+// it has coded 2^13 blocks (each batch's products still merged at once): a
+// large photograph's edge fits remember four times as many samples, and
+// most of the solves' time is saved.
 // 133: from there the edge fits solved at every eighth batch and the
 // interior fits at every second, each forgetting twice as much at a solve
 // (as many samples remembered as before): about 1.3 % fewer instructions
-// decompressing a large photograph for 0.005 % more bytes. Version 133
-// reads versions 100 to 132 too (JModel::fs_v133_).
-// 134: the 7x7 count's tree starts with a question whether the count is
-// 2^k or more, k by the block's class and expected count, chosen as the
-// counts go (JModel::etree(), eupd()), and nz's trained start learnt for it
-// (jp_nz; older archives jp_nz133): a low-quality photograph's counts take
-// about half the decisions, decompressing 2 to 7 % faster for 0.025 % more
-// bytes. Version 134 reads versions 100 to 133 too (Model::ct_v134_).
+// decompressing a large photograph for 0.005 % more bytes.
+// 134: the 7x7 count's tree starts with a question whether the count is 2^k
+// or more, k by the block's class and expected count, chosen as the counts
+// go (JModel::etree(), eupd()), and nz's trained start learnt for it
+// (jp_nz): a low-quality photograph's counts take about half the decisions,
+// decompressing 2 to 7 % faster for 0.025 % more bytes.
 // 135: of each plane, a flag (kCtlEp) whether its edges are coded place by
 // place as version 130 coded them, rather than the edge's count first; the
 // compressor's for a luma plane of 8,192 blocks or more whose edges' zeros
@@ -531,94 +499,75 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // pages, densely textured photographs: there the places take no more time
 // than the count; JModel::ep_pick()): a tar of a CD's 11 scanned images
 // (booklet, tray card, disc) 0.23 % smaller (version 130's coding of every
-// plane 0.30 %),
-// most photographs the same as version 134 but the flags' bits. Version
-// 135 reads versions 100 to 134 too (JModel::ep_v135_).
+// plane 0.30 %), most photographs the same as version 134 but the flags'
+// bits.
 // 136: with -b (the level's 0x20), a part that would be coded in two bands
-// and is split (its chroma by a state of its own) bands its luma alone:
-// its rows from the band's by a fourth state in a thread of its own, its
-// chroma not banded, waiting on either band's luma rows (JModel::
-// split_planes(), luma_wait()); the band's first row k/64 of the luma's
-// rows of MCUs down, k a byte before the streams' lengths, the
-// compressor's (4 to 60, or 0: none, where the chroma takes as long as the
-// luma; JModel::lb_pick()): a 3840x2160 4:4:4 photograph decompresses in
-// 6.05 s instead of version 135's 6.92 with -b (8.75 without), its archive
-// 0.028 % larger than without -b instead of 0.10 %. Version 136 reads
-// versions 100 to 135 too, their -b parts as before (JModel::lb_v136_).
+// and is split (its chroma by a state of its own) bands its luma alone: its
+// rows from the band's by a fourth state in a thread of its own, its chroma
+// not banded, waiting on either band's luma rows (JModel::split_planes(),
+// luma_wait()); the band's first row k/64 of the luma's rows of MCUs down,
+// k a byte before the streams' lengths, the compressor's (4 to 60, or 0:
+// none, where the chroma takes as long as the luma; JModel::lb_pick()): a
+// 3840x2160 4:4:4 photograph decompresses in 6.05 s instead of version
+// 135's 6.92 with -b (8.75 without), its archive 0.028 % larger than
+// without -b instead of 0.10 %.
 // 137: with -b, a split part's luma in up to four bands, each by a state of
 // its own (the third and fourth bands' states new: their trials' choices
 // the sixth and seventh lists), and a gray part's too (version 136 coded
 // both its halves, every plane in two bands); before the streams' lengths
 // the number of cuts (0 to 3) and each cut's k (4 to 60, each 4 or more
-// after the one before; JModel::lb_pick(), which counts on four CPUs).
-// The bands take the run's threads (-t) first; a colour part's chroma
-// threads run beside them where they took one (-t 3 on three CPUs: a
-// 4096x3072 4:2:0 photograph in 1.19 s, the chroma's threads taking their
-// places first 1.74), and where fewer threads than bands are free, the
-// bands are coded in groups (JModel::lb_groups()): a 3840x2160 4:4:4
-// photograph decompresses in 4.80 s on four CPUs instead of version 136's
-// 5.78 with -b, its archive 0.064 % larger than without -b instead of
-// 0.028 %; a 4:2:0 one's (3840x2560) in 1.78 s instead of 3.04, 0.19 %
-// larger instead of 0.08 %.
-// Version 137 reads versions 100 to 136 too (JModel::lb_v137_).
+// after the one before; JModel::lb_pick(), which counts on four CPUs). The
+// bands take the run's threads (-t) first; a colour part's chroma threads
+// run beside them where they took one (-t 3 on three CPUs: a 4096x3072
+// 4:2:0 photograph in 1.19 s, the chroma's threads taking their places
+// first 1.74), and where fewer threads than bands are free, the bands are
+// coded in groups (JModel::lb_groups()): a 3840x2160 4:4:4 photograph
+// decompresses in 4.80 s on four CPUs instead of version 136's 5.78 with
+// -b, its archive 0.064 % larger than without -b instead of 0.028 %; a
+// 4:2:0 one's (3840x2560) in 1.78 s instead of 3.04, 0.19 % larger instead
+// of 0.08 %.
 // 138: with -b, a colour part split into its luma's and chroma's states
 // from 2048 chroma blocks (8192 without -b), and a split or gray part's
 // luma banded from 2^15 blocks (2^17 before; JModel::split_min(),
 // band_rows()): a 2.5 MP 4:2:0 photograph decompresses in 0.57 s on four
 // CPUs instead of 1.21 without -b, 47 photographs of 1.5 to 4 MP 0.44 %
-// larger than without -b. Version 138 reads versions 100 to 137 too
-// (JModel::lb_v138_).
+// larger than without -b.
 // 139: with -b, a luma that takes the match model banded too, each band's
 // blocks its own match model's (band_rows(); the compressor's cuts none
 // where more than kVmBand thousandths of its blocks are seen before,
-// lb_pick()): a 3840x2160 photograph of sea and clouds decompresses in
-// 3.8 s on four CPUs instead of 6.0, 0.12 % larger. Version 139 reads
-// versions 100 to 138 too (JModel::lb_v139_).
+// lb_pick()): a 3840x2160 photograph of sea and clouds decompresses in 3.8
+// s on four CPUs instead of 6.0, 0.12 % larger.
 // 140: a plane that takes the match model with few of its blocks seen
-// before (fewer than kVmDeep = 64 thousandths: a photograph's) shallow,
-// its prefixes looked for and put up to kMtDeep = 16 symbols alone (the
-// match flag 2, JModel::code_planes()): the photograph of sea and clouds
+// before (fewer than kVmDeep = 64 thousandths: a photograph's) shallow, its
+// prefixes looked for and put up to kMtDeep = 16 symbols alone (the match
+// flag 2, JModel::code_planes()): the photograph of sea and clouds
 // decompresses on four CPUs in 4.88 s instead of 5.45, 0.020 % larger.
-// Version 140 reads versions 100 to 139 too (JModel::mt_v140_).
 // 141: a luma block's DC predictions held inside the range its AC leaves
 // the pixels (with a margin of 1 + q0 pixels for the AC's quantization):
-// 0.012 % smaller over 82 photographs. Version 141 reads versions 100 to
-// 140 too (JModel::dc_v141_).
-// 142: prefix counters (JModel::px_open()): of a plane that takes the
-// match model and is not shallow, each AC and edge value's decisions take
-// an input of counters picked by the block's symbols so far: mma.jpg 3.8 %
-// smaller, web pages 0.27 % to 0.38 %, photographs unchanged. Version 142
-// reads versions 100 to 141 too (JModel::px_v142_).
+// 0.012 % smaller over 82 photographs.
+// 142: prefix counters (JModel::px_open()): of a plane that takes the match
+// model and is not shallow, each AC and edge value's decisions take an
+// input of counters picked by the block's symbols so far: mma.jpg 3.8 %
+// smaller, web pages 0.27 % to 0.38 %, photographs unchanged.
 // 143: the prefix counters of a luma of 2^15 blocks or more in 2^19 lines:
-// mma.jpg 0.21 % smaller, as fast, 16 MB more. Version 143 reads versions
-// 100 to 142 too (JModel::px_v143_).
+// mma.jpg 0.21 % smaller, as fast, 16 MB more.
 // 144: an edge's count takes the prefix counters of an edge value's line
 // (JModel::px_take(), tc_fam's pxl), the values' input from them doubled
-// (jv_fam's pxs): mma.jpg 0.74 % smaller, as fast; web pages 0.2 %. Version
-// 144 reads versions 100 to 143 too (JModel::px_v144_).
+// (jv_fam's pxs): mma.jpg 0.74 % smaller, as fast; web pages 0.2 %.
 // 150: version 117's choices at the end of a run's archive, not in front of
 // its stream (kLevelVc, PjCoro::vc_tail()), so that it can be written as it
-// is coded. Version 150 reads versions 100 to 149 too.
+// is coded.
 // 151: a value's parametric inputs by closed forms (jl_up() and on), not
 // from tables of a distribution's tail; and an edge value's and a DC's
 // eight predictions each with a distribution of its own, by twos the value
 // mixers' last four inputs in a plane with no histogram and no match model
 // (jv_fam::forms(), JModel::zx_set()), ed's and dc's mixers' start learnt
-// with them (jp_ed, jp_dc; older archives' jp_ed150, jp_dc150): normal
-// photographs 0.1 to 0.2 % smaller, and 2 to 4 % faster to decompress.
-// Version 151 reads versions 100 to 150 too (Model::zx_v151_).
-// From version 70 the decompressor reads its own version alone: an older
-// archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
-// 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
-// 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
-// 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
-// 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
-// 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
-// 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
-// 119).
-const u8 kVersion = 151, kVersionMin = 100;
+// with them (jp_ed, jp_dc): normal photographs 0.1 to 0.2 % smaller, and 2
+// to 4 % faster to decompress.
+// The decompressor reads its own version alone: an older archive needs the
+// pjpg that wrote it (from version 100 to 151 each read those before it,
+// from 100 on).
+const u8 kVersion = 151;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -2092,8 +2041,8 @@ static void parser_free(pjpg* p) {
   p->slog = nullptr, p->spans = nullptr;
   tc_unmap(p, sizeof(pjpg));
 }
-// ready to parse from its start, as an archive of version ver reads it
-static void parser_reset(pjpg* p, uint entropy, int ver) {
+// ready to parse from its start
+static void parser_reset(pjpg* p, uint entropy) {
   p->coro_init();
   p->sub = nullptr;
   p->level = 0;
@@ -2108,7 +2057,7 @@ static void parser_reset(pjpg* p, uint entropy, int ver) {
   p->f_capture = entropy == 1;
   p->f_cut = entropy == 1;
   p->w_cut = 0, p->w_zm = 0;
-  p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0, p->fatal_code = 0, p->f_exif_soft = ver >= 113;
+  p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0, p->fatal_code = 0;
   p->dnl_hint = 0;
   p->jl_cs = 0, p->jl_low = 0;
   p->f_rix = 0, p->rix_n = 0;
@@ -2170,11 +2119,10 @@ static uint dnl_walk(const u8* p, size_t n, bool& more) {
   }
 }
 
-// p parses the n bytes at b, an image, as an archive of version ver reads
-// it: its PJPG_QUIT or PJPG_ERR; dry, where given: whether it asked for
-// more than they are
-static uint parser_run(pjpg* p, const u8* b, size_t n, int ver, bool* dry = nullptr) {
-  parser_reset(p, 1, ver);
+// p parses the n bytes at b, an image: its PJPG_QUIT or PJPG_ERR; dry,
+// where given: whether it asked for more than they are
+static uint parser_run(pjpg* p, const u8* b, size_t n, bool* dry = nullptr) {
+  parser_reset(p, 1);
   bool more;
   p->dnl_hint = dnl_walk(b, n, more);
   if (dry) *dry = more;
@@ -2490,7 +2438,6 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool nest_ok;
   bool cut_part;  // the image is cut short (kPartJpegCut; a nested one by its segment's end, version 47)
   int keep_part;             // decompressing: the image is kept (kPartJpegKept 1, version 8; kPartJpegKeptS 2, version 9)
-  int arc_ver;               // the archive's version (compressing kVersion)
   Buf<u8> vcb_;              // (version 117) decompressing, the trials' choices (vc_in())
   // Compressing a damaged image (its scan's data decodes to coefficients
   // that do not write it again, or ends early): parse_candidate() sees the
@@ -2656,7 +2603,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0, tx_http = 0;
     tf_from = tf_b = tf_r = 0, ff_from = ff_at = rj_to = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
     nf_buf.Init();
-    cut_part = false, keep_part = 0, nest_d = 0, arc_ver = kVersion;
+    cut_part = false, keep_part = 0, nest_d = 0;
     plim = dmg_at = w_bad_at = dmg_cut = soi2 = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
     qs_to = 0, part_s = 0;
@@ -4512,7 +4459,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // jp parses the candidate at src[s]: its PJPG_QUIT or PJPG_ERR
   uint parse_candidate(size_t s) {
-    parser_reset(jp, 1, arc_ver);
+    parser_reset(jp, 1);
     for (auto& g : gaps) {  // (a resynchronising one's end the search's)
       g.got = 0, g.log = 0;
       if (g.rs != 1) g.mr = 0, g.end = 0;
@@ -4563,7 +4510,7 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // --- walking a header blob with jq
   void jq_start() {
-    parser_reset(jq, 2, arc_ver);
+    parser_reset(jq, 2);
     jq->jl_cs = ji.lscs;
     bool more;
     jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
@@ -6426,7 +6373,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     return nb <= ((u64)1 << 20) && (u64)ji.pw[0] * (u64)ji.ph[0] >= 64;
   }
   // jp parses the n bytes at b: its PJPG_QUIT or PJPG_ERR (dry: parser_run()'s)
-  uint parse_at(const u8* b, size_t n, bool* dry) { return parser_run(jp, b, n, arc_ver, dry); }
+  uint parse_at(const u8* b, size_t n, bool* dry) { return parser_run(jp, b, n, dry); }
   // jr parses the n bytes at b as an image (all of them, where whole; else
   // as many as it takes, in len), the walk's state its: true where it may
   // be kept (ref_ok()), its blocks in nb. ref_end() puts the state back.
@@ -6650,7 +6597,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 127: a cut image, or one with gaps, takes one too, but is
     // none an image after it takes)
     const bool own = gaps.empty() && ref_ok();
-    if (!own && (arc_ver < 127 || !ref_ok(true))) return false;
+    if (!own && !ref_ok(true)) return false;
     // (version 114: in a text, its place in the texts' bytes; an image
     // before the text, the text's place its, as the decompressor's output
     // is there till the text's end)
@@ -8244,22 +8191,16 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     return at;
   }
-  // decompressing: the trials' choices (vc_out()'s) from args.vco, before
-  // version 150 after the archive's first six bytes: each state's list
-  // (JModel::vcq_, vcl_)
+  // decompressing: the trials' choices (vc_out()'s) from args.vco: each
+  // state's list (JModel::vcq_, vcl_)
   void vc_in() {
     size_t at = 0;
     auto get = [&]() -> u32 {
-      u8 b;
-      if (arc_ver >= 150) {
-        if (!args.vco || at >= args.vco->size()) err_raise("corrupt stream: trials' choices that do not fit it");
-        return (*args.vco)[at++];
-      }
-      if (this->read(&b, 1) != 1) err_raise("the compressed stream is cut short");
-      return b;
+      if (!args.vco || at >= args.vco->size()) err_raise("corrupt stream: trials' choices that do not fit it");
+      return (*args.vco)[at++];
     };
     const u32 ns = get();
-    if (ns < 1 || ns > (this->lb_v137_ ? 7u : this->cr_v125_ ? 5u : 4u)) err_raise("corrupt stream: the trials' choices of %u states", ns);
+    if (ns < 1 || ns > 7) err_raise("corrupt stream: the trials' choices of %u states", ns);
     u32 m[7] = {0, 0, 0, 0, 0, 0, 0};
     for (u32 i = 0; i < ns; i++) {
       for (int sh = 0;; sh += 7) {
@@ -8396,7 +8337,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // (into sink inside a text); false if not a kind of those
   bool dec_part(int kind) {
     if (this->pg_) this->pg_->at(this->n_in, this->n_in, this->n_out);
-    if (kind == kPartFlat && arc_ver >= 126) {
+    if (kind == kPartFlat) {
       rb.resize(65536);
       this->flat_bytes(nullptr, rb.data(), 65536);
       outn(rb.data(), 65536);
@@ -8416,19 +8357,19 @@ struct PjCoro : JModel<f_DEC, LV> {
       decode_head();
       nest_ok = false;
       keep_part = 0;
-      if (!holes.empty() && arc_ver >= 102) this->kp_hold();
+      if (!holes.empty()) this->kp_hold();
       dec_nested();
       this->kp_unhold();
       walk_write<kHostRestore>(nullptr, 0);
       st_jpeg++, st_cut += cut_part;
       cut_part = false;
       this->tell(kYieldTick);
-    } else if (kind == kPartRef && (!sink || (sink == &tx_bytes && arc_ver >= 114)) && !gaps_next && arc_ver >= 110) {  // (version 110: ref_find())
+    } else if (kind == kPartRef && (!sink || sink == &tx_bytes) && !gaps_next) {  // (version 110: ref_find())
       // (version 111: of a segment, in the whole output, the segments before
       // it the earlier image's too; version 114: or in the texts' bytes, ts
       // and the text's so far, and the image after it in a text)
-      const u64 B = arc_ver >= 111 ? args.base : 0;
-      const u64 pt = arc_ver >= 114 ? ts_end() + (sink ? tx_bytes.size() : 0) : 0;
+      const u64 B = args.base;
+      const u64 pt = ts_end() + (sink ? tx_bytes.size() : 0);
       const i64 t = pt ? this->ctl(kCtlRefT, 0) : 0;
       if (t < 0 || t > 1) err_raise("corrupt stream: an earlier image of kind %lld", (long long)t);
       const u64 g = (u64)this->ctl(kCtlRefG, 0), L = (u64)this->ctl(kCtlRefL, 0) + 1, P = t ? pt : B + this->n_out;
@@ -8450,7 +8391,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       st_refs++;
       const int k = (int)this->ctl(kCtlPart, 0);
       // (version 127: or a cut one, or one with gaps)
-      if (k != kPartJpeg && k != kPartJpegKept && k != kPartJpegKeptS && (arc_ver < 127 || (k != kPartJpegCut && k != kPartGaps)))
+      if (k != kPartJpeg && k != kPartJpegKept && k != kPartJpegKeptS && k != kPartJpegCut && k != kPartGaps)
         err_raise("corrupt stream: an earlier image before a part of kind %d", k);
       return dec_part(k);
     } else if (kind == kPartGaps && !gaps_next) {  // the image after it has gaps
@@ -8471,30 +8412,28 @@ struct PjCoro : JModel<f_DEC, LV> {
       this->set_note("pjpg: %s: not a pjpg archive", args.name);
       return 1;
     }
-    bool vok = n >= 5 && head[4] >= kVersionMin && head[4] <= kVersion;
+    const bool vok = n >= 5 && head[4] == kVersion;
     if (n == 6 && vok && head[5] == kLevelStored) return run_stored();
+    if (n >= 5 && !vok) {
+      this->set_note("pjpg: %s: an archive of version %d, and this pjpg reads version %d alone (the pjpg that wrote it reads it)", args.name, head[4], kVersion);
+      return 1;
+    }
     // (the level less the bands' flag, version 101's, and the trials'
     // choices', version 117's)
-    const int fl = n < 6 ? 0 : (head[4] >= 101 ? kLevelBands : 0) | (head[4] >= 117 ? kLevelVc : 0);
-    const int lev = n < 6 ? -1 : head[5] & ~fl;
-    if (n == 6 && vok && lev == (LV::id | kLevelRaw) && !args.raw) {
+    const int lev = n < 6 ? -1 : head[5] & ~(kLevelBands | kLevelVc);
+    if (lev == (LV::id | kLevelRaw) && !args.raw) {
       this->set_note("pjpg: %s: an archive made with -r alone (its RAW file's length, CRC and shares not before it)", args.name);
       return 1;
     }
-    this->bands_ = n == 6 && (head[5] & fl & kLevelBands);
-    arc_ver = n >= 5 ? head[4] : 0;
-    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120, this->cs_v121_ = arc_ver >= 121, this->dl_v122_ = arc_ver >= 122, this->cc_v123_ = arc_ver >= 123, this->dr_v124_ = arc_ver >= 124, this->cr_v125_ = arc_ver >= 125, this->mo_v128_ = arc_ver >= 128, this->np_v129_ = arc_ver >= 129, this->eb_v130_ = arc_ver == 130, this->fs_v132_ = arc_ver >= 132, this->fs_v133_ = arc_ver >= 133, this->ct_v134_ = arc_ver >= 134, this->ep_v135_ = arc_ver >= 135, this->lb_v136_ = arc_ver >= 136, this->lb_v137_ = arc_ver >= 137, this->lb_v138_ = arc_ver >= 138, this->lb_v139_ = arc_ver >= 139, this->mt_v140_ = arc_ver >= 140, this->dc_v141_ = arc_ver >= 141, this->px_v142_ = arc_ver >= 142, this->px_v143_ = arc_ver >= 143, this->px_v144_ = arc_ver >= 144, this->px_v145_ = arc_ver >= 145, this->px_v146_ = arc_ver >= 146, this->px_v147_ = arc_ver >= 147, this->px_v148_ = arc_ver >= 148, this->px_v149_ = arc_ver >= 149, this->zx_v151_ = arc_ver >= 151;
-    this->kp_v102_ = arc_ver >= 102, this->ks_v112_ = arc_ver >= 112, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
-    if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
-      this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
-                     " an older archive needs the pjpg that wrote it)", args.name,
-                     n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
+    this->bands_ = n == 6 && (head[5] & kLevelBands);
+    if (lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
+      this->set_note("pjpg: %s: an archive of level %d (this reads level %d)", args.name, n > 5 ? head[5] : -1, LV::id);
       return 1;
     }
-    if (head[5] & fl & kLevelVc) vc_in();
+    if (head[5] & kLevelVc) vc_in();
     this->start(true);
     this->rc_Init();
-    int hp = arc_ver >= 109 ? 0 : -1;
+    int hp = 0;
     this->size_class(0, 0, 0, hp);
     if (hp) hdr_prime();
     jq = parser_new();
@@ -8507,7 +8446,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         const u64 L = form >> 16 & 0xFFFFFFFF, enc = form >> 4 & 7;
         const u64 c0 = enc == 6 ? form >> 48 & 255 : form >> 48, fl = enc == 6 ? form >> 56 : 0;  // (c0: an ASCII85 text's, version 53, or a C array's, 54; fl a C array's)
         const u64 hs = enc == 7 ? form >> 1 & 7 : 0;  // (version 114: HTTP chunks, 1 or 2)
-        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 2) || (L && L < 4 && !hs) || (!L && form >> 7 & 511) || (form >> 1 & 7) > (enc == 7 ? (arc_ver >= 114 ? 2u : 0u) : enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || enc == 7 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1) ||
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 2) || (L && L < 4 && !hs) || (!L && form >> 7 & 511) || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || enc == 7 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1) ||
             (enc == 7 && ((L < kDcmMin && !hs) || (hs && (L > D || L > ((u64)1 << 24))) || form >> 7 & 511 || form & 1))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
         if (hs) {  // (version 114) the chunks' lengths, the last's the bytes left or more
           tx_chunks.clear();
@@ -8525,7 +8464,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (kind == kPartEnd || kind == kPartText || !dec_part(kind)) err_raise("corrupt stream: a part of kind %d in text", kind);
         } while (tx_bytes.size() < D);
         sink = nullptr;
-        if (arc_ver >= 114) ts_add(tx_bytes.data(), tx_bytes.size());
+        ts_add(tx_bytes.data(), tx_bytes.size());
         if (hs) {  // (version 114) HTTP chunks
           tx_text.clear();
           tx_http_put(tx_bytes.data(), tx_bytes.size(), tx_chunks.data(), tx_chunks.size(), hs == 2, tx_text);

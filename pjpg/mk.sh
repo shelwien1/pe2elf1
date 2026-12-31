@@ -38,27 +38,9 @@
 #                             rows of prior.inc that moved, their means; a table
 #                             of before version 78 first given its rows of tm 1)
 #      ./mk.sh fprior ROUNDS FILE...
-#                             (version 120) the fits' start alone, jp_fits120
-#                             of prior.inc: as prior, each round from the one
-#                             before's (the first from jp_fits with the
-#                             directional prediction's weights 0), the rest of
-#                             prior.inc as it is (IDX/prior.py --fits)
-#      ./mk.sh eprior ROUNDS FILE...
-#                             (version 130's sources) version 130's start of
-#                             ed alone, jp_ed130 and ja_ed130 of prior.inc: as
-#                             prior, each round from the one before's (the
-#                             first from jp_ed and ja_ed where prior.inc has no
-#                             jp_ed130), the rest of prior.inc as it is
-#                             (IDX/prior.py --ed130)
-#      ./mk.sh zprior ROUNDS FILE...
-#                             (version 151) the mixers' start of ed and dc
-#                             alone, jp_ed and jp_dc of prior.inc: as prior,
-#                             each round from the one before's (the first from
-#                             theirs before version 151, jp_ed150 and jp_dc150,
-#                             the predictions' weights 0), the rest of
-#                             prior.inc as it is (IDX/prior.py --zx); their
-#                             rows of tm 1 then from PRIOR_FAMS="ed dc" kprior
-#                             (those two's alone)
+#                             the fits' start alone, jp_fits of prior.inc: as
+#                             prior, each round from the one before's, the
+#                             rest of prior.inc as it is (IDX/prior.py --fits)
 #      ./mk.sh lsprior ROUNDS FILE...
 #                             after them, the lossless family's (ls) mixers
 #                             trained alone, in ROUNDS rounds, each from
@@ -285,47 +267,12 @@ case "${1:-}" in
     [ $# -gt 0 ] || { echo "usage: ./mk.sh fprior ROUNDS FILE..." >&2; exit 2; }
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; cleanup' EXIT
-    grep -q 'jp_fits120\[' prior.inc || python3 IDX/prior.py --fits prior.inc
     r=1
     while [ $r -le "$rounds" ]; do
       build "$tmp/pjpg" -DPJ_PRIOR_DUMP
       prior_dumps "$@"
       python3 IDX/prior.py --fits prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc's jp_fits120, round $r of $rounds"
-      r=$((r + 1))
-    done
-    ;;
-  eprior)
-    rounds=${2:-}
-    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh eprior ROUNDS FILE..." >&2; exit 2 ;; esac
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh eprior ROUNDS FILE..." >&2; exit 2; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"; cleanup' EXIT
-    python3 IDX/prior.py --ed130 prior.inc
-    r=1
-    while [ $r -le "$rounds" ]; do
-      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      prior_dumps "$@"
-      python3 IDX/prior.py --ed130 prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc's jp_ed130 and ja_ed130, round $r of $rounds"
-      r=$((r + 1))
-    done
-    ;;
-  zprior)
-    rounds=${2:-}
-    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh zprior ROUNDS FILE..." >&2; exit 2 ;; esac
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh zprior ROUNDS FILE..." >&2; exit 2; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"; cleanup' EXIT
-    python3 IDX/prior.py --zx prior.inc
-    r=1
-    while [ $r -le "$rounds" ]; do
-      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      prior_dumps "$@"
-      python3 IDX/prior.py --zx prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc's jp_ed and jp_dc, round $r of $rounds"
+      echo "mk.sh: prior.inc's jp_fits, round $r of $rounds"
       r=$((r + 1))
     done
     ;;
@@ -370,7 +317,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | eprior ROUNDS FILE... | zprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
     exit 2
     ;;
 esac

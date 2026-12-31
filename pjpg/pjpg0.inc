@@ -109,9 +109,6 @@ struct pjpg0 : cinfo {
   // any of them stops a decoder (fatal_code).
   uint  err_code;
   uint  fatal_code;   // the first error that stops a decoder, else 0
-  uint  f_exif_soft;  // (pjpg's version 113) an error that does not stop a
-                      // decoder no error at the end, nor the first error's
-                      // code alone whether one stopped it
   const char* err_msg;
   uint  n_err;
   uint  n_warn;
@@ -173,11 +170,8 @@ struct pjpg0 : cinfo {
   // the image decodes regardless of what the TIFF structure inside it says.
   // pjpg reports it because describing the file is its job; a detector deciding
   // whether these bytes are a usable image must not hold it against them, nor
-  // miss an error after one that does not count (before pjpg's version 113,
-  // f_exif_soft 0, the first error's code alone decided this, and the parse
-  // ended in PJPG_ERR at any error).
-  uint fatal_for_decoding( void ) { return f_exif_soft ? fatal_code : err_code && (err_code!=E_BADEXIF); }
-  uint ends_in_error( void ) { return f_exif_soft ? fatal_code : err_code; }
+  // miss an error after one that does not count: so not the first error's code.
+  uint fatal_for_decoding( void ) { return fatal_code; }
 
   // Marker signatures are arbitrary file bytes; never send them to a terminal raw.
   byte pr( uint c ) { return ((c>=0x20) && (c<=0x7E)) ? byte(c) : byte('.'); }

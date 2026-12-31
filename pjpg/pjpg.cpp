@@ -454,12 +454,11 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
   Buf<u8> vco, ib;  // (the trials' choices, PjCoro::vc_out(); an input in pieces: as much of it as is given at a time, gathered)
   vco.Init(), ib.Init();
   a.vco = &vco;
-  // (version 150: the choices at an archive's end, not given the coroutine
-  // as its input)
+  // (the choices at an archive's end, not given the coroutine as its input)
   u64 end = in.n;
   if (!C::ENC && end > 6) {
     const u8* h = in.view(0, 6, ib);
-    if (!memcmp(h, kMagic, 4) && h[4] >= 150 && h[4] <= kVersion && (h[5] & kLevelVc)) {
+    if (!memcmp(h, kMagic, 4) && h[4] == kVersion && (h[5] & kLevelVc)) {
       const size_t k = (size_t)C::vc_tail([&](u64 i) { return *in.view(in.n - 1 - i, 1, ib); }, end - 6);
       if (k) h = in.view(end -= k, k, ib);
       for (size_t i = k; i--;) vco.push_back(h[i]);
@@ -749,7 +748,7 @@ struct Pool {
     u8 t[6];
     if (n < 10) return false;
     const u8* const h = s.view(a, 6, t);
-    return !memcmp(h, kMagic, 4) && h[4] >= kVersionMin && h[4] <= kVersion && h[5] == kLevelStored;
+    return !memcmp(h, kMagic, 4) && h[4] == kVersion && h[5] == kLevelStored;
   }
   // compressing
   void job_enc(Job& j, bool beside, PjArgs& x) {
@@ -1002,10 +1001,10 @@ struct ArcAt {
   void Init(const PjSrc& s, u64 at) { p.Init(s), a = at; }
   u8 operator[](u64 i) { return p[a + i]; }
 };
-// whether they start as an archive of version from or later does
+// whether they start as an archive of this version does
 template <class P>
-static bool arc_head(P& p, u64 n, u8 from = kVersionMin) {
-  return n >= 6 && p[0] == kMagic[0] && p[1] == kMagic[1] && p[2] == kMagic[2] && p[3] == kMagic[3] && p[4] >= from && p[4] <= kVersion;
+static bool arc_head(P& p, u64 n) {
+  return n >= 6 && p[0] == kMagic[0] && p[1] == kMagic[1] && p[2] == kMagic[2] && p[3] == kMagic[3] && p[4] == kVersion;
 }
 // a number in 7-bit groups, the low first, the top bit of each byte set
 // where another follows (kLevelDup's table); read back from p[q], before
@@ -1902,7 +1901,7 @@ static int decompress2(Dec& d, const PjSrc& s, u64 at, OutPlace& to) {
 static int decompress_dup(Dec& d, const PjSrc& s, u64 at, OutPlace& to) {
   ArcAt p;
   p.Init(s, at);
-  if (!arc_head(p, s.n - at, 104) || p[5] != kLevelDup) return decompress2(d, s, at, to);
+  if (!arc_head(p, s.n - at) || p[5] != kLevelDup) return decompress2(d, s, at, to);
   Dup t;
   u64 q;
   int rc = 0;
@@ -1954,13 +1953,13 @@ static int decompress_rest(Dec& d, const PjSrc& s, u64 at, OutPlace& to, const c
 static int decompress_sql(Dec& d, const PjSrc& s, u64 at, OutPlace& to) {
   ArcAt p;
   p.Init(s, at);
-  if (!arc_head(p, s.n - at, 115) || p[5] != kLevelSql) return decompress_dup(d, s, at, to);
+  if (!arc_head(p, s.n - at) || p[5] != kLevelSql) return decompress_dup(d, s, at, to);
   return decompress_rest(d, s, at, to, "a frame of SQLite databases that does not fit the archive", decompress_dup, sql_put);
 }
 static int decompress(Dec& d, const PjSrc& s, u64 at, OutPlace& to) {
   ArcAt p;
   p.Init(s, at);
-  if (!arc_head(p, s.n - at, 116) || p[5] != kLevelOgg) return decompress_sql(d, s, at, to);
+  if (!arc_head(p, s.n - at) || p[5] != kLevelOgg) return decompress_sql(d, s, at, to);
   return decompress_rest(d, s, at, to, "a frame of Ogg pages' headers that does not fit the archive", decompress_sql, ogg_put);
 }
 
@@ -1975,10 +1974,10 @@ static int decompress(Dec& d, const PjSrc& s, u64 at, OutPlace& to) {
 // in would be past stop (the table read no further). With anyv its version
 // byte not looked at either
 static int arc_frame(ArcAt p, u64 n, u64 stop, bool anyv, u64& in, u64& len) {
-  if (n < 6 || (!anyv && (p[4] < kVersionMin || p[4] > kVersion))) return -1;
-  const u8 v = anyv ? kVersion : p[4], l = p[5];
+  if (n < 6 || (!anyv && p[4] != kVersion)) return -1;
+  const u8 l = p[5];
   u64 q = 6;
-  if ((l == kLevelOgg && v >= 116) || (l == kLevelSql && v >= 115) || (l == kLevelDup && v >= 104)) {
+  if (l == kLevelOgg || l == kLevelSql || l == kLevelDup) {
     u64 a = 0, b = 0;  // (the table's length, or the copies; the input's length)
     if (!get_vu(p, q, n, a) || !get_vu(p, q, n, b) || q + 4 > n || a < 1) return -1;
     q += 4;
@@ -2035,7 +2034,7 @@ static bool arc_at(const PjSrc& s, u64 a, u64 n, int k, u64& left) {
   u64 in = 0, len = 0;
   const int f = arc_frame(p, n, n, false, in, len);
   if (f >= 0) return f >= k && arc_at(s, a + in, len, f + 1, left);
-  const u8 v = p[4], l = p[5];
+  const u8 l = p[5];
   if (l == kLevelStored) {
     if (n < 10 || n > left) return false;
     left -= n;
@@ -2046,7 +2045,7 @@ static bool arc_at(const PjSrc& s, u64 a, u64 n, int k, u64& left) {
     return x == (u32)get_le(p, n - 4, 4);
   }
   // (a run's: its level byte less the bands' and trials' flags, coro.inc)
-  const int fl = (v >= 101 ? kLevelBands : 0) | (v >= 117 ? kLevelVc : 0), lev = l & ~fl;
+  const int lev = l & ~(kLevelBands | kLevelVc);
   return lev == Lv3::id || lev == (Lv3::id | kLevelRaw);
 }
 
@@ -2069,7 +2068,7 @@ static u64 arc_find(const PjSrc& s, P p, u64 n, u64& bad) {
     if (p[c + 1] != kMagic[1] || p[c + 2] != kMagic[2] || p[c + 3] != kMagic[3] || !arc_at(s, c, n - c, 0, left)) continue;
     for (u64 t = 0; t < c; t++) {
       const int d = (p[t] != kMagic[0]) + (p[t + 1] != kMagic[1]) + (p[t + 2] != kMagic[2]) + (p[t + 3] != kMagic[3]) +
-                    (p[t + 4] < kVersionMin || p[t + 4] > kVersion);
+                    (p[t + 4] != kVersion);
       if (d > 1) continue;
       u64 in = 0, len = 0;
       ArcAt q;
