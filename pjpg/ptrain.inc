@@ -3,7 +3,8 @@
 // dropped) by models that start from what the rounds before learnt (the
 // first from prior.inc, or from the plain start); as each of them ends it
 // tells what its mixers' and APMs' rows and its fits' weights have become,
-// and the mean over the round's models is the next round's start (ptab.inc).
+// and the mean over the round's models is the next round's start, moved on
+// by what the round before changed it by (ptab.inc).
 // Images that one of them may take as its context (sizes of one photograph,
 // a burst, a motion JPEG's frames) are then compressed together, from the
 // first to the last of them, and only the rows of the planes that take one
@@ -25,10 +26,11 @@ struct Trainer {
   u64 before, total;
   Stats st;
 
-  // the start of table t: r (prior.inc's), n values the model's; plain: none
+  // the start of table t: r (prior.inc's), n values the model's, within lo and
+  // hi; plain: none
   template <class R>
-  void table(PriorTab& t, const char* name, int kind, bool u, R r, sz n, bool plain) {
-    t.Init(name, kind, u), t.from(r), t.fix = !t.on;
+  void table(PriorTab& t, const char* name, int kind, i32 lo, i32 hi, R r, sz n, bool plain) {
+    t.Init(name, kind, lo, hi), t.from(r), t.fix = !t.on;
     const bool ok = t.fix || t.cur.size() == n;
     fits = fits && ok;
     if (!ok && !plain) say("pjpg: prior.inc's %s is not of this model's contexts: learnt from the plain start\n", name);
@@ -38,16 +40,16 @@ struct Trainer {
     memset((void*)this, 0, sizeof *this);
     fn = name, in = s, nthr = nt, quiet = q, fits = true;
     T.g.open();
-#define H_TAB(F) table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, false, prior_ref(jp_##F), decltype(Compressor::f_##F)::prior_n(), plain);
-#define H_VTAB(F)                                                                                                             \
-  table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, false, prior_ref(jp_##F), decltype(Compressor::v_##F)::prior_n(), plain); \
-  table(T.ja[Compressor::kFam_##F], "ja_" #F, 1, true, prior_ref(ja_##F), decltype(Compressor::v_##F)::prior_an(), plain);
+#define H_TAB(F) table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, -(1 << 28), 1 << 28, prior_ref(jp_##F), decltype(Compressor::f_##F)::prior_n(), plain);
+#define H_VTAB(F)                                                                                                         \
+  table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, -JV_WMAX, JV_WMAX, prior_ref(jp_##F), decltype(Compressor::v_##F)::prior_n(), plain); \
+  table(T.ja[Compressor::kFam_##F], "ja_" #F, 1, 0, 65535, prior_ref(ja_##F), decltype(Compressor::v_##F)::prior_an(), plain);
     PJ_FAMS(H_TAB)
     PJ_VFAMS(H_VTAB)
 #undef H_TAB
 #undef H_VTAB
     const PriorRef<i32> f = prior_ref(jp_fits);
-    table(T.fits, "jp_fits", 2, false, f, f.n, plain);
+    table(T.fits, "jp_fits", 2, -JOLS_WMAX, JOLS_WMAX, f, f.n, plain);
   }
   void Quit() {
     for (PriorTab& t : T.jp) t.Quit();

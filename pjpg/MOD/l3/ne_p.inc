@@ -28,15 +28,15 @@ void H3_ne_make( const H_ne_v & D, tcx & X ) {
   b = 0;
   b = b*2 + (((edge)>0+(1-1)));
   b = (b<<3) + ((((spred)>>1)&7)); // 1110
-  b = b*7 + H3_ne_b_br[__min(7,__max(0,(br)-(1-1)))];
+  b = b*6 + H3_ne_b_br[__min(7,__max(0,(br)-(1-1)))];
 
   c = 0;
   c = c*3 + (((nbc)>2+(1-1))+((nbc)>5+(1-1)));
   c = c*5 + H3_ne_c_npred[__min(7,__max(0,(npred)-(1-1)))];
 
   d = 0;
-  d = d*4 + H3_ne_d_nz[__min(27,__max(0,(nz)-(1-1)))];
-  d = d*4 + H3_ne_d_ixl[__min(7,__max(0,(ixl)-(1-1)))];
+  d = d*3 + (((nz)>7+(1-1))+((nz)>11+(1-1)));
+  d = d*3 + (((ixl)>4+(1-1))+((ixl)>5+(1-1)));
 
   e = 0;
   e = (e<<3) + ((((act)>>1)&7)); // 1110
@@ -45,7 +45,7 @@ void H3_ne_make( const H_ne_v & D, tcx & X ) {
 
   h = 0;
   h = h*2 + (((edge)>0+(1-1)));
-  h = h*7 + H3_ne_h_nbc[__min(7,__max(0,(nbc)-(1-1)))];
+  h = h*6 + H3_ne_h_nbc[__min(7,__max(0,(nbc)-(1-1)))];
   h = h*5 + H3_ne_h_nzt[__min(7,__max(0,(nzt)-(1-1)))];
   h = h*2 + (((hn)>0+(1-1)));
 
@@ -69,7 +69,7 @@ void H3_ne_make( const H_ne_v & D, tcx & X ) {
 
   l = 0;
   l = (l<<4) + (((spred)&15)); // 1111
-  l = l*8 + H3_ne_l_nz[__min(27,__max(0,(nz)-(1-1)))];
+  l = l*7 + H3_ne_l_nz[__min(27,__max(0,(nz)-(1-1)))];
 
   s = 0;
   s = s*2 + (((edge)>0+(1-1)));

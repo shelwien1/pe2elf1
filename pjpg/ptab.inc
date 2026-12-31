@@ -7,7 +7,10 @@
 // model state that takes it tells its sections and the values it starts with
 // (begin(): all of a round's start with the same) and, as it ends, its
 // values then (add()), of which the rows that moved count. After the round
-// (next()) a row is the mean over the states that moved it; one that none
+// (next()) a row is the mean over the states that moved it, and 3/4 of what
+// the round before changed it by further (over the 186 images of version
+// 151's training set from its start, 8 rounds so gain 0.119 %, without
+// 0.092 %, 16 rounds without 0.110 %; 1/2 of it 0.108 %); one that none
 // moved stays. Where a table has no start yet (the plain one's), a row that
 // no round has moved takes, in the upper half of a mixer whose first field is
 // tm (a plane that takes a kept part's blocks), its counterpart's of the
@@ -39,19 +42,21 @@ struct PriorTab {
   char name[12];    // (prior.inc's)
   bool u;           // (its values u16, not i32)
   int kind;         // a row's mean: 0 rounded down, 1 to the nearest (a half up), 2 to the nearest (a half to the even one)
+  i32 lo, hi;       // (its values' bounds)
   bool on;          // cur is a start (else none: the plain one)
   bool fix;         // it is none, and stays so (prior.inc's nullptr)
   Buf<i32> cur;     // the start of this round's models
   Buf<i32> was;     // and as the first of them took it (the values that prime() sets otherwise are its own)
+  Buf<i32> vel;     // what the round before changed each value by
   Buf<i64> sum;     // the moved rows' values, summed, and how many states moved each
   Buf<u32> cnt;
   Buf<u8> known;    // the rows that some round moved, or that were in cur at first
   Buf<PriorSec> sec;
-  void Init(const char* nm, int k, bool u16s) {
+  void Init(const char* nm, int k, i32 a, i32 b) {
     memset((void*)this, 0, sizeof *this);
-    snprintf(name, sizeof name, "%s", nm), kind = k, u = u16s;
+    snprintf(name, sizeof name, "%s", nm), kind = k, lo = a, hi = b, u = k == 1;
   }
-  void Quit() { cur.Quit(), was.Quit(), sum.Quit(), cnt.Quit(), known.Quit(), sec.Quit(); }
+  void Quit() { cur.Quit(), was.Quit(), vel.Quit(), sum.Quit(), cnt.Quit(), known.Quit(), sec.Quit(); }
   template <class T>
   void from(PriorRef<T> r) {
     on = r.p != nullptr, cur.reserve(r.n);
@@ -101,7 +106,9 @@ struct PriorTab {
   // the round done: the start of the next one's
   void next() {
     if (!was.size()) return;  // (no model took it: ls's without a lossless image)
+    const bool first = !on;  // (from the plain start: far off, that change no trend)
     if (!on) cur.swap(was);
+    if (vel.empty()) vel.fill(cur.size(), 0);
     sz o = 0, r = 0;
     Buf<i64> a, c;  // (each decision's rows known: their values summed, their number)
     a.Init(), c.Init();
@@ -109,7 +116,11 @@ struct PriorTab {
       const sz n = (sz)s.n, h = s.rows / 2, per = (sz)s.per;
       for (sz k = 0; k < s.rows; k++) {
         if (!cnt[r + k]) continue;
-        for (sz j = 0; j < n; j++) cur[o + k * n + j] = mean(sum[o + k * n + j], cnt[r + k]);
+        for (sz j = o + k * n; j < o + k * n + n; j++) {
+          const i64 d = (i64)mean(sum[j], cnt[r + k]) - cur[j] + (((i64)vel[j] * 3) >> 2);
+          const i32 v = (i32)Max<i64>(lo, Min<i64>(hi, cur[j] + d));
+          vel[j] = first ? 0 : v - cur[j], cur[j] = v;
+        }
         known[r + k] = 1, on = true;
       }
       a.clear(), c.clear(), a.fill(per * n, 0), c.fill(per, 0);

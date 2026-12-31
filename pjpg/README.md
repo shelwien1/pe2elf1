@@ -281,6 +281,16 @@ of 2,139,547 (−0.21 %), the 478 files of the round-trip sets 133,071,537 inste
 (−0.058 %), mma.jpg 1,195,689 instead of 1,196,056 (−0.03 %); decompressing takes 2.5 to 4 %
 less time on one core for photographs.
 
+Version 152 has the families' contexts tuned again, by races over 49 photographs that keep a
+change only where it helps across them (`IDX/ftune.py`), and the start learnt by `pjpg p` from
+194 photographs more. Of photographs neither saw, by photographers neither saw, 135 made for the
+web take 15,165,869 bytes instead of 15,178,157 (−0.081 %; three larger, by up to 0.011 %) and 26
+as published, of 0.15 to 5.2 MB and mostly 8 to 18 megapixels, 33,850,282 instead of 33,868,728
+(−0.054 %, none larger); the 19 validation photographs 604,966 instead of 605,142 (−0.03 %), komla-jpeg's 36
+test images 2,134,855 instead of 2,134,957, mma.jpg 1,195,139 instead of 1,195,689 (−0.05 %), the
+478 files of the round-trip sets 133,022,692 instead of 133,071,537 (−0.037 %). Decompressing
+takes the same time: 0.07 % more instructions, the AC values' tables a fifth smaller.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -1803,7 +1813,8 @@ is learnt from the plain start in any case). PRIORS.INC is written after every r
 can be stopped at any time; `-n 0` writes the start as it is. The result does not depend on `-t`.
 It takes the time to compress the images `ROUNDS + 2` times, and says how far it is: a line a
 round, the progress line in a terminal, and at the end the images' size with the start before and
-the one learnt:
+the one learnt. A round also carries on by three quarters of what the one before changed (since
+version 152), which gets as far in 8 rounds as 16 did without:
 
 ```
 train.tar: 186 images, 26 runs of related ones: 20558084 bytes a round
@@ -1813,7 +1824,8 @@ round 1 of 16: 12630650 bytes, 20987 ms, 5:14 left
 
 To use it, put it in `prior.inc`'s place and build pjpg again: its archives are then of another
 format (raise `kVersion`), as decompressing starts from the same tables. The start in the tree was
-learnt from 63 photographs, 14 files of related images and 14 lossless images (`test/mkll.py`).
+learnt from 63 photographs, 14 files of related images and 14 lossless images (`test/mkll.py`),
+and since version 152 from 194 photographs more, made from the wallpapers of Ubuntu's packages.
 
 `-v` prints what each part of the model costs. Where stderr is a terminal, a run that takes
 more than a second shows a progress line there, written over every quarter of a second
@@ -2272,7 +2284,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x97 0x03                       magic, format version 151, level 3 (0x43 with -r;
+"PJPG" 0x98 0x03                       magic, format version 152, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the archive ends with the trials' choices:
                                        below; version 117)
@@ -2626,11 +2638,11 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        them, 4 to 6 whether each family's other set
                                        codes after it in that state
 
-"PJPG" 0x97 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x98 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x97 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x98 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes, 4 MB at least (since the release after
                                        version 149 64 MB at most), each cut at the first
@@ -2655,7 +2667,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x97 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x98 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2667,7 +2679,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x97 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x98 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2685,7 +2697,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x97 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x98 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2714,7 +2726,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x97 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x98 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2739,7 +2751,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 151 alone: it names another archive's version and stops. An
+`pjpg d` reads archives of version 152 alone: it names another archive's version and stops. An
 older archive is read by the pjpg of an older commit:
 
 | Archive's version | pjpg of commit |

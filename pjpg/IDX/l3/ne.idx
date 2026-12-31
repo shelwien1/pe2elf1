@@ -31,7 +31,7 @@ Index b
  b_npred: npred, 1!0000000
  b_spred: spred, &1110
  b_cls: cls, 1!0
- b_br: br, 1!0111111
+ b_br: br, 1!0011111
 
 Index c
  c_edge: edge, 1!0
@@ -42,9 +42,9 @@ Index c
 Index d
  d_edge: edge, 1!0
  d_nzt: nzt, 1!0000000
- d_nz: nz, 1!000000110001000000000000000
+ d_nz: nz, 1!000000010001000000000000000
  d_cls: cls, 1!0
- d_ixl: ixl, 1!0010110
+ d_ixl: ixl, 1!0000110
 
 Index e
  e_edge: edge, 1!0
@@ -55,14 +55,14 @@ Index e
 
 Index h
  h_edge: edge, 1!1
- h_nbc: nbc, 1!1111101
+ h_nbc: nbc, 1!1110101
  h_nzt: nzt, 1!1111000
  h_hn: hn, 1!1
  h_cls: cls, 1!0
 
 Index i
  i_edge: edge, 1!1
- i_nz: nz, 1!0000010000001000000000011011001000001100010000000
+ i_nz: nz, 1!0000010000001000000000011001011000001100010000000
  i_cls: cls, 1!1
  i_xcc: xcc, 1!1111011
 
@@ -82,7 +82,7 @@ Index k
 Index l
  l_edge: edge, 1!0
  l_spred: spred, &1111
- l_nz: nz, 1!101010000000001000110000001
+ l_nz: nz, 1!101000000000001000110000001
  l_cls: cls, 1!0
 
 Index s
@@ -117,7 +117,7 @@ Index g
 Number rA, 1, 0!1111110000
 Number rB, 1, 0!1111100000
 Number rC, 1, 0!1111110000
-Number rD, 1, 0!0001011010
+Number rD, 1, 0!0001010010
 Number rE, 1, 0!1111011000
 Number rH, 1, 0!1011000000
 Number rI, 1, 0!1111000100

@@ -8,7 +8,7 @@ Debug 1
 Const 0
 
 Index x0
- x0_spread: spread, 1!100010100111010
+ x0_spread: spread, 1!100010100101010
  x0_conf: conf, 1!000000000010010
  x0_nav: nav, 1!111
  x0_cls: cls, 1!0
@@ -24,26 +24,26 @@ Index x2
  x2_cls: cls, 1!1
 
 Index x3
- x3_gla: gla, 1!011111111110111
+ x3_gla: gla, 1!011111111111111
  x3_sra: sra, 1!1000000110000001
- x3_srl: srl, 1!0100000110010011
+ x3_srl: srl, 1!0100000110010001
  x3_cls: cls, 1!1
 
 Index x4
- x4_nz: nz, 1!100000000000000000001100010
+ x4_nz: nz, 1!100000010000000000001100010
  x4_nze: nze, 1!10111010000100
  x4_cls: cls, 1!1
 
 Index x5
  x5_gd2: gd2, 1!111111110110111
- x5_act: act, 1!100010011000101
+ x5_act: act, 1!100010001000101
  x5_spread: spread, 1!101000010001000
  x5_cls: cls, 1!1
 
 Index x6
  x6_cls: cls, 1!1
  x6_conf: conf, 1!000111000000000
- x6_xlact: xlact, 1!100010101010000
+ x6_xlact: xlact, 1!110010101010000
 
 Index x7
  x7_frac: frac, 1!10001010
@@ -53,17 +53,17 @@ Index x7
 Index x8
  x8_gl2: gl2, 1!100000000000000
  x8_d4: d4, 1!0000010000101111111100100000001
- x8_conf: conf, 1!000101100100010
+ x8_conf: conf, 1!000100100100010
  x8_cls: cls, 1!1
 
 Index x9
- x9_d2: d2, 1!0010000001000011100010000100000
+ x9_d2: d2, 1!0010000001000011110010000100000
  x9_d3: d3, 1!0100000000100011100100000010000
  x9_cls: cls, 1!0
 
 Index x10
  x10_d0: d0, 1!0100000000001011110100000000001
- x10_d1: d1, 1!0001000000000111110000000000010
+ x10_d1: d1, 1!0001000000000111111010000000010
  x10_cls: cls, 1!0
 
 Index x11
@@ -78,20 +78,20 @@ Index x12
  x12_cls: cls, 1!1
 
 Index x13
- x13_spread: spread, 1!000001000100101
- x13_nz: nz, 1!110010100011000000000000000
+ x13_spread: spread, 1!000001000100001
+ x13_nz: nz, 1!110010000011000000010000000
  x13_cls: cls, 1!1
 
 Index x14
  x14_frac: frac, 1!10111101
- x14_spread: spread, 1!111000000001101
+ x14_spread: spread, 1!111010000001101
  x14_cls: cls, 1!0
 
 Index x15
  x15_gl2: gl2, 1!011101111111011
  x15_ctxr: ctxr, 1!000000000100100
- x15_act: act, 1!101000101110010
- x15_cls: cls, 1!1
+ x15_act: act, 1!101000100110010
+ x15_cls: cls, 1!0
 
 Index m0
  m0_tm: tm, 1!1
@@ -127,30 +127,30 @@ Number lrb, 1, 0!0000010010100
 ! Number lrf, 1, 0!000010000000
 Number lrp, 1, 0!000011111110
 Number lrfp, 1, 0!000001100111
-Number lkz, 1, 0!010000
+Number lkz, 1, 0!010100
 Number lks, 1, 0!111111
 Number lke, 1, 0!010001
 Number lkm, 1, 0!010000
-Number fkz, 1, 0!000001
+Number fkz, 1, 0!000011
 Number fks, 1, 0!010000
 Number fke, 1, 0!000001
-Number fkm, 1, 0!000001
+Number fkm, 1, 0!000011
 Number arz, 1, 0!0111
 Number ars, 1, 0!0111
 Number are, 1, 0!0111
 Number arm, 1, 0!1100
-Number bz0, 1, 0!00110
+Number bz0, 1, 0!00010
 Number bz1, 1, 0!00101
 Number bz2, 1, 0!00001
 Number bs0, 1, 0!00111
 Number bs1, 1, 0!00010
 Number bs2, 1, 0!00000
-Number be0, 1, 0!00101
+Number be0, 1, 0!00100
 Number be1, 1, 0!00100
-Number be2, 1, 0!00101
+Number be2, 1, 0!00100
 Number bm0, 1, 0!00111
-Number bm1, 1, 0!00000
-Number bm2, 1, 0!00000
+Number bm1, 1, 0!00011
+Number bm2, 1, 0!00100
 
 #  Rows per table, as log2 (direct where the Volume fits, else hashed).
 #  Frozen.
