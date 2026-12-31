@@ -1,0 +1,156 @@
+#  pjpg's nz family at level 3: the number of nonzero coefficients of a
+#  block's 7x7 interior, a 6-bit tree (tree(f, 6, v)). pred the neighbours'
+#  count (0-49), nza nzl above's and left's (to 31), lnz lact the co-located
+#  luma blocks' count and activity class (chroma), cls 0 luma 1 chroma, ha
+#  hl hb above, left, both exist, nal nar above-left's and above-right's
+#  counts, npr spr the fits' expected nonzeros and their sum's class.
+#  a-e are komla-jpeg -3's five count contexts.
+#  IDX/IDX-FORMAT.md is the format; ../../mk.sh regenerates MOD/l3.
+
+Prefix H3_nz
+Debug 1
+Const 0
+
+Index a
+ a_pred: pred, 1!0000101001100000110001000001100000101000000010000
+ a_cls: cls, 1!0
+
+Index b
+ b_nza: nza, &11110
+ b_nzl: nzl, 1!0100010100000000000000000100101
+ b_cls: cls, 1!0
+
+Index c
+ c_lnz: lnz, 1!0000100000001000100100000010000100000010000000000
+ c_lact: lact, &1111
+ c_cls: cls, 1!1
+ c_ha: ha, 1!0
+ c_hl: hl, 1!0
+
+Index d
+ d_nal: nal, 1!1010010001000000010000000100010100101100110101000
+ d_nar: nar, 1!1110011001000100000111000100101000111000001100100
+ d_cls: cls, 1!0
+
+Index e
+ e_npr: npr, 1!0000000000000000000000000000110000000000000000000
+ e_spr: spr, &1110
+ e_pred: pred, 1!010000000000000000000000001
+ e_cls: cls, 1!0
+
+Index h
+ h_pred: pred, 1!000001010000001000000100000
+ h_npr: npr, 1!101000010000000010001000100
+ h_ha: ha, 1!0
+ h_hl: hl, 1!1
+ h_cls: cls, 1!0
+
+Index i
+ i_nza: nza, 1!101010100010000000010000000
+ i_nzl: nzl, 1!101100000000000000000000000
+ i_npr: npr, 1!000010000001000000000000000
+ i_cls: cls, 1!1
+
+Index j
+ j_lnz: lnz, 1!111000100100001000000001100
+ j_pred: pred, 1!000000000000000000100000000
+ j_npr: npr, 1!000001100000100010010000000
+ j_cls: cls, 1!1
+
+Index k
+ k_cls: cls, 1!1
+ k_hb: hb, 1!1
+
+Index l
+ l_npr: npr, 1!1101000101000100010010001100110100000000000000000
+ l_cls: cls, 1!1
+
+Index s
+ s_pred: pred, 1!1001000010001000000000010000001000000000101100000
+ s_cls: cls, 1!1
+
+Index f
+ f_pred: pred, 1!111001000011011000000000000
+ f_cls: cls, 1!1
+
+Index m
+ m_cls: cls, 1!1
+ m_hb: hb, 1!1
+
+Index w
+ w_lnz: lnz, 1!0101010101
+ w_npr: npr, 1!101000001000000000000000000
+ w_cls: cls, 1!0
+
+Index t
+!t_cls: cls, 1!0
+
+Index n
+!n_cls: cls, 1!0
+
+Index g
+!g_cls: cls, 1!0
+
+Number rA, 1, 0!1111110000
+Number rB, 1, 0!1000100000
+Number rC, 1, 0!0011110110
+Number rD, 1, 0!1100000000
+Number rE, 1, 0!1010101001
+Number rH, 1, 0!1000001000
+Number rI, 1, 0!1111110000
+Number rJ, 1, 0!0111011000
+Number rK, 1, 0!0001000000
+Number rL, 1, 0!1111100000
+Number mwA, 1, 0!01010101
+Number mwB, 1, 0!10000000
+Number mwC, 1, 0!00000000
+Number mwD, 1, 0!00000010
+Number mwE, 1, 0!00010100
+Number mwH, 1, 0!10000011
+Number mwI, 1, 0!00011110
+Number mwJ, 1, 0!00000011
+Number mwK, 1, 0!00000011
+Number mwL, 1, 0!01100001
+Number rS1, 1, 0!01000
+Number rS2, 1, 0!01000
+! Number lr, 1, 0!01111
+! Number lrf, 1, 0!0
+Number lrp, 1, 0!01010
+Number lrfp, 1, 0!00110
+! Number ndt, 1, 0!0
+! Number lrn, 1, 0!0
+! Number lfn, 1, 0!0
+Number mb, 1, 0!00000010
+! Number fa, 1, 0!0
+Number bw, 1, 0!01111
+Number qs, 1, 3!0000011
+Number qf, 1, 3!1101001
+
+Number rT, 1, 0!11111111
+Number mwT, 1, 0!00000000
+Number mt, 1, 0!010
+
+#  Frozen: what this family never reads (no hint: lrm, mbm, index n; no
+#  signs: rG, mwG, index g).
+! Number lrm, 1, 0!00000
+! Number mbm, 1, 0!00000000
+! Number rG, 1, 0!00000000
+! Number mwG, 1, 0!00000000
+
+#  Rows per table, as log2 (direct where the Volume fits, else hashed).
+#  Frozen.
+! Number hA, 1, 0!00111
+! Number hB, 1, 0!01011
+! Number hC, 1, 0!01101
+! Number hD, 1, 0!01101
+! Number hE, 1, 0!01111
+! Number hH, 1, 0!01011
+! Number hI, 1, 0!01100
+! Number hJ, 1, 0!01100
+! Number hK, 1, 0!00010
+! Number hL, 1, 0!00111
+! Number hS, 1, 0!00111
+! Number hF, 1, 0!00101
+! Number hM, 1, 0!00010
+! Number hT, 1, 0!00000
+! Number hN, 1, 0!00000
