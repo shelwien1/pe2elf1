@@ -14,9 +14,9 @@
 // range test answers the same before and after conversion: the decoder makes
 // the same decisions, and the transform inverts exactly whatever the data is.
 
-static INLINE int X86At(const byte* d, uint i, uint n) {   // offset at i+k, or 0
-  if( i+5<=n && (d[i]==0xE8 || d[i]==0xE9) ) return 1;
-  if( i+6<=n && d[i]==0x0F && (d[i+1]&0xF0)==0x80 ) return 2;
+static INLINE int X86At(const byte* d, uint i, uint n) {   // offset at i+k, or 0 (i < n)
+  if( n-i>=5 && (d[i]==0xE8 || d[i]==0xE9) ) return 1;
+  if( n-i>=6 && d[i]==0x0F && (d[i+1]&0xF0)==0x80 ) return 2;
   return 0;
 }
 static INLINE bool X86Near(const byte* p) { return p[3]==0 || p[3]==0xFF; }

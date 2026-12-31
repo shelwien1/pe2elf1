@@ -74,7 +74,9 @@ struct SegTree {
   SegOpt o;
 
   void Split(uint n, Pool* pool) {
-    const uint M = (uint)ceil(o.M);
+    // the shortest side of a cut: a model's bytes, but no more than half of the
+    // largest segment, which has to be cut whatever that costs (and 2*M fits)
+    const uint M = uint(std::min(ceil(o.M), double(std::max(1u, o.cap/2))));
     t.assign(1, Node());
     t[0].lo = 0; t[0].hi = n;
     struct Cut { int id; uint first, np; std::vector<uint> at; std::vector<double> left, right; };

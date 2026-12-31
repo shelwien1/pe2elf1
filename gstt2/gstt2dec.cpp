@@ -33,7 +33,7 @@
 //
 // Decoding.  The lanes of a segment advance together, an epoch of up to B
 // bytes at a time.  In an epoch every bit is predicted from the models as the
-// last epoch left them: K contexts and two match models -> a mixer of two
+// last epoch left them: K contexts and three match models -> a mixer of two
 // layers -> three final maps, then the network's correction.  After it the
 // models learn from all of its bits at once, by rules that do not depend on
 // the bits' order.  gstt2's README.md has the reasons.
@@ -106,6 +106,7 @@ static INLINE uint Log2(uint x) {                // floor, x > 0
   unsigned long r; _BitScanReverse(&r, x); return r;
 #endif
 }
+static INLINE uint Log2(qword x) { return x>>32 ? 32+Log2(uint(x>>32)) : Log2(uint(x)); }
 static int Log2Up(qword n) { int p = 0; while( (qword(1)<<p)<n ) p++; return p; }
 static INLINE int Clip(int x, int l) { return x<-l ? -l : x>l ? l : x; }
 
@@ -839,7 +840,7 @@ struct Bank {
     const qword m = (sq<<(2*s+12))/uint(2*K+4);
     V = qword(i64(V)+(i64(m-V)>>8)*5);
     const qword x = V+4294967;
-    const uint sh = (63-uint(__builtin_clzll(x)))/2-4;
+    const uint sh = Log2(x)/2-4;
     const qword r = (qword(T.isq[x>>(2*sh)])*uint(c.lr)*178957)>>sh;
     Step(p, gr, W, i64(std::min<qword>(r, 0x7FFFFFFF)), s, lim);
     for( int k = 0; k<W; k += 16 ) for( int j = 0; j<8; j++ ) { t[k+2*j] = short(p[k+j]>>16); t[k+2*j+1] = short(p[k+8+j]>>16); }

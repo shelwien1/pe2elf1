@@ -755,7 +755,7 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
   if( !O.csize ) while( NChunks(n, cfg.csize)/2>=(n<(1u<<18) ? 16u : 96u) ) {
     BankCfg c = cfg;
     c.csize = NChunks(n, NChunks(n, cfg.csize)/2);
-    c.lr = int(c.lr*double(EpochRate(1000, NChunks(n, c.csize), c.B))/EpochRate(1000, NChunks(n, cfg.csize), c.B)+0.5);
+    c.lr = std::min(255, int(c.lr*double(EpochRate(1000, NChunks(n, c.csize), c.B))/EpochRate(1000, NChunks(n, cfg.csize), c.B)+0.5));      // (a byte of the header)
     fit(c);
     std::vector<word> r;
     bool dv = false;
@@ -767,7 +767,8 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
   j.cfg = cfg;
   j.lanes.resize(NChunks(n, csize));
   if( dev ) StartCheck(j.chk, cfg, d, n, tr, rec);
-  g_st.bank_s += wall()-t0;
+  const double bank_s = wall()-t0;
+  g_st.bank_s += bank_s;
   if( !try_net ) {
     j.est = est;
     Settle(j, pool);
@@ -779,7 +780,7 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
   }
   j.est = est;
   const int nl = int(NChunks(n, csize));
-  if( O.verbose ) j.Say("  bank: %zu contexts, %d lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), nl, csize, est, est*8/n, wall()-t0);
+  if( O.verbose ) j.Say("  bank: %zu contexts, %d lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), nl, csize, est, est*8/n, bank_s);
   if( O.verbose>1 ) {
     std::string l;
     for( int k : cfg.ctx ) l += std::string(" ")+kPool[k];

@@ -696,8 +696,10 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   The code that only NVIDIA builds have (inline PTX) ran in the simulator
   below on whole captured epochs at W = 32, 64 and 128, with the same
   buffers as a result. PoCL 5.0's
-  default work-group method crashes in `bk_code` from W = 32 up. With
-  `POCL_WORK_GROUP_METHOD=cbs`, W = 32 and 128 are identical too. A CPU
+  default work-group method crashes in `bk_code` from W = 32 up, and its
+  loop methods (the default, `loops`) give other codes than the host's at
+  W = 8 and 16, with these kernels and with those before GST5. With
+  `POCL_WORK_GROUP_METHOD=cbs`, W = 8 to 128 are identical. A CPU
   device does not run the bank unless `GSTT2_CL_W` is set. The cases covered: with and without a network,
   h/e = 32/16, 64/32 and 96/48, up to 27 contexts, records, B = 2, 4, 8
   and 16, and 32 to 1000 lanes.
