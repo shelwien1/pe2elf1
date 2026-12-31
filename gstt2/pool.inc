@@ -1,7 +1,8 @@
 // pool.inc - the thread pool and the spin barrier.
 
 // ---------------------------------------------------------------------------
-// A fork-join pool: Run(n, f) calls f(job, thread) for job = 0..n-1.
+// A fork-join pool: Run(n, f) calls f(job, thread) for job = 0..n-1.  Limit:
+// fewer of its threads from the next Run on (or all again).
 // ---------------------------------------------------------------------------
 struct Pool {
   std::vector<std::thread> th;
@@ -9,9 +10,9 @@ struct Pool {
   std::condition_variable cv, cv_done;
   std::function<void(int, int)> fn;
   std::atomic<int> next;
-  int n_jobs, active, gen, quit, n_threads;
+  int n_jobs, active, gen, quit, n_threads, used;
 
-  Pool() : next(0), n_jobs(0), active(0), gen(0), quit(0), n_threads(1) {}
+  Pool() : next(0), n_jobs(0), active(0), gen(0), quit(0), n_threads(1), used(1) {}
   ~Pool() {
     { std::unique_lock<std::mutex> l(mx); quit = 1; }
     cv.notify_all();
@@ -22,6 +23,7 @@ struct Pool {
     for( int i = 1; i<n_threads; i++ )
       th.emplace_back([this, i] { Worker(i); });
   }
+  void Limit(int n) { n_threads = std::max(1, std::min(n, int(th.size())+1)); }
   void Work(int t) {
     for( int j; (j = next.fetch_add(1))<n_jobs; )
       fn(j, t);
@@ -38,6 +40,7 @@ struct Pool {
         cv.wait(l, [&] { return quit || gen!=seen; });
         if( quit ) return;
         seen = gen;
+        if( t>=used ) continue;
       }
       Work(t);
       std::unique_lock<std::mutex> l(mx);
@@ -54,7 +57,8 @@ struct Pool {
       fn = std::move(f);
       n_jobs = n;
       next = 0;
-      active = n_threads-1;
+      used = n_threads;
+      active = used-1;
       gen++;
     }
     cv.notify_all();

@@ -131,11 +131,11 @@ static const char* const kImg = " r1,-1:e0+r1,0+r1,1:7+b1:1f r1,0+r2,0+b1:f";
 
 // The device's bank, unless it was caught in an error: it has to agree with
 // the host's to the bit
-static bool g_nodev = false;
+static std::atomic<bool> g_nodev{false};
+static std::vector<OclDev*> g_used;              // the devices that Report shows
 template <class F> static bool OnDev(F run) { return !g_nodev && DevRun(run); }
 static void DropDev(const char* what) {
-  if( !g_nodev ) say("gstt2: opencl: %s: the host runs the bank instead\n", what);
-  g_nodev = true;
+  if( !g_nodev.exchange(true) ) say("gstt2: opencl: %s: the host runs the bank instead\n", what);
   g_re.nodev = 1;
 }
 
@@ -150,7 +150,7 @@ static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uin
 // streams of the segment's sample (BankCl::SrchCosts), the costs DevCost's.
 // g_srch: ChooseBank's number, so that the streams serve the calls of one
 // segment.  GSTT2_CL_SRCHCHK=1: each cost compared with DevCost's
-static qword g_srch = 0;
+static thread_local qword g_srch = 0;
 static std::atomic<long> g_srch_dev{0}, g_srch_one{0};     // candidates costed so, and one by one
 static bool DevCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, uint steps, std::vector<double>& z) {
   if( !OnDev([&](BankCl* D) { return D->SrchCosts(g_srch, c, d, n, tr, steps, z.data()); }) ) { g_srch_one += long(c.size()); return false; }
@@ -162,14 +162,25 @@ static bool DevCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const
   }
   return true;
 }
-// the costs of several configurations of the same lanes: all at once or one
-// after another on the device, or together on the host, by B (made when
-// needed)
-static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, Pool& pool, uint steps, std::unique_ptr<Bank>& B) {
-  std::vector<double> z(c.size());
-  if( DevCosts(c, d, n, tr, steps, z) ) return z;
+// all of them by the device, at once or one after another; how many it did
+static size_t DevCostAll(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, uint steps, std::vector<double>& z) {
+  z.assign(c.size(), 0);
+  if( DevCosts(c, d, n, tr, steps, z) ) return c.size();
   size_t k = 0;
   while( k<c.size() && DevCost(c[k], d, n, tr, steps, z[k]) ) k++;
+  return k;
+}
+// The decoder's time grows with the contexts and with the mixer's width
+// (2K+3 inputs, padded to 16): the search charges every change for it, so a
+// context stays only if it gains more than it costs in speed.
+static double SpeedUnits(size_t K) { return double(K)+MixInputs(int(K))/4.0; }
+#include "team.inc"
+// the costs of several configurations of the same lanes, by the device or
+// together on the host, by B (made when needed), or by all of several
+static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, Pool& pool, uint steps, std::unique_ptr<Bank>& B) {
+  if( g_team ) return g_team->Costs(c, d, n, tr, pool, steps, B);
+  std::vector<double> z;
+  const size_t k = DevCostAll(c, d, n, tr, steps, z);
   if( k<c.size() ) {
     if( !B ) B.reset(new Bank(n, c[k], tr, pool));
     const std::vector<double> h = B->Costs(d, &c[k], int(c.size()-k), steps);
@@ -178,12 +189,8 @@ static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* 
   return z;
 }
 
-// The decoder's time grows with the contexts and with the mixer's width
-// (2K+3 inputs, padded to 16): the search charges every change for it, so a
-// context stays only if it gains more than it costs in speed.  A device's
-// kernels have room for SEARCH_MAXC contexts at their faster size.
+// A device's kernels have room for SEARCH_MAXC contexts at their faster size
 enum { SEARCH_MAXC = 22 };
-static double SpeedUnits(size_t K) { return double(K)+MixInputs(int(K))/4.0; }
 static const double g_tax = 0.001;         // per unit, of the sample's size
 static const double g_halve = 0.03;        // what halving the lanes, and so a device's speed, has to gain
 
@@ -206,7 +213,7 @@ static int EpochRate(double lr, uint lanes, int B) {
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
   g_srch++;
-  struct End { ~End() { if( g_bankcl ) g_bankcl->SrchEnd(); } } end;
+  struct End { ~End() { if( g_bankcl ) g_bankcl->SrchEnd(); if( g_team ) g_team->SearchEnd(); } } end;
   BankCfg base;
   base.csize = csize;
   base.B = O.epoch;
@@ -459,7 +466,7 @@ static void CodeLanes(const std::vector<word>& rec, const byte* d, uint n, uint 
 static bool g_nonr = false;
 static bool DevCodeNet(const BankCfg& c, const std::vector<word>& rec, const byte* d, uint n, const Tree& tr, const NetInt& net,
                        std::vector<std::vector<byte>>& out) {
-  if( g_nonr || !OnDev([&](BankCl* D) { return D->CodeNet(c, d, n, tr, net, rec.data(), out); }) ) return false;
+  if( g_nonr || g_team || !OnDev([&](BankCl* D) { return D->CodeNet(c, d, n, tr, net, rec.data(), out); }) ) return false;
   const int nl = int(NChunks(n, c.csize));
   std::vector<std::vector<byte>> h(nl);
   for( int a : {0, std::max(0, nl-8)} ) {
@@ -741,6 +748,7 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
     const uint nl = NChunks(n, c.csize);
     g_prog.Step(nl==NChunks(n, csize) ? "bank pass" : ("bank pass, "+std::to_string(nl)+" lanes").c_str(), n, true);
     double z;
+    if( g_team ) return g_team->Pass(c, d, n, tr, pool, r, dev);
     r.assign(size_t(n)*8, 0);
     dev = DevCost(c, d, n, tr, ~0u, z, r.data());
     if( !dev ) z = Bank(n, c, tr, pool).Costs(d, &c, 1, ~0u, r.data())[0];
@@ -823,6 +831,7 @@ struct TrainQueue {
   std::mutex mx;
   std::condition_variable cv;
   std::atomic<int> ready{0}, live{0};            // jobs to take, networks to train
+  TrainShare* share = 0;                         // the devices that may train the same
   int started = 0, spinning = 0, asleep = 0;
 
   // a job of the network with the most work left; of the thread's last one
@@ -841,8 +850,10 @@ struct TrainQueue {
   void Advance(int k, std::unique_lock<std::mutex>& l) {
     Run& r = R[k];
     l.unlock();
-    const int n = r.T->HostNext();
-    if( !n ) r.T->Release();
+    // (a network that a device trains instead ends here)
+    const bool go = !share || share->HostAt(k, r.T->hr.it);
+    const int n = go ? r.T->HostNext() : 0;
+    if( !n ) { r.T->Release(); if( share && go ) share->Won(0, k); }
     l.lock();
     r.next = 0; r.end = r.left = n;
     ready += n;
@@ -880,8 +891,9 @@ struct TrainQueue {
     }
   }
 };
-static void HostTrainBatch(const std::vector<NetTrainer*>& Ts, Pool& pool, double t0) {
+static void HostTrainBatch(const std::vector<NetTrainer*>& Ts, Pool& pool, double t0, TrainShare* share = 0) {
   TrainQueue Q;
+  Q.share = share;
   for( NetTrainer* T : Ts ) { T->hr = NetTrainer::HostRun(); T->hr.t0 = t0; Q.R.push_back({T}); }
   Q.live = int(Ts.size());
   pool.Run(pool.n_threads, [&](int, int) { Q.Work(); });
@@ -906,6 +918,11 @@ static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
   g_prog.Step("training", units, false, per, ep);
   const double t0 = wall();
   for( NetTrainer* T : Ts ) T->gave_up = false;
+  if( g_team ) {
+    g_team->Train(Ts, t0, [&](const std::vector<NetTrainer*>& v, TrainShare* s) { HostTrainBatch(v, v[0]->pool, t0, s); });
+    g_st.train_s += wall()-t0;
+    return;
+  }
   const bool dev = NetClTrainBatch(Ts);
   if( !dev ) {
     g_prog.Restart();
@@ -936,7 +953,7 @@ static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& poo
     const double est = j.est;
     const uint csize = j.cfg.csize;
     if( O.verbose && T.gave_up ) j.Say("  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
-    else if( O.verbose ) j.Say("  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
+    else if( O.verbose ) j.Say("  network trained in %.1fs%s: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.by.empty() ? "" : (" by "+T.by).c_str(), T.mbytes, T.dbytes);
     const double t2 = wall();
     size_t s1 = 0;
     if( O.net==1 || nest<est ) {
@@ -1006,6 +1023,7 @@ static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s
   const int ns = int(segs.size());
   std::unique_ptr<SegJob> next;                  // prepared, for the next batch
   size_t s = s0;
+  if( g_team && O.net ) g_team->Ahead(O.no, O.slots, ns-int(s0));
   while( s<segs.size() || next ) {
     std::vector<std::unique_ptr<SegJob>> B;
     std::vector<NetTrainer*> Ts;
@@ -1129,7 +1147,10 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   else for( auto& p : pieces ) segs.push_back({p});
   if( O.verbose ) say("%zu file(s), %zu piece(s), %zu segment(s)\n", files.size(), pieces.size(), segs.size());
   // the options that set the size and the speed, to compare runs of different builds
-  if( O.verbose ) say("options: -d %d -l %u -C %u -S %u -b %d -m %d -e %d -E %d -w %s -H %d,%d,%d\n", g_ocl ? g_ocl->index : -1, O.lanes, O.maxctx, O.s.cap, O.epoch, O.search,
+  std::string on;
+  if( g_team ) on = g_team->List();
+  else on = std::to_string(g_ocl ? g_ocl->index : -1);
+  if( O.verbose ) say("options: -d %s -l %u -C %u -S %u -b %d -m %d -e %d -E %d -w %s -H %d,%d,%d\n", on.c_str(), O.lanes, O.maxctx, O.s.cap, O.epoch, O.search,
                       O.no.epochs, O.ft, !O.start_in.empty() ? O.start_in.c_str() : O.builtin ? "(built-in)" : "none", O.no.h, O.no.e, O.no.T);
   Wr out;
   out.put(kMagic, 4);
@@ -1260,14 +1281,27 @@ static bool Tiled(std::vector<Piece>& runs, const std::vector<size_t>& size) {
 }
 
 // what each backend did, for -v
-struct Did { std::string name; bool dev; int segs, lost; size_t bytes; double busy, core; };
+struct Did { std::string name; bool dev; int segs, lost; size_t bytes; double busy, core; bool on; };
 static std::vector<Did> g_did;
 
-// devs: the devices; host: it decodes beside them, not only what they cannot
-static void Decompress(const char* inp, const char* outp, int multi, int quiet, const std::vector<OclDev*>& devs, bool host, Pool& pool) {
+// what the backends' threads read: it stays when they are left at work
+struct DecWork {
+  std::vector<byte> a;                           // the archive
+  std::deque<DecJob> segs;
+  std::recursive_mutex omx;
+  std::vector<std::unique_ptr<Backend>> own;
+  std::unique_ptr<Schedule> S;
+};
+
+// devs: the devices, by number; host: it decodes beside them, not only what
+// they cannot
+static void Decompress(const char* inp, const char* outp, int multi, const Opt& O, const std::vector<int>& devs, bool host, Pool& pool) {
   const double ts = wall();
-  std::vector<byte> a = ReadFile(inp);
-  Rd r(a.data(), a.data()+a.size());
+  std::unique_ptr<DecWork> work(new DecWork);
+  std::vector<byte>& a = work->a;
+  a = ReadFile(inp);
+  const size_t asize = a.size();
+  Rd r(a.data(), a.data()+asize);
   const byte* mg = r.take(4);
   if( !memcmp(mg, "GST2", 4) || !memcmp(mg, "GST3", 4) || !memcmp(mg, "GST4", 4) ) die("%s was made by an older gstt2, with another %s", inp, mg[3]=='3' ? "arithmetic coder" : "bank");
   if( memcmp(mg, kMagic, 4) ) die("%s is not a gstt2 archive", inp);
@@ -1302,13 +1336,13 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   }
   // the output is one thread's: this one's, or one's that ends the process
   Sums* cur = 0;
-  std::recursive_mutex omx;
+  std::recursive_mutex& omx = work->omx;
   g_on_die = [&cur, &omx] { omx.lock(); if( cur ) cur->Discard(); };
   g_re.most = 2;                                 // (a new process starts over)
   g_re.undo = [&cur] { if( cur ) cur->Discard(); };         // (the lock is its caller's)
   // the segments' headers, before anything is decoded
   const qword ns = r.var();
-  std::deque<DecJob> segs;
+  std::deque<DecJob>& segs = work->segs;
   std::vector<Piece> all;
   for( qword s = 0; s<ns; s++ ) {
     segs.emplace_back();
@@ -1338,6 +1372,9 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   if( r.p!=r.e ) die("corrupt archive: %zu bytes after the last segment", size_t(r.e-r.p));
   std::vector<DecJob*> jobs;
   for( DecJob& j : segs ) if( !Trivial(j) ) jobs.push_back(&j);
+  const int nd = int(devs.size());
+  pool.Init(O.threads);
+  if( nd && O.verbose ) say("threads: %d for the host's decoding%s, of %d\n", HostThreads(O.threads, nd, jobs.size()), host ? "" : " (of what the devices cannot)", O.threads);
   pool.Run(int(jobs.size()), [&](int k, int) { ParseNet(*jobs[k]); });
   g_st.parse_s = wall()-ts;
   qword tot = 0;
@@ -1360,20 +1397,27 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
       std::vector<byte>().swap(j.d);
       sum.Go(false);
     };
-    std::vector<std::unique_ptr<Backend>> own;
+    std::vector<std::unique_ptr<Backend>>& own = work->own;
     std::vector<Backend*> be;
+    g_used.clear();
+    work->S.reset();
+    own.clear();
 #if GSTT_OPENCL
-    if( !g_nodev ) for( OclDev* d : devs ) if( BankCl::Width(*d) ) own.emplace_back(new DevBackend(*d));
+    if( !g_nodev ) for( int n : devs ) own.emplace_back(new DevBackend(n, int(own.size()), O.verbose));
 #endif
-    own.emplace_back(new HostBackend(pool));
+    own.emplace_back(new HostBackend(pool, O.threads));
     own.back()->spare = !host && own.size()>1;
     for( auto& b : own ) be.push_back(b.get());
-    Schedule S(be, jobs, omx);
+    work->S.reset(new Schedule(be, jobs, omx));
+    Schedule& S = *work->S;
     S.Start();
     for( DecJob& j : segs ) if( Trivial(j) ) { DoTrivial(j); put(j); }
     for( size_t k = 0; k<jobs.size(); k++ ) put(*S.Next());
     { std::lock_guard<std::recursive_mutex> g(omx); sum.Go(true); }
-    S.Stop();
+    size_t bad = 0;
+    while( bad<nf && sum.h[bad]==sums[bad] ) bad++;
+    const bool through = S.Stop(bad<nf);         // (the end: not of a device that still opens, or runs what is done)
+    std::lock_guard<std::mutex> sl(S.mx);
     int worked = 0;
     double one = 0;
     g_st.decoded = g_st.dev_decoded = 0;
@@ -1382,16 +1426,21 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
       g_st.decoded += b->bytes;
       if( b->dev ) g_st.dev_decoded += b->bytes;
       if( b->segs ) { worked++; one = b->core; }
-      if( b->segs || b->lost ) g_did.push_back({b->name, b->dev, b->segs, b->lost, b->bytes, b->busy, b->core});
+      const bool on = b->job || b->state==Backend::OPENS;
+      if( b->segs || b->lost || on ) g_did.push_back({b->name, b->dev, b->segs, b->lost, b->bytes, b->busy, b->core, on});
+#if GSTT_OPENCL
+      if( b->dev && !on && b->state!=Backend::AWAY ) g_used.push_back(&static_cast<DevBackend&>(*b).D);
+#endif
     }
     g_st.decode_s = worked==1 ? one : S.last-S.first;
-    size_t bad = 0;
-    while( bad<nf && sum.h[bad]==sums[bad] ) bad++;
-    if( bad==nf ) break;
+    if( bad==nf || (g_st.dev_decoded && getenv("GSTT2_CL_TIMING")) ) {
+      // (a timing run of kernels that decode wrongly (GSTT2_CL_OPT=-DXA ...):
+      // no second decoding by the host)
+      if( bad<nf ) say("gstt2: checksum mismatch in file %zu (GSTT2_CL_TIMING: kept)\n", bad);
+      if( !through || !g_used.empty() ) { g_working = true; work.release(); }     // (Leave ends the process; Report reads the devices)
+      break;
+    }
     if( !g_st.dev_decoded ) die("checksum mismatch in file %zu", bad);
-    // a timing run of kernels that decode wrongly (GSTT2_CL_OPT=-DXA ...):
-    // no second decoding by the host
-    if( getenv("GSTT2_CL_TIMING") ) { say("gstt2: checksum mismatch in file %zu (GSTT2_CL_TIMING: kept)\n", bad); break; }
     {
       std::lock_guard<std::recursive_mutex> g(omx);
       sum.Discard();                             // (the next try writes the files again)
@@ -1405,12 +1454,12 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   g_on_die = nullptr;
   g_re.undo = nullptr;
   g_prog.Stop();
-  if( !quiet ) fprintf(stderr, "%zu -> %zu bytes", a.size(), size_t(tot));
+  if( !O.quiet ) fprintf(stderr, "%zu -> %zu bytes", asize, size_t(tot));
   const double mbs = g_st.decoded/1e6/std::max(1e-9, g_st.decode_s);
-  int nd = 0;
-  for( auto& d : g_did ) nd += d.dev && d.segs;
-  const std::string on = nd>1 ? std::to_string(nd)+" devices" : "the device";
-  if( !quiet && g_st.decoded ) fprintf(stderr, " (%.*f MB/s on %s)", mbs<0.1 ? 3 : 1, mbs,
+  int by = 0;
+  for( auto& d : g_did ) by += d.dev && d.segs;
+  const std::string on = by>1 ? std::to_string(by)+" devices" : "the device";
+  if( !O.quiet && g_st.decoded ) fprintf(stderr, " (%.*f MB/s on %s)", mbs<0.1 ? 3 : 1, mbs,
                                        g_st.dev_decoded==g_st.decoded ? on.c_str() : g_st.dev_decoded ? (on+" and the host").c_str() : "the host");
 }
 
@@ -1426,11 +1475,14 @@ static void Usage() {
     "              lists them).  Without it, with -d -1 (any N below 0) or an N\n"
     "              not listed, and where the device fails, the host does.  The\n"
     "              archives are the same format: either decodes them\n"
-    "  -d N,M,...  decode on several at once, -1 being the host: -d -1,0 on the host\n"
-    "              and device 0.  (Compression uses the first device listed)\n"
+    "  -d N,M,...  on several at once, -1 being the host: -d -1,0 on the host and\n"
+    "              device 0.  As fast as the best of them, or faster: a slow one\n"
+    "              loses its part.  (Compression: who trains a network depends on\n"
+    "              the clock, and so may a few bytes of the archive)\n"
     "  -v          statistics    -q  quiet    -k  verify each segment by decoding it\n"
     "  -t N        threads (all cores).  Decoding on devices takes one of them for\n"
     "              each, and one for the output if the host is left with 8 or more\n"
+    "              and the archive has several segments\n"
     "  -K dir      keep the OpenCL programs built in dir and load them from there\n"
     "              (NVIDIA: their PTX, with the build log in a .txt)\n"
     "compression options:\n"
@@ -1475,7 +1527,7 @@ static void Usage() {
   exit(1);
 }
 
-static void Report(char cmd, double secs, const std::vector<OclDev*>& devs) {
+static void Report(char cmd, double secs) {
   fprintf(stderr, "stats:\n  segments:");
   for( int m = 0; m<2; m++ ) if( g_st.nseg[m] ) fprintf(stderr, " %d %s (%zu B)", g_st.nseg[m], kModeName[m], g_st.bytes[m]);
   fprintf(stderr, "\n");
@@ -1485,18 +1537,20 @@ static void Report(char cmd, double secs, const std::vector<OclDev*>& devs) {
             g_st.search_s, g_st.bank_s, g_st.train_s, g_st.windows, g_st.dev_windows, g_st.code_s);
     if( g_st.verify_s ) fprintf(stderr, ", verification %.1fs", g_st.verify_s);
     fprintf(stderr, "\n");
-    if( g_srch_dev ) fprintf(stderr, "  the search's candidates: %ld on the device's mixers, %ld one by one\n", long(g_srch_dev), long(g_srch_one));
+    if( g_team ) { g_team->Report(stderr); g_team->End(); }
+    else if( g_srch_dev ) fprintf(stderr, "  the search's candidates: %ld on the device's mixers, %ld one by one\n", long(g_srch_dev), long(g_srch_one));
   } else {
     fprintf(stderr, "  decoding %.4fs, %zu B of %zu on devices\n", g_st.decode_s, g_st.dev_decoded, g_st.decoded);
     for( auto& d : g_did ) {
       fprintf(stderr, "  %s: %d segment%s, %zu B in %.3fs (%.1f MB/s); %.3fs besides (transfers, the kernels' builds)", d.name.c_str(), d.segs, d.segs==1 ? "" : "s", d.bytes, d.core, d.bytes/1e6/std::max(1e-9, d.core), std::max(0.0, d.busy-d.core));
       if( d.lost ) fprintf(stderr, "; %d that another was the first to decode", d.lost);
+      if( d.on ) fprintf(stderr, "; not waited for at the end");
       fprintf(stderr, "\n");
     }
     fprintf(stderr, "  the archive and its headers %.3fs, all %.3fs\n", g_st.parse_s, g_st.all_s);
   }
   fprintf(stderr, "  total %.2fs\n", secs);
-  for( OclDev* d : devs ) if( d->ok ) d->Report(stderr);
+  for( OclDev* d : g_used ) if( d->ok ) d->Report(stderr);
 }
 
 // gstt2 l -v: the kernels built on a device, and its memory's speed
@@ -1590,31 +1644,36 @@ int main(int argc, char** argv) {
   if( O.quiet ) O.verbose = 0;
   // (tells an old executable from a new one in a log)
   if( O.verbose ) fprintf(stderr, "gstt2 built " __DATE__ " " __TIME__ "\n");
-  // the devices: all of -d's to decode, the first of them to compress
-  std::deque<OclDev> own;
-  std::vector<OclDev*> devs;
-  const bool dec = cmd=='d' || cmd=='x';
-  bool host = O.devices.empty();
-  for( int n : O.devices ) {
-    if( n<0 ) { host = true; continue; }
-    if( !strchr("cadx", cmd) || (!dec && !own.empty()) ) continue;
-    own.emplace_back();
-    OclDev& dev = own.back();
-    dev.slot = int(own.size())-1;
-    // (after a failure, in a new process: it may still need a while)
-    for( int k = 0; k<3 && g_re.total && !dev.Open(n, O.verbose); k++ ) { dev.Close(); std::this_thread::sleep_for(std::chrono::seconds(1<<k)); }
-    if( !dev.ok && !dev.Open(n, O.verbose) ) continue;
-    devs.push_back(&dev);
-    if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", n, dev.name.c_str());
+  // The devices.  Where a list has a CPU's, or -1, the host takes part in all
+  // that such a device leaves to it: the bank (a CPU's device only trains).
+  // If -1 is there, a device's kind is only asked in its own thread: the host
+  // is at work by then
+  const bool dec = cmd=='d' || cmd=='x', enc = cmd=='c' || cmd=='a';
+  std::vector<int> devs;
+  const bool named = std::count(O.devices.begin(), O.devices.end(), -1)>0;
+  bool host = named || O.devices.empty();
+  for( int n : O.devices ) if( n>=0 && (dec || enc) ) {
+    if( !named && (dec || O.devices.size()>1) && BankCl::Runs(n)==0 ) {
+      host = true;
+      if( dec ) { if( O.verbose ) fprintf(stderr, "opencl device %d: a CPU, the host's own code decodes instead\n", n); continue; }
+    }
+    devs.push_back(n);
   }
-  if( !devs.empty() ) g_ocl = devs[0];
-  else if( !own.empty() ) fprintf(stderr, "gstt2: running on the host\n");
-  else if( O.verbose && strchr("cadx", cmd) ) fprintf(stderr, "gstt2: running on the host (no -d, or -d below 0)\n");
-  int nd = 0;                                    // the devices that decode (a CPU's do not: the host is faster)
-  if( dec ) for( OclDev* d : devs ) nd += BankCl::Width(*d)>0;
+  OclDev one;                                    // the only device of a compression
   Pool pool;
-  pool.Init(HostThreads(O.threads, nd));
-  if( nd && O.verbose ) fprintf(stderr, "threads: %d, %d for the devices, %d for the output, %d for the host's decoding%s\n", O.threads, nd, std::max(0, O.threads-nd-pool.n_threads), pool.n_threads, host ? "" : " (of what the devices cannot)");
+  if( enc ) {
+    pool.Init(O.threads);
+    if( O.devices.size()==1 && devs.size()==1 ) {
+      // (after a failure, in a new process: it may still need a while)
+      for( int k = 0; k<3 && g_re.total && !one.Open(devs[0], O.verbose); k++ ) { one.Close(); std::this_thread::sleep_for(std::chrono::seconds(1<<k)); }
+      if( one.ok || one.Open(devs[0], O.verbose) ) {
+        if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", devs[0], one.name.c_str());
+        g_ocl = &one;
+        g_used.push_back(&one);
+      } else fprintf(stderr, "gstt2: running on the host\n");
+    } else if( !devs.empty() ) g_team = new Team(devs, host, named, O.verbose, pool.n_threads);
+  }
+  if( devs.empty() && O.verbose && (dec || enc) ) fprintf(stderr, "gstt2: running on the host%s\n", O.devices.empty() || O.devices[0]<0 ? " (no -d, or -d below 0)" : "");
   // the progress line, on a terminal
   g_line_stop = [] { g_prog.Stop(); };
   const double before = g_re.secs;               // what an earlier process took (relaunch.inc)
@@ -1623,22 +1682,25 @@ int main(int argc, char** argv) {
   const double t0 = wall();
   if( cmd=='c' ) { if( pos.size()!=2 ) Usage(); Compress({pos[0]}, pos[1].c_str(), O, pool); }
   else if( cmd=='a' ) { if( pos.size()<2 ) Usage(); Compress(std::vector<std::string>(pos.begin()+1, pos.end()), pos[0].c_str(), O, pool); }
-  else if( cmd=='d' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 0, O.quiet, devs, host, pool); }
-  else if( cmd=='x' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 1, O.quiet, devs, host, pool); }
+  else if( cmd=='d' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 0, O, devs, host, pool); }
+  else if( cmd=='x' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 1, O, devs, host, pool); }
   else Usage();
   g_prog.Stop();
   const double secs = before+wall()-t0;
   if( !O.quiet ) fprintf(stderr, ", %.2fs\n", secs);
-  if( O.verbose ) Report(cmd, secs, devs);
+  if( O.verbose ) Report(cmd, secs);
   const double tc = wall();
   g_bankcl.reset();                              // before the device it runs on
   g_ocl = 0;
-  bool cl = false;
-  for( OclDev& d : own ) { cl = cl || d.ctx!=0; d.Close(); }
+  const bool cl = one.ctx!=0;
+  one.Close();
   if( O.verbose ) {
     if( cl ) fprintf(stderr, "  closed in %.2f s; ", wall()-tc);
     else fprintf(stderr, "  ");
     fprintf(stderr, "%.2f s from main's start (the rest of the wall time: the process's start and exit)\n", wall()-tm);
   }
+  // the threads of several devices, or of one that decoded, end with the
+  // process: a driver's own end takes as long as its start
+  if( g_working ) Leave(0);
   return 0;
 }

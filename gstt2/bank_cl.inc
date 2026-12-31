@@ -1870,6 +1870,8 @@ struct BankCl {
   double run_s = 0;                              // the last run's time on the device
   const std::atomic<bool>* stop = 0;             // set: a run ends early, and gives nothing (false)
   std::atomic<qword>* done = 0;                  // where to tell how many bytes are done, now and then
+  std::atomic<double>* began = 0;                // and when the run's kernels were there
+  bool Stop() const { return stop && stop->load(std::memory_order_relaxed); }
 
   BankCl(OclDev& d) : D(d) { if( D.prof ) say("opencl: the bank's kernel source: %08x\n", SrcId()); }
   ~BankCl() { for( auto& p : progs ) for( cl_kernel k : p.k ) if( k ) p_clReleaseKernel(k); for( auto& x : b ) if( x.m ) p_clReleaseMemObject(x.m); }
@@ -1884,6 +1886,15 @@ struct BankCl {
       return std::max(0, atoi(e));
     }
     return (D.type&CL_DEVICE_TYPE_GPU) ? 128 : 0;
+  }
+  // whether device `index` runs the bank, before it is opened: 0: it does not
+  // (a CPU's: the host's own code is faster on the same processors); -1: there
+  // is no such device
+  static int Runs(int index) {
+    const cl_device_type t = OclDev::TypeOf(index);
+    OclDev d;
+    d.type = t;
+    return !t ? -1 : Width(d)>0;
   }
   static std::string WName(int w, int lg) { return std::to_string(w)+(lg>1 ? "x"+std::to_string(lg) : std::string()); }
   // the kernels' names in -v's table; the epochs of the first 128 bytes, of
@@ -2293,6 +2304,7 @@ struct BankCl {
     const int nw = int(pc.size());               // one without a race
     race = race && nw>1;
     if( !pu ) return false;
+    if( began ) began->store(wall());
     const bool prof = pc[0]->prof;
     const cl_kernel ku = pu->k[0], ka = pu->k[1], kz = pu->k[2], ki = pu->k[3];
 
@@ -2384,8 +2396,10 @@ struct BankCl {
     // GSTT2_CL_PROF: the launches' times by eighths of the lanes' bytes (tags
     // 0-7 bk_code, 8-15 bk_upd, 16-23 bk_apl), but for the race's
     if( prof ) { D.Times(); std::fill(D.tsum, D.tsum+24, 0.0); std::fill(D.tcnt, D.tcnt+24, 0L); }
+    Pace pace;
+    g_went.Start();
     for( uint t = 0, ep = 0, eb; t<steps && D.ok; t += eb, ep++ ) {
-      if( stop && stop->load(std::memory_order_relaxed) ) { cut = true; break; }
+      if( Stop() ) { cut = true; g_went.Did(double(t)/steps); break; }
       eb = bk_epoch(t, uint(c.B));
       if( race && r0==~0u && eb==uint(c.B) ) r0 = ep;
       if( race && ep>=r0 && (ep-r0)%RACE_EP==0 ) {         // two heats a width, in turn; the better one counts
@@ -2445,8 +2459,9 @@ struct BankCl {
       // keep the device fed, and the queue short
       if( ep%32==31 ) D.Flush();
       // (what may be stopped does not queue seconds of work on a slow device)
-      if( ep%2048==2047 || (stop && !D.nvopt && ep%64==63) ) {
+      if( ep%2048==2047 || (stop && !D.nvopt && pace.Due(ep)) ) {
         D.Finish();
+        pace.Did(ep);
         if( done ) done->store(StepBytes(n, c.csize, t+eb), std::memory_order_relaxed);
       }
     }
@@ -2806,7 +2821,7 @@ struct BankCl {
     std::vector<BankCfg> bc;
     std::vector<size_t> at;
     std::vector<double> bz;
-    for( size_t a = 0; a<c.size(); ) {
+    for( size_t a = 0, dn = 0; a<c.size(); ) {
       bc.clear(); at.clear();
       std::vector<const byte*> keys;
       for( size_t i = a; i<c.size() && int(bc.size())<cmax; i++ ) {
@@ -2820,6 +2835,8 @@ struct BankCl {
       }
       while( a<c.size() && done[a] ) a++;
       bz.assign(bc.size(), 0);
+      g_went.from = double(dn)/c.size(); g_went.of = double(bc.size())/c.size();
+      dn += bc.size();
       if( !SrchBatch(bc.data(), int(bc.size()), bz.data()) ) return false;
       for( size_t i = 0; i<bc.size(); i++ ) z[at[i]] = bz[i];
       g_prog.Add(qword(bc.size())*StepBytes(n, c0.csize, st));
@@ -2885,6 +2902,8 @@ struct BankCl {
     D.Args(km, "cs_mid", 1, {b[CCD].m, b[CNT2].m, b[CTK].m, b[CPERM].m, b[CD8].m, b[CTID].m, b[SQ].m, b[ISQ].m, b[CO].m, b[CW2].m, b[CG2].m, b[CAPM].m, b[CAACC].m, b[CJJF].m, b[CCOST].m});
     D.Args(ku, "cs_upd", 1, {b[CSEC].m, nsec, b[CCL].m, b[CCD].m, b[CTK].m, b[ISQ].m, b[CWT].m, b[CWV].m, b[CGR].m, b[CW2].m, b[CG2].m, b[CAPM].m, b[CAACC].m});
     D.Args(ka, "cs_apl", 1, {b[CD8].m, b[CJJF].m, b[CAPM].m, b[CAACC].m});
+    Pace pace;
+    g_went.Start();
     for( uint e = 0; e<sr.ne && D.ok; e++ ) {
       P.e = e; P.t0 = sr.t0[e]; P.eb = sr.eb[e]; P.base = sr.t0[e]*sr.nl*8;
       if( nwg[e] ) { D.Args(kr, "cs_rows", 0, {par}); D.Launch(kr, "cs_rows", 1, size_t(nwg[e])*CS_CW, 1, CS_CW, 1); }
@@ -2893,6 +2912,8 @@ struct BankCl {
       D.Args(ka, "cs_apl", 0, {par});
       D.Launch(ka, "cs_apl", 1, size_t(sr.nl)*sr.eb[e]*8*nc, 1, 0, 1);
       if( e%32==31 ) D.Flush();
+      if( stop && !D.nvopt && pace.Due(e) ) { D.Finish(); pace.Did(e); }
+      if( Stop() ) { D.Finish(); g_went.Did(double(e+1)/sr.ne); return false; }
     }
     std::vector<qword> cost(nc);
     if( !D.Read(b[CCOST].m, cost.data(), size_t(nc)*8) ) return false;
@@ -2904,7 +2925,7 @@ struct BankCl {
     return 0;
   }
 };
-static std::unique_ptr<BankCl> g_bankcl;
+static thread_local std::unique_ptr<BankCl> g_bankcl;       // (each device's thread its own)
 // the device's bank, if there is a device to use
 static BankCl* DevBank() {
   OclDev* d = Ocl();
@@ -2921,7 +2942,7 @@ static bool ClReopen(int what) {
   OclDev* d = g_ocl;
   if( !d ) return false;
   if( d->ok ) return g_fails[what]<2;
-  static int off = -1;                           // the segment the host does
+  static thread_local int off = -1;              // the segment the host does
   if( off==g_seg ) return false;
   g_bankcl.reset();                              // its kernels and buffers: the old context's
   const double t0 = wall();
@@ -2929,17 +2950,21 @@ static bool ClReopen(int what) {
     std::this_thread::sleep_for(std::chrono::seconds(1<<k));
     if( d->Reopen() ) { say("gstt2: opencl: the device is open again after %.1f s\n", wall()-t0); return g_fails[what]<2; }
   }
-  Relaunch();
-  say("gstt2: opencl: the device stays off, the host does the rest of the segment\n");
+  if( !g_aide ) Relaunch();
+  say("gstt2: opencl: device %d stays off, %s the rest of the segment\n", d->index, g_aide ? "the others do" : "the host does");
   off = g_seg;
   return false;
 }
 // a run of the device's bank (run(D) false: not run), repeated once if the
 // device fails in it
 template <class F> static bool DevRun(F run) {
-  while( ClReopen(DEV_BANK) ) {
+  while( !(g_stop && *g_stop) && ClReopen(DEV_BANK) ) {
     BankCl* D = DevBank();
-    if( !D || run(D) ) return D!=0;
+    if( !D ) return false;
+    D->stop = g_stop;
+    const bool r = run(D);
+    D->stop = 0;
+    if( r ) return true;
     if( g_ocl->ok ) return false;                // not run: the device is not for it
     g_fails[DEV_BANK]++;
   }
@@ -2951,13 +2976,14 @@ template <class F> static bool DevRun(F run) {
 struct BankCl {
   double run_s = 0;
   static int Width(const OclDev&) { return 0; }
+  static int Runs(int) { return -1; }
   static void ListKernels(OclDev*, FILE*) {}
   bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, word*, double*) { return false; }
   bool CodeNet(const BankCfg&, const byte*, uint, const Tree&, const NetInt&, const word*, std::vector<std::vector<byte>>&) { return false; }
   bool SrchCosts(qword, const std::vector<BankCfg>&, const byte*, uint, const Tree&, uint, double*) { return false; }
   void SrchEnd() {}
 };
-static std::unique_ptr<BankCl> g_bankcl;
+static thread_local std::unique_ptr<BankCl> g_bankcl;       // (each device's thread its own)
 static BankCl* DevBank() { return 0; }
 static bool ClReopen(int) { return false; }
 template <class F> static bool DevRun(F) { return false; }

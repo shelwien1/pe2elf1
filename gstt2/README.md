@@ -214,11 +214,11 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | option | meaning |
 |---|---|
 | `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, decoding) and the network's training. Coding reads the bank pass's record on the host's threads. Without it, with `-d -1` (any negative N) or an N that is not in the list (one line says so), the host does the work, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
-| `-d N,M,...` | decode on several devices at once; -1 is the host: `-d -1,0` decodes on the host and device 0 (*Several devices at once*, below). Compression uses the first device of the list that opens |
+| `-d N,M,...` | several at once; -1 is the host: `-d -1,0` compresses and decompresses on the host and device 0 (*Several devices at once*, below). A list takes about as long as the fastest of it alone, or less. A CPU's device does not run the bank: beside others the host does that part for it, so `-d 0` with a CPU's device 0 decodes on the host |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |
-| `-t N` | threads (default: all). Decoding on devices takes one of them for each device, and one for the output if the host is left with 8 or more |
+| `-t N` | threads (default: all). Decoding on devices takes one of them for each device, and one for the output if the host is left with 8 or more and the archive has several segments |
 | `-K dir` | keep the OpenCL programs built in `dir` and load them from there (NVIDIA: their PTX, with the build log in a `.txt`; see *The bank on a GPU*) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
 | `-e N` | training epochs from scratch (80) |
@@ -288,19 +288,29 @@ backend takes whole segments, so an archive of one segment gains nothing.
   and writes them. The host's bank keeps its threads in step several times
   an epoch, so one that loses its processor stops all of them. Its pool is
   therefore smaller than the machine: of 16 threads, 14 decode with one
-  device, 13 with two. A GPU's thread also gets a higher priority (Windows:
-  above normal; Linux: where the process may). `-v` prints the split.
+  device, 13 with two; one more if the archive is a single segment. A GPU's
+  thread also gets a higher priority (Windows: above normal; Linux: where the
+  process may). `-v` prints the split.
+- **Opening and closing.** A device opens in its own thread while the host is
+  already decoding (without -1 in the list the host waits for the devices). A
+  CPU's device does not decode, and is not opened for it: the host stands in.
+  At the archive's end nobody waits for a device that still opens, builds
+  its kernels or runs a segment that another one has ended, and none is
+  closed: the process ends.
 - **Which segment.** A 3090 decodes a segment of 5 MB in 0.15 s, a host of
   2.6 MB/s in 2 s: taking whatever comes next, the host would often end long
   after the GPU. A backend takes a segment only if the archive is done
   earlier for it; a slow one plans the set of segments that fills the time
-  the others need for the rest. Times are a model's until a segment was
-  timed. The fast ones go from the archive's start, as the output needs it,
-  the slow ones from its end.
+  the others need for the rest. A backend's speed is known once a twentieth
+  of its first segment is done. Until then nobody counts on it: the host takes
+  the smallest segments. The fast ones go from the archive's start, as the
+  output needs it, the slow ones from its end.
 - **Wrong estimates.** When nothing waits that is worth taking, a backend
-  decodes a segment again that another is expected to end later, and the
-  first to end stops the other. So a device that still builds its kernels, or
-  a host that another program slows down, does not hold up the end.
+  decodes a segment again that another is expected to end later, or of whose
+  speed nothing is known, and the first to end stops the other. So a device
+  that still builds its kernels, or a host that another program slows down,
+  does not hold up the end. A run that may be stopped waits for its queue
+  every 20 to 60 ms, so a stop takes no longer.
 - **Failures.** A failed device's segment goes to another backend, and the
   others go on while it is opened again. After two failures no device gets
   that segment. If a device decoded something wrong (the checksum), the host
@@ -311,17 +321,52 @@ backend takes whole segments, so an archive of one segment gains nothing.
 
 There is no GPU here, so the schedule was tested with simulated backends
 (they sleep): 24 segments of 2.9 to 5.4 MB, a GPU at the 3090's speed and a
-host at 2.6 MB/s, which is what a 12900KF's 16 threads did:
+host at 2.6 MB/s, which is what a 12900KF's 16 threads did. A GPU opens in
+0.3 s, and its speed is not known before:
 
-| | seconds | the GPU alone |
+| | seconds | the best of them alone |
 |---|---|---|
-| host and GPU | 3.12 | 3.38 |
-| the GPU builds its kernels first (2.3 s) | 5.25 | 5.6 (computed) |
-| the host's speed taken for 3 times what it is | 3.12 | 3.38 |
-| the GPU's for a tenth of what it is | 3.21 | 3.38 |
-| a host of 6 MB/s | 2.80 | 3.38 |
-| two GPUs | 1.70 | 3.38 |
-| two GPUs and the host | 1.66 | 3.38 |
+| host and GPU | 3.31 | 3.52 |
+| the GPU builds its kernels first (2.3 s) | 5.49 | 5.82 |
+| the host's speed taken for 3 times what it is | 3.32 | 3.52 |
+| the GPU's for a tenth of what it is | 3.32 | 3.52 |
+| a host of 6 MB/s | 3.04 | 3.52 |
+| two GPUs | 1.95 | 3.52 |
+| two GPUs and the host | 1.94 | 3.52 |
+| a device of 1 MB/s taken for 30, 4 s of builds | 28.2 | 37.2 (the host) |
+| one of 0.15 MB/s taken for 9 (an HD 7950's times) | 37.3 | 37.2 (the host) |
+| that one, a single segment of 0.77 MB | 0.57 | 0.55 (the host) |
+
+**Compression** by a list (`team.inc`) works towards the same: no device is
+waited for that another one, or the host, can do without.
+
+- **The context search.** The bank gives the same numbers everywhere, so a
+  call's candidates can be divided. In the first call all run all of them, and
+  the first to end stops the others; how far those were gives their times.
+  From then on each gets as many as let all end together. A device needs a
+  time for the call itself, whatever is in it (its launches), and one for each
+  candidate: both are learned from the calls so far. Who is through does again
+  what another one still works on.
+- **The bank pass** runs on all, but for those known to be more than 1.5
+  times as slow as the best, and the first to end stops the others.
+- **The training** cannot be divided within a network. In the first batch all
+  trainers start on all networks, each with its own copies. When two of them
+  have been timed for half a second (2 s if they are close), each network goes
+  to one of them: all to the fastest, or some to each if the batch is done 10%
+  earlier that way. The others drop it. What the winner had done by then
+  counts, so the race costs the host only the processors that a device takes
+  from it for that time. Later batches are divided from their start.
+- **Who takes part.** All devices train, and the host if -1 is in the list. The
+  devices that can run the bank do, and the host if -1 or a CPU's device is in
+  the list; without either it does what no device could.
+- **The archive** may differ from run to run, by a few hundred bytes in a
+  million: the trainers' sums run in different orders, and the clock decides
+  who trains a network. With one device, or the host alone, it is the same
+  every time. Any gstt2 decodes any of them.
+- **One device alone** (`-d 0`) does all that it can, however slow it is. A
+  CPU's device trained book1 in 27 s more than the host's own code on the same
+  processors (43 s against 16 for the whole file): `-d -1,0` finds that out in
+  the first second.
 
 ### The decoder alone
 
@@ -1583,6 +1628,7 @@ one's number to it and says so.
 | `pool.inc` | thread pool and spin barrier |
 | `progress.inc` | the progress line |
 | `multi.inc` | decoding on several devices and the host at once: who takes which segment |
+| `team.inc` | compression by several devices and the host: the search divided, a race for each network's training |
 | `relaunch.inc` | after a device failure: failures by segment, going on in a new process |
 | `common.inc` | basics |
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |

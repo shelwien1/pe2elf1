@@ -57,12 +57,25 @@ static void (*g_line_stop)() = 0;
 static std::function<void()> g_on_die;          // before die exits: e.g. remove what a decoding wrote
 
 // the end of the process: with threads at work (a decoding, multi.inc) at
-// once, or they would run on while exit() takes down what they use
+// once, or they would run on while exit() takes down what they use.  (On
+// Windows without the DLLs' own ends: a driver's may wait for a thread that
+// is gone by then)
 static std::atomic<bool> g_working{false};
+#if defined(_WIN32)
+extern "C" {
+__declspec(dllimport) void* __stdcall GetCurrentProcess();
+__declspec(dllimport) int __stdcall TerminateProcess(void*, unsigned int);
+}
+#endif
 [[noreturn]] static void Leave(int code) {
   fflush(stdout);
   fflush(stderr);
-  if( g_working ) std::_Exit(code);
+  if( g_working ) {
+#if defined(_WIN32)
+    TerminateProcess(GetCurrentProcess(), (unsigned int)code);
+#endif
+    std::_Exit(code);
+  }
   exit(code);
 }
 [[noreturn]] static void die(const char* fmt, ...) {

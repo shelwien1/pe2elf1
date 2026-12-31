@@ -882,16 +882,16 @@ struct NetClBatch {
     return b+t.size()*(nps*9*4+Tw*L*(h*8+e+1)*4+L*(257*e+255*e+255+4*h+1)*4);
   }
 
-  bool Setup() {
-    S = int(Ts.size());
-    const NetTrainer& T0 = *Ts[0];
-    const int h = T0.o.h, e = T0.o.e;
-    if( e>h ) { say("gstt2: opencl: the trainer's kernels need e <= h\n"); return false; }
-    if( size_t(h)>D.maxwg ) { say("gstt2: opencl: work-groups of %d needed, the device runs %zu\n", h, D.maxwg); return false; }
-    MS = MaxSlots(D);
-    if( S>MS ) { say("gstt2: opencl: %d segments at once, the device takes %d\n", S, MS); return false; }
-    NLP = T0.nb*16;
+  TrainWatch* watch = 0;                         // set: others train the same
+  // the program for S slots of nb lane groups a step, or 0
+  cl_program Build(const NetOpt& o, int nb) {
+    const int h = o.h, e = o.e;
+    NLP = nb*16;
     NPS = MaxWeights(h, e);
+    MS = MaxSlots(D);
+    if( e>h ) { say("gstt2: opencl: the trainer's kernels need e <= h\n"); return 0; }
+    if( size_t(h)>D.maxwg ) { say("gstt2: opencl: work-groups of %d needed, the device runs %zu\n", h, D.maxwg); return 0; }
+    if( S>MS ) { say("gstt2: opencl: %d segments at once, the device takes %d\n", S, MS); return 0; }
     // NVIDIA's GPUs: the activations' stores evict-first by GSTT2_CL_STCS=1
     const bool nv = (D.type&CL_DEVICE_TYPE_GPU) && OclDevStr(D.dev, CL_DEVICE_EXTENSIONS).find("cl_nv_")!=std::string::npos;
     const bool stcs = nv && getenv("GSTT2_CL_STCS") && atoi(getenv("GSTT2_CL_STCS"))>0;
@@ -901,7 +901,7 @@ struct NetClBatch {
                            (D.nvopt ? " -cl-nv-verbose" : "");
     cl_program pr = 0;
     for( ;; ) {
-      pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
+      pr = D.Program(kNetClSrc, Options(D, h, e, o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
       if( !pr || LP==1 ) break;
       // fewer groups if the driver runs fewer work-items of fwdbwd (registers)
       cl_int er = CL_SUCCESS;
@@ -918,16 +918,23 @@ struct NetClBatch {
       if( cl_program x = D.Capped(pr, "net_fwdbwd", cap, "-cl-nv-verbose", why, "net") ) { pr = x; rg = OclDev::Regs(D.Log(x), "net_fwdbwd"); }
       else { say("gstt2: opencl: GSTT2_CL_FBREGS: %s\n", why); cap = 0; }
     }
-    if( T0.o.verbose ) {
+    if( o.verbose && !Ts.empty() ) {
       say("opencl: %d segment(s) trained at once, %d lane(s) a work-group in %d group(s)", S, LB, LP);
       if( rg ) say(", fwdbwd %d registers%s", rg, cap ? " (capped)" : "");
       say("\n");
     }
+    return pr;
+  }
+  bool Setup() {
+    S = int(Ts.size());
+    const NetTrainer& T0 = *Ts[0];
+    const int h = T0.o.h, e = T0.o.e;
+    cl_program pr = Build(T0.o, T0.nb);
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
     kwg = D.Kernel(pr, "net_wgrad", 0); kmk = D.Kernel(pr, "net_mask", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
     kev = D.Kernel(pr, "net_eval", size_t(h));
-    if( !D.ok ) return false;
+    if( !D.ok || (watch && !watch->Enter()) ) return false;
     const size_t F = sizeof(float), nps = size_t(NPS), Sz = size_t(S);
     sl.assign(S, Slot());
     size_t nd = 0, ns = 0, nh = 0;
@@ -1047,6 +1054,7 @@ struct NetClBatch {
     const size_t ntiles = 4*nA*nBE+3*nA*nBH;                    // net_wgemm's: ZX RX CX and O, ZH RH CH
     qword units = 0;                                            // slot-steps done
     std::vector<float> loss;
+    Pace pace;
     for( long bs = 0; D.ok; bs++ ) {
       SP sp;
       memset(&sp, 0, sizeof(sp));
@@ -1109,7 +1117,7 @@ struct NetClBatch {
           double sum = 0;
           for( float x : loss ) sum += x;
           if( T.qon ) { if( !Pull(k, false) ) return false; T.Quantize(); }
-          if( T.EpochEnd(E, sum/8, t0) ) { T.wins = s.it; s.done = true; continue; }
+          if( T.EpochEnd(E, sum/8, t0) ) { T.wins = s.it; s.done = true; if( watch ) watch->Won(k); continue; }
         }
         if( s.E==T.o.epochs ) {
           T.wins = s.it;
@@ -1122,7 +1130,15 @@ struct NetClBatch {
             if( !D.ok ) return false;
           }
           s.done = true;
+          if( watch ) watch->Won(k);
         }
+      }
+      if( watch && pace.Due(uint(bs)) ) {
+        D.Finish();
+        pace.Did(uint(bs));
+        if( !D.ok ) return false;
+        watch->Tick(bs+1);
+        for( int k = 0; k<S; k++ ) if( !sl[k].done && !watch->At(k, sl[k].it) ) sl[k].done = true;
       }
     }
     if( !D.ok ) return false;
@@ -1146,7 +1162,7 @@ struct NetClBatch {
 // trains a batch on the device; false: the host has to (the trainers as they
 // were).  A device that fails part-way is opened again, and the batch trains
 // from the start
-static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts) {
+static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts, TrainWatch* watch = 0) {
   if( Ts.empty() || !ClReopen(DEV_TRAIN) ) return false;
   OclDev* d = g_ocl;
   // the device keeps its own copy: a failure part-way leaves the trainers'
@@ -1168,14 +1184,14 @@ static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts) {
       g_prog.Restart();
     }
     NetClBatch C(Ts, *d);
+    C.watch = watch;
     ok = C.Setup() && C.Train(t0);
+    if( watch ) watch->Exit();
     if( ok || d->ok ) break;
     g_fails[DEV_TRAIN]++;
   }
-  if( !ok ) {
-    say("gstt2: opencl: training on the host instead\n");
-    reset();
-  }
+  if( !ok && !watch ) say("gstt2: opencl: training on the host instead\n");
+  if( !ok ) reset();
   for( NetTrainer* T : Ts ) T->on_device = ok;
   return ok;
 }
@@ -1191,6 +1207,15 @@ static int NetClSlots(int h, int lanes, int want) {
   if( !D ) return want;
   const int fill = want ? want : (D->type&CL_DEVICE_TYPE_GPU) ? int(D->cu)*16*4/std::max(16, lanes) : 1;
   return std::max(1, std::min(fill, NetClBatch::MaxSlots(*D)));
+}
+// the trainer's program for the networks to come, of about ns segments
+// (want: -j's), built ahead
+static void NetClWarm(const NetOpt& o, int want, int ns) {
+  if( !NetClOn() ) return;
+  const int nb = std::max(1, o.batch ? (o.batch+15)/16 : 4);
+  NetClBatch C({}, *g_ocl);
+  C.S = std::max(1, std::min(ns, NetClSlots(o.h, nb*16, want)));
+  C.Build(o, nb);
 }
 // a batch that fits the device's memory (or no device: any)
 static bool NetClFits(const std::vector<NetTrainer*>& Ts) {
@@ -1230,7 +1255,8 @@ static void NetClListKernels(OclDev* D, FILE* f) {
 
 #else
 
-static bool NetClTrainBatch(const std::vector<NetTrainer*>&) { return false; }
+static bool NetClTrainBatch(const std::vector<NetTrainer*>&, TrainWatch* = 0) { return false; }
+static void NetClWarm(const NetOpt&, int, int) {}
 static bool NetClOn() { return false; }
 static int NetClSlots(int, int, int want) { return want; }
 static bool NetClFits(const std::vector<NetTrainer*>&) { return true; }

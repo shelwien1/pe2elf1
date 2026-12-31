@@ -407,7 +407,8 @@ struct Bank : BFront {
   Pool& pool;
   const int B, S;                // an epoch's bytes; weight sets of the first layer
   bool prog = true;              // counts its bytes on the progress line
-  const std::atomic<bool>* stop = 0;   // set: Decode ends at the next epoch
+  const std::atomic<bool>* stop = 0;   // set: Decode and Costs end at the next epoch
+  double went = 0;                     // the part of Costs' steps that were done then
   std::atomic<qword>* at = 0;          // where to tell how many bytes are done
   qword did = 0;
   bool halt = false;
@@ -1166,11 +1167,11 @@ struct Bank : BFront {
   }
 
   // the costs in bytes of nc configurations over the first steps of every
-  // lane of d; dp: the first one's p of every coded bit
+  // lane of d; dp: the first one's p of every coded bit.  None: *stop ended it
   std::vector<double> Costs(const byte* d, const BankCfg* c, int nc, uint steps, word* dp = 0) {
     const int P = pool.n_threads;
     steps = std::min(steps, Len(0));
-    out = 0; dump = dp;
+    out = 0; dump = dp; did = 0; halt = false;
     Take(c, nc, steps);
     const int U = int(use.size()), lj = std::min(nl, P>1 ? 4*P : 1);
     parts = std::min(nl, Split(m, 2));
@@ -1182,7 +1183,8 @@ struct Bank : BFront {
       Hand H{T, me};
       H.Phase(U+m, [&](int q) { if( q<U ) Init(*use[q], chunks); else Init(*cand[q-U], parts>1); });
       for( uint t = 0; t<steps; t += bk_epoch(t, uint(B)) ) {
-        H.Alone([&] { Epoch(t); });
+        H.Alone([&] { Epoch(t); halt = stop && stop->load(std::memory_order_relaxed); if( halt ) went = double(t)/steps; });
+        if( halt ) break;
         H.Phase(lj, [&](int q) { Lanes(d, Lane(q, lj), Lane(q+1, lj)); });
         // a context that is one job learns at once, its slots still in the
         // cache: the mixers read only what Look took from them
@@ -1202,6 +1204,7 @@ struct Bank : BFront {
         if( me==0 ) Done(steps);
       }
     });
+    if( halt ) { if( prog ) g_prog.Sub(did); return {}; }
     std::vector<double> z(m);
     for( int j = 0; j<m; j++ ) {
       const Cand& C = *cand[j];

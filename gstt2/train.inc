@@ -198,6 +198,7 @@ struct NetTrainer {
   Pool& pool;
   double train_s = 0, mbytes = 0, dbytes = 0;
   bool on_device = false;                     // the last Train ran on the OpenCL device
+  std::string by;                             // who trained it, where there are several
   double give_up = 0;                         // stop when model + data stays above this (bytes; 0: never)
   bool gave_up = false;
   long wins = 0;                              // windows trained by the last training loop
@@ -279,6 +280,26 @@ struct NetTrainer {
     std::vector<Grp>().swap(G);
     for( auto& t : P ) std::vector<std::vector<float>>().swap(t.g);
     St(false);
+  }
+  // back to the weights w0, as before any training
+  typedef std::vector<std::vector<float>> Weights;
+  Weights Latent() const { Weights w; for( auto& t : P ) w.push_back(t.w); return w; }
+  void Reset(const Weights& w0) {
+    for( int k = 0; k<NT_N; k++ ) {
+      Ten& t = P[k];
+      t.w = w0[k]; t.avg.clear();
+      std::fill(t.m.begin(), t.m.end(), 0.f); std::fill(t.v.begin(), t.v.end(), 0.f);
+      t.ls = t.lm = t.lv = 0;
+    }
+    qon = gave_up = false;
+    dev_eval[0] = dev_eval[1] = -1;
+    wins = 0;
+  }
+  // what another trainer of the same segment made of the network
+  void Take(NetTrainer& o2) {
+    for( int k = 0; k<NT_N; k++ ) std::swap(P[k], o2.P[k]);
+    qon = o2.qon; alpha = o2.alpha; lamt = o2.lamt; gave_up = o2.gave_up; wins = o2.wins;
+    dev_eval[0] = o2.dev_eval[0]; dev_eval[1] = o2.dev_eval[1];
   }
   // the matrices the backward pass multiplies by from the other side
   static bool Transposed(int k) { return (k>=NT_ZX && k<=NT_CH) || k==NT_O; }
@@ -1148,4 +1169,15 @@ struct NetTrainer {
     I.M[NT_V] = m(double(s[NT_V])*8);
     I.M[NT_VB] = m(double(s[NT_VB])*256);
   }
+};
+
+// what the device's training loop asks and tells where others train the same
+// networks (team.inc)
+struct TrainWatch {
+  virtual ~TrainWatch() {}
+  virtual bool Enter() = 0;                      // its kernels are there, and it reads the segments from now on; false: too late
+  virtual void Exit() = 0;                       // it does not any more
+  virtual void Tick(long launches) = 0;          // steps of the batch that the device has done
+  virtual bool At(int k, long it) = 0;           // slot k is at step it; false: another one trains it
+  virtual void Won(int k) = 0;                   // it is trained
 };

@@ -36,6 +36,10 @@ static void FmtRate(double bps, char* buf, int n) {
   else snprintf(buf, n, "%.0f B/s", bps);
 }
 
+// set in a thread whose work does not count for the line: a device's run
+// beside the one that is shown (team.inc)
+static thread_local bool g_quiet = false;
+
 struct Progress {
   static constexpr double kInterval = 0.5;       // seconds between lines
   static constexpr double kDelay = 1.0;          // and before the first
@@ -57,6 +61,7 @@ struct Progress {
   double t0 = 0, ts = 0, tl = 0, rate = 0;       // run start, step start, last line; units/s
   qword ul = 0;                                  // units at the last line
   int len = 0;                                   // the line on screen, 0: none
+  std::function<qword()> watch;                  // how far the step is, where the counters do not say (several do the same)
 
   Progress() { for( int k = 0; k<SLOTS; k++ ) { dev[k] = 0; gen[k] = 0; } }
   ~Progress() { Stop(); }
@@ -91,11 +96,12 @@ struct Progress {
     seg = ns<2 ? "" : last>s ? "segments "+std::to_string(s+1)+"-"+std::to_string(last+1)+"/"+std::to_string(ns) :
           "segment "+std::to_string(s+1)+"/"+std::to_string(ns);
   }
-  void Grow(qword u) { std::lock_guard<std::mutex> g(mu); total += u; }
+  void Grow(qword u) { if( g_quiet ) return; std::lock_guard<std::mutex> g(mu); total += u; }
+  void Watch(std::function<qword()> f) { std::lock_guard<std::mutex> g(mu); watch = std::move(f); }
   // the step from its start again (the device failed, the host redoes it)
   void Restart() { std::lock_guard<std::mutex> g(mu); Reset(); }
 
-  void Add(qword u) { done.fetch_add(u, std::memory_order_relaxed); }
+  void Add(qword u) { if( !g_quiet ) done.fetch_add(u, std::memory_order_relaxed); }
   void Sub(qword u) { done.fetch_sub(u, std::memory_order_relaxed); }       // work given up
   // a device's run (slot k): its callbacks give how far it is; its end adds what it did
   uint DevGen(int k) const { return gen[k].load(std::memory_order_relaxed); }
@@ -105,6 +111,7 @@ struct Progress {
     while( u>d && !dev[k].compare_exchange_weak(d, u, std::memory_order_relaxed) ) {}
   }
   void DevEnd(int k, qword u) {
+    if( g_quiet ) return;
     gen[k].fetch_add(1, std::memory_order_relaxed);
     dev[k].store(0, std::memory_order_relaxed);
     done.fetch_add(u, std::memory_order_relaxed);
@@ -139,6 +146,7 @@ private:
       if( now-t0<kDelay || !total ) continue;
       qword u = done.load(std::memory_order_relaxed);
       for( auto& x : dev ) u += x.load(std::memory_order_relaxed);
+      if( watch ) u = watch();
       u = std::min(total, u);
       // the recent speed, not the step's average: a device's first epochs
       // are short, a trainer's first steps are slower

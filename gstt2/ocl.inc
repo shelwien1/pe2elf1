@@ -77,6 +77,8 @@ OCL_EACH_OPT(OCL_PTR)
 
 // 1: loaded; 0: no loader, or one without the entry points
 static int OclLoad() {
+  static std::mutex mx;                          // (devices may open in threads of their own)
+  std::lock_guard<std::mutex> g(mx);
   static int state = -1;
   if( state>=0 ) return state;
   state = 0;
@@ -142,12 +144,29 @@ static void CL_CALLBACK OclMark(cl_event, cl_int st, void* p) {
   else g_prog.DevAt(int(v>>60), uint(v>>40)&0xFFFFF, v&((qword(1)<<40)-1));
 }
 
+// When to wait for the queue, in a run that may be stopped or tells how far
+// it is: every so many rounds of launches, as many as take 20 to 60 ms (a
+// stop waits for what is queued; a wait costs about 0.1 ms)
+struct Pace {
+  uint each = 2, from = 0;
+  double t = wall();
+  bool Due(uint k) const { return k+1-from>=each; }
+  void Did(uint k) {
+    const double x = wall(), dt = x-t;
+    if( dt<0.02 ) each = std::min(2048u, each*2);
+    else if( dt>0.06 ) each = std::max(1u, uint(each*0.04/dt));
+    t = x; from = k+1;
+  }
+};
+
+static std::recursive_mutex g_ocl_open;          // one device after another opens
 // every (platform, device) pair, in the order -d counts them (upto: up to
 // that one; a platform's devices cost time to list on some)
 struct OclDevList {
   std::vector<cl_platform_id> plat;
   std::vector<cl_device_id> dev;
   void Enumerate(int upto = -1) {
+    std::lock_guard<std::recursive_mutex> g(g_ocl_open);
     cl_uint np = 0;
     if( !OclLoad() || p_clGetPlatformIDs(0, 0, &np)!=CL_SUCCESS || !np ) return;
     std::vector<cl_platform_id> ps(np);
@@ -235,7 +254,16 @@ struct OclDev {
     return n;
   }
 
+  // a device's type, without opening it; 0: there is none
+  static cl_device_type TypeOf(int index) {
+    OclDevList l;
+    l.Enumerate(index);
+    cl_device_type t = 0;
+    if( index>=0 && index<int(l.dev.size()) ) p_clGetDeviceInfo(l.dev[index], CL_DEVICE_TYPE, sizeof(t), &t, 0);
+    return t;
+  }
   int Open(int index, int profile) {
+    std::lock_guard<std::recursive_mutex> g(g_ocl_open);
     const double t0 = wall();
     prof = profile;
     OclDevList l;
@@ -735,7 +763,7 @@ struct OclDev {
     // GSTT2_CL_FAIL=n: every n-th launch fails (a test of what follows a failure)
     if( TestFail() && ++tested%labs(TestFail())==0 ) return Fail(kname, CL_INVALID_COMMAND_QUEUE);
     cl_event ev = 0;
-    if( !g_prog.on ) mark = 0;                     // no line, no marks
+    if( !g_prog.on || g_quiet ) mark = 0;          // no line, no marks
     const bool cb = mark && p_clSetEventCallback;
     const size_t g[3] = {lx ? (gx+lx-1)/lx*lx : gx, lx ? (gy+ly-1)/ly*ly : gy, lx ? (gz+lz-1)/lz*lz : gz}, lo[3] = {lx, ly, lz};
     cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof || cb ? &ev : 0);
@@ -914,6 +942,7 @@ static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
 struct OclDev {
   int ok = 0, index = -1, slot = 0;
   void* ctx = 0;
+  double build_s = 0;
   std::string name;
   void Close() {}
   int Open(int, int) {
@@ -928,5 +957,5 @@ static void OclList(FILE* f, void (*)(OclDev*, FILE*) = 0) {
 
 #endif
 
-static OclDev* g_ocl = 0;   // the device of -d, or none: the host runs everything
+static thread_local OclDev* g_ocl = 0;           // the device of -d, or none: the host runs everything; of several each thread its own (team.inc)
 static INLINE OclDev* Ocl() { return g_ocl && g_ocl->ok ? g_ocl : 0; }

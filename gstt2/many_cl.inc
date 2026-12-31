@@ -588,6 +588,7 @@ struct ManyCl {
   uint most = ~0u;                               // the steps at most (a test's)
   const Prog* tab_of = 0;                        // whose tables T0 holds
   double run_s = 0;
+  std::atomic<double>* began = 0;                // when the run's kernels were there
   std::vector<const std::atomic<bool>*> stop;    // a run ends early when all of them are set
   bool Stopped() const { for( auto x : stop ) if( !x->load(std::memory_order_relaxed) ) return false; return !stop.empty(); }
   std::atomic<qword>* done = 0;
@@ -710,6 +711,7 @@ struct ManyCl {
     const Shape z = ShapeOf(*js[0].c, js[0].net);
     const Prog* p = Get(z);
     if( !p ) return false;
+    if( began ) began->store(wall());
     // the shared tables
     if( tab_of!=p || !b[T0].m ) {
       std::vector<byte> v(p->tn, 0);
@@ -814,6 +816,7 @@ struct ManyCl {
     auto bytes = [&](uint t) { qword u = 0; for( const Par& P : pp ) u += StepBytes(P.n, P.cs, std::min(t, P.cs)); return u; };
     bool cut = false;
     steps = std::min(steps, this->most);
+    Pace pace;
     for( uint t = 0, ep = 0, eb; t<steps && D.ok; t += eb, ep++ ) {
       if( Stopped() ) { cut = true; break; }
       eb = bk_epoch(t, uint(z.B));
@@ -851,8 +854,9 @@ struct ManyCl {
         D.Launch(p->ka, full ? "bk_apl" : "bk_apl, ramp", 2, items_a, N, AW, 1, mark);
       }
       if( ep%32==31 ) D.Flush();
-      if( ep%2048==2047 || (!stop.empty() && !D.nvopt && ep%64==63) ) {
+      if( ep%2048==2047 || (!stop.empty() && !D.nvopt && pace.Due(ep)) ) {
         D.Finish();
+        pace.Did(ep);
         if( done ) done->store(bytes(t+eb), std::memory_order_relaxed);
       }
     }

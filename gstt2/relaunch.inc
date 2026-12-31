@@ -11,8 +11,8 @@
 // of a kind the host does that part of that segment, and the device all else.
 
 enum { DEV_BANK, DEV_TRAIN };
-static int g_seg = 0;                            // the segment in work
-static int g_fails[2] = {};                      // its failures: the bank's, the training's
+static thread_local int g_seg = 0;               // the segment in work
+static thread_local int g_fails[2] = {};                    // its failures: the bank's, the training's
 
 struct Resume {
   int total = 0;                                 // the processes started so far
@@ -27,6 +27,11 @@ struct Resume {
   std::function<void()> undo;                    // before another process starts over
 };
 static Resume g_re;
+static thread_local const std::atomic<bool>* g_stop = 0;     // set: the bank's run on the thread's device ends early, and is not done
+// how far such a run was: the time at which its steps began, the part of them
+// that was done; from, of: the part of the call that is before it, and its own
+static thread_local struct { double t = 0, part = 0, from = 0, of = 1; void Did(double x) { part = from+of*x; } void Start() { if( !t ) t = wall(); } } g_went;
+static thread_local bool g_aide = false;         // a device's thread, beside others that do the same: no new process for it
 
 // GSTT2_RESUME, as Relaunch sets it
 static void ResumeInit(char** argv) {
