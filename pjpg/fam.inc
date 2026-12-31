@@ -372,7 +372,7 @@ template <int f_DEC, class C> struct tc_fam {
     for(int k = 0; k < NC; k++)
       cix[k] = nullptr, sb[k] = 0;
     six = fix = nullptr;
-    ptab = nullptr;
+    ptab = nullptr, csn = nullptr;
 #ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
@@ -380,6 +380,12 @@ template <int f_DEC, class C> struct tc_fam {
   void Quit() {
     if(ENC && ptab)
       told(true), ptab = nullptr;
+    if(ENC && csn) {
+      prior_train->g.lock();
+      pctab->add(csn, cs_rows_n());
+      prior_train->g.unlock();
+      mem_free(csn), csn = nullptr;
+    }
     Z.Quit();
     ZM.Quit();
     unslot();
@@ -482,10 +488,49 @@ template <int f_DEC, class C> struct tc_fam {
   //  (pjpg p, ptab.inc) those weights told to table t, as the model starts
   //  and, by Quit(), as it ends
   PriorTab *ptab;
-  void learn(PriorTab *t) {
+  void learn(PriorTab *t, PriorCnt *c) {
     if(C::NMIX > 1 && prior_train->learn)
       ptab = t, told(false);
+    if(prior_train->count && !c->fix) {
+      pctab = c, csn = (u32 *)mem_alloc(cs_rows_n() * 32 * sizeof(u32));
+      memset(csn, 0, cs_rows_n() * 32 * sizeof(u32));
+    }
   }
+  //  (version 153) the counters' trained start (prior.inc's jc_FAM):
+  //  cstart.inc's rows are the tables' one after another, each filled up to
+  //  a whole row; a counter's p is of a 0 here
+  static sz cs_rows_of(int k) { return ((sz)C::kc[k] * ND + 15) / 16; }
+  static sz cs_rows_n() {
+    sz n = 0;
+    for(int k = 0; k < NC; k++)
+      n += cs_rows_of(k);
+    return n;
+  }
+  static void cs_put(cm_cnt2 &c, u32 p, u32 n) { c.p = c.q = (u16)(65535 - p), c.t = (u16)n; }
+  static void cs_put(cm_cnt2s &c, u32 p, u32 n) { cs_put(c.c, p, n), c.sp = cm_st[c.c.P()], c.sq = cm_st[c.c.Q()]; }
+  template <class T_>
+  void prime_cnt(PriorRef<T_> p) {
+    if(!p.p)
+      return;
+    int k = -1;
+    sz a = 0, e = 0;  // (table k's rows: a to e)
+    Cnt st[256] = {};
+    for(u32 j = 1; j < 256; j++)
+      cs_put(st[j], cs_p16(j), cs_seen(j));
+    const bool ok = cs_each(p, cs_rows_n(), [&](sz r, const T_ *c) {
+      while(r >= e)
+        k++, a = e, e += cs_rows_of(k);
+      const sz o = (r - a) * 16;
+      for(int j = 0; j < 16; j++)
+        if(c[j] && o + (sz)j < (sz)C::kc[k] * ND)
+          cnt[k][o + (sz)j] = st[(u8)c[j]];
+    });
+    if(!ok)
+      err_raise("internal: %s's counters in prior.inc are not its tables'", C::name());
+  }
+  //  (pjpg p) the bits its counters see: [2 (16 row + place) + bit] (saw())
+  PriorCnt *pctab;
+  u32 *csn;
   NOINLINE void told(bool end) {
     const PriorSec s[4] = {{C::kM * ND, NIN, ND, false}, {C::kW * ND, NIN, ND, false}, {C::kS * ND, NIN, ND, false}, {(sz)ND * 5, 4, 0, false}};
     const i32 *const w[4] = {mx.w, mx2.w, mx3.w, mxf.w};
@@ -826,6 +871,10 @@ template <int f_DEC, class C> struct tc_fam {
     __m256i cv[(NC + 3) / 4], st[(NC + 3) / 4];
 #endif
   };
+  NOINLINE void saw(const CntRows &r, int b) {
+    for(sz k = 0, o = 0; k < (sz)NC; o += cs_rows_of((int)k++) * 16)
+      csn[(o + (sz)(r.cp[k] - cnt[k])) * 2 + (sz)b]++;
+  }
   INLINE int bit_x(int node, int b) {
     TC_DUMP(rec('B', node, b, prpa ? prpa[node] : prp, hs));
     if(NIB && (unsigned)(node - 16) < 16u) {  // the second runs, by the first nibble
@@ -1009,6 +1058,8 @@ template <int f_DEC, class C> struct tc_fam {
   //  the counters, trained
   INLINE void cnt_update(CntRows &r, int b) {
     constexpr int NV = (NC + 3) / 4;
+    if(ENC && csn)
+      saw(r, b);
 #ifdef PJPG_AVX2
     if(cn_v) {
       // as cm_cnt2::upd, each counter's q through its p's arithmetic with

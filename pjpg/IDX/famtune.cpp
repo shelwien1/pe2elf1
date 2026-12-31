@@ -218,7 +218,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
       }
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
-        case 'P':
+        case 'P':  // (not prior.inc's counters, jc_FAM: those of the contexts in use, against which others tried would start plain)
           f->prime(prior_ref(prior)), f->prime_apm(prior_ref(aprior));
           break;
         case 'C': {

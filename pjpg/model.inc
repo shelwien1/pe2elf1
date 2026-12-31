@@ -360,20 +360,29 @@ struct Model : tc_rc<f_DEC> {
 #define H_MAP(F)                                                                       \
   if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
   f_##F.wire(t_##F, rco_);                                                             \
-  if (primed_) f_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                     \
-  else f_##F.rates(false);                                                             \
-  if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F);
+  if (primed_) {                                                                       \
+    f_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                                \
+    if (ENC && prior_train) f_##F.prime_cnt(prior_train->jc[kFam_##F].ref());          \
+    else f_##F.prime_cnt(prior_ref(jc_##F));                                           \
+  } else                                                                               \
+    f_##F.rates(false);                                                                \
+  if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F, prior_train->jc + kFam_##F);
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
   if (primed_) {                                                                     \
     v_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                              \
-    if (ENC && prior_train) v_##F.prime_apm(prior_train->ja[kFam_##F].ref());        \
-    else v_##F.prime_apm(prior_ref(ja_##F));                                         \
+    if (ENC && prior_train) {                                                        \
+      v_##F.prime_apm(prior_train->ja[kFam_##F].ref());                              \
+      v_##F.prime_cnt(prior_train->jc[kFam_##F].ref());                              \
+    } else {                                                                         \
+      v_##F.prime_apm(prior_ref(ja_##F));                                            \
+      v_##F.prime_cnt(prior_ref(jc_##F));                                            \
+    }                                                                                \
   } else                                                                             \
     v_##F.rates(false);                                                              \
-  if (ENC && prior_train) v_##F.learn(prior_train->jp + kFam_##F, prior_train->ja + kFam_##F);
+  if (ENC && prior_train) v_##F.learn(prior_train->jp + kFam_##F, prior_train->ja + kFam_##F, prior_train->jc + kFam_##F);
     PJ_VMAIN(H_VMAP)
   }
   // the other value sets' tables, mapped (once) as a plane first runs its

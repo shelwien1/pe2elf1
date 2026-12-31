@@ -708,7 +708,10 @@ template <int f_DEC, class C> struct bm_fam {
   void rates(bool) {}               // (nor rates of one)
   void rise(u64, bool) {}
   static constexpr sz prior_n() { return 0; }
-  void learn(PriorTab *) {}
+  void learn(PriorTab *, PriorCnt *) {}
+  static sz cs_rows_n() { return 0; }
+  template <class T_>
+  void prime_cnt(PriorRef<T_>) {}
   //  (tc_fam's calls that a family of bytes never makes)
   int bitm(int, int) {
     err_raise("internal: bin has no mantissa");

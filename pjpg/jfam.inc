@@ -492,7 +492,7 @@ struct jv_fam {
   // A10's tables take about 23 MB of pages with the directories' instead
   // of 93 (every table packed, 21 MB, but each value's rows looked up in 16
   // directories, not 0 to 15). Where a row lies changes nothing coded
-  static constexpr sz kPackMin = 4096;
+  static constexpr sz kPackMin = kCsRows + 1;
   u16* dir[16];
   u32 nsl[16];
   u16* dirm;
@@ -737,7 +737,7 @@ struct jv_fam {
     dry = meter = false, cost = 0;
     zon = false, zx = nullptr, zw = nullptr;
     rates(false), lrb = C::lrb;
-    ptab = patab = nullptr;
+    ptab = patab = nullptr, csn = nullptr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
@@ -745,16 +745,23 @@ struct jv_fam {
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
-  // at most 2^bits rows of each table (a small image touches fewer pages)
+  // at most 2^bits rows of each table of more than kCsRows (a small image
+  // touches fewer pages; those of up to kCsRows have a start by context)
   void cap(int bits) {
     TC_DUMP(rec('C', bits));
-    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > ((sz)1 << bits) ? bits : C::hc[i]);
+    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > Max((sz)1 << bits, kCsRows) ? bits : C::hc[i]);
   }
   void Quit() {
 #ifdef PJPG_DUMP
     dump_.Quit();
 #endif
     if (ENC && ptab) told(true), ptab = patab = nullptr;
+    if (ENC && csn) {
+      prior_train->g.lock();
+      pctab->add(csn, cs_rows_n());
+      prior_train->g.unlock();
+      mem_free(csn), csn = nullptr;
+    }
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
     mem_free(WF), WF = nullptr, mem_free(WH), WH = nullptr, mem_free(zw), zw = nullptr;
     for (int i = 0; i < 3; i++)
@@ -849,6 +856,41 @@ struct jv_fam {
     for (int k = 0; k < 3; q += apm_rows(k++) * 33)
       for (sz i = 0; i < apm_rows(k) * 33; i++) A[k].t[i] = (u16)q[i];
   }
+  // (version 153) the counters' trained start (prior.inc's jc_FAM), the
+  // main set's: cstart.inc's rows are those of the tables of up to kCsRows
+  // contexts, then the distance counters'
+  static bool cs_tab(int i) { return !C::hc[i] && C::kc[i] <= kCsRows; }
+  static sz cs_rows_n() {
+    sz n = (sz)C::kZ * 24;
+    for (int i = 0; i < 16; i++) n += cs_tab(i) ? C::kc[i] : 0;
+    return n;
+  }
+  template <class T>
+  void prime_cnt(PriorRef<T> p) {
+    if (!p.p) return;
+    int i = -1;
+    sz a = 0, e = 0;  // (table i's rows: a to e)
+    u32* to = nullptr;
+    // (the cells of the 256 codes; 0's as they are mapped)
+    u32 st[256];
+    auto cells = [&st](u32 X) {
+      st[0] = 0;
+      for (u32 k = 1; k < 256; k++) st[k] = (cs_p16(k) << 16 | cs_seen(k)) ^ X;
+    };
+    cells(JV_X1);
+    const bool ok = cs_each(p, cs_rows_n(), [&](sz r, const T* c) {
+      while (r >= e) {
+        do i++;
+        while (i < 16 && !cs_tab(i));
+        a = e;
+        if (i < 16) to = tab[i], e += C::kc[i];
+        else to = C::Z(t), e += (sz)C::kZ * 24, cells(JV_X0);
+      }
+      u32* const q = to + (r - a) * 16;
+      for (int k = 0; k < 16; k++) q[k] = st[(u8)c[k]];
+    });
+    if (!ok) err_raise("internal: %s's counters in prior.inc are not its tables'", C::name());
+  }
   static constexpr sz prior_n() {
     return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16 * JV_NIN + (sz)C::kM0 * 16 * 8;
   }
@@ -882,8 +924,27 @@ struct jv_fam {
   // the APMs to table a, as the model starts and, by Quit(), as it ends (the
   // predictions' weights in their places: zmode())
   PriorTab *ptab, *patab;
-  void learn(PriorTab* m, PriorTab* a) {
+  // (and the bits its counters see, those of the distance counters too)
+  PriorCnt* pctab;
+  u32* csn;     // [2 (16 row + slot) + bit]
+  i64 cso[17];  // table i's first counter there (-1: none)
+  void learn(PriorTab* m, PriorTab* a, PriorCnt* c) {
     if (prior_train->learn) ptab = m, patab = a, told(false);
+    if (!prior_train->count || c->fix) return;
+    pctab = c, csn = (u32*)mem_alloc(cs_rows_n() * 32 * sizeof(u32));
+    memset(csn, 0, cs_rows_n() * 32 * sizeof(u32));
+    i64 o = 0;
+    for (int i = 0; i < 17; i++) {
+      const bool in = i == 16 || cs_tab(i);
+      cso[i] = in ? o : -1, o += in && i < 16 ? (i64)C::kc[i] * 16 : 0;
+    }
+  }
+  NOINLINE void saw(int n, u32 b) {
+    if (dry) return;  // (a plane that the other set codes)
+    for (int i = 0; i < 16; i++)
+      if (cso[i] >= 0) csn[(cso[i] + (row[i] - tab[i]) + n) * 2 + b]++;
+    const i64 d = dc - C::Z(t);
+    if (dcx == JV_X0 && d >= 0 && d < (i64)C::kZ * 24 * 16) csn[(cso[16] + d) * 2 + b]++;
   }
   NOINLINE void told(bool end) {
     constexpr bool TM = jv_full<typename C::V>::tm;
@@ -1129,6 +1190,7 @@ struct jv_fam {
 #else
     for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
 #endif
+    if (ENC && csn) saw(n, b);
     jv_upd(*dc, dcx, b, (u32)C::limz);
 #ifdef PJPG_AVX2
     if (vg)

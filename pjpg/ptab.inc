@@ -144,14 +144,19 @@ struct PriorTab {
   }
 };
 
+}  // namespace pjpg_fw
+#include "cstart.inc"
+namespace pjpg_fw {
 // The tables, by family (Model's kFam_ numbers): the mixers' (jp_FAM), the
-// APMs' (ja_FAM), and the fits' (jp_fits)
+// APMs' (ja_FAM), the counters' (jc_FAM: cstart.inc), and the fits' (jp_fits)
 struct PriorTrain {
   static constexpr int N = 16;
   Gate g;
+  bool count;  // the models tell what their counters saw
   bool learn;  // the round's models tell what they learnt, and the values' final mixers learn at their full rate in every class
   bool kept;   // (their rows of planes that take kept parts alone)
   PriorTab jp[N], ja[N], fits;
+  PriorCnt jc[N];
 };
 // pjpg p's, which the compressor's models then start from in place of
 // prior.inc's (null: not that run)

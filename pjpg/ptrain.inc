@@ -11,6 +11,9 @@
 // before (the mixers' halves by tm) learnt from it: every image counts once
 // for the other rows, alone as most are. The tables do not depend on the
 // threads (sums over the samples), but where memory runs short.
+// The counters' start (cstart.inc) is learnt first, from what the counters of
+// each image coded alone see in the pass before the rounds, so that the
+// mixers learn what such counters are worth.
 struct Trainer {
   const char* fn;  // (in messages)
   int nthr;
@@ -18,6 +21,7 @@ struct Trainer {
   const PjSrc* in;
   PriorTrain T;
   bool fits;             // prior.inc's tables are of this model's shape
+  bool plain;            // the first round starts from the plain start
   bool whole;            // no image found by the index's walk: the input is the sample
   Buf<PjIm> one, grp;    // the samples: each image, each run of related ones
   u64 nb;                // their bytes
@@ -36,24 +40,40 @@ struct Trainer {
     if (!ok && !plain) say("pjpg: prior.inc's %s is not of this model's contexts: learnt from the plain start\n", name);
     if (!t.fix && (plain || !ok)) t.on = false, t.cur.clear();
   }
-  void Init(const char* name, const PjSrc* s, int nt, bool q, bool plain) {
+  // the counters' start c: r (prior.inc's), of n rows the model's
+  template <class R>
+  void counters(PriorCnt& c, const char* name, R r, sz n) {
+    c.Init(name), c.from(r);
+    const bool ok = c.fix || cs_each(r, n, [](sz, const auto*) {});
+    fits = fits && ok;
+    if (!ok && !plain) say("pjpg: prior.inc's %s is not of this model's contexts: learnt from the plain start\n", name);
+    if (plain || !ok) c.on = false, c.cur.clear();
+  }
+  void Init(const char* name, const PjSrc* s, int nt, bool q, bool pl) {
     memset((void*)this, 0, sizeof *this);
-    fn = name, in = s, nthr = nt, quiet = q, fits = true;
+    fn = name, in = s, nthr = nt, quiet = q, fits = true, plain = pl;
     T.g.open();
 #define H_TAB(F) table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, -(1 << 28), 1 << 28, prior_ref(jp_##F), decltype(Compressor::f_##F)::prior_n(), plain);
 #define H_VTAB(F)                                                                                                         \
   table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, -JV_WMAX, JV_WMAX, prior_ref(jp_##F), decltype(Compressor::v_##F)::prior_n(), plain); \
   table(T.ja[Compressor::kFam_##F], "ja_" #F, 1, 0, 65535, prior_ref(ja_##F), decltype(Compressor::v_##F)::prior_an(), plain);
+#define H_CTAB(F) counters(T.jc[Compressor::kFam_##F], "jc_" #F, prior_ref(jc_##F), decltype(Compressor::f_##F)::cs_rows_n());
+#define H_VCTAB(F) counters(T.jc[Compressor::kFam_##F], "jc_" #F, prior_ref(jc_##F), decltype(Compressor::v_##F)::cs_rows_n());
     PJ_FAMS(H_TAB)
     PJ_VFAMS(H_VTAB)
+    PJ_FAMS(H_CTAB)
+    PJ_VFAMS(H_VCTAB)
 #undef H_TAB
 #undef H_VTAB
+#undef H_CTAB
+#undef H_VCTAB
     const PriorRef<i32> f = prior_ref(jp_fits);
     table(T.fits, "jp_fits", 2, -JOLS_WMAX, JOLS_WMAX, f, f.n, plain);
   }
   void Quit() {
     for (PriorTab& t : T.jp) t.Quit();
     for (PriorTab& t : T.ja) t.Quit();
+    for (PriorCnt& t : T.jc) t.Quit();
     T.fits.Quit(), one.Quit(), grp.Quit(), T.g.close();
   }
 
@@ -128,11 +148,12 @@ struct Trainer {
     mem_free(&pl), mem_free(jb);
     return a;
   }
-  // all samples, from prior.inc's start (null) or T's
-  u64 both(PriorTrain* t, bool learn) {
-    prior_train = t, T.learn = learn, T.kept = false, st.Init();
+  // all samples, from prior.inc's start (null) or T's; count: the counters'
+  // start learnt from the images alone
+  u64 both(PriorTrain* t, bool learn, bool count = false) {
+    prior_train = t, T.learn = learn, T.kept = false, T.count = count, st.Init();
     u64 a = pass(one);
-    T.kept = learn;
+    T.kept = learn, T.count = false;
     a += pass(grp);
     prior_train = nullptr;
     return a;
@@ -144,15 +165,18 @@ struct Trainer {
   }
 
   static void put(Buf<u8>& b, const char* s) { b.append((const u8*)s, strlen(s)); }
-  static void text(Buf<u8>& b, const PriorTab& t) {
+  static void text(Buf<u8>& b, const PriorTab& t) { text(b, t.name, t.u ? "u16" : "i32", t.on, t.cur); }
+  static void text(Buf<u8>& b, const PriorCnt& t) { text(b, t.name, "u8", t.on, t.cur); }
+  template <class V>
+  static void text(Buf<u8>& b, const char* name, const char* type, bool on, const Buf<V>& cur) {
     char s[128];
-    if (!t.on) {
-      snprintf(s, sizeof s, "constexpr decltype(nullptr) %s = nullptr;\n", t.name), put(b, s);
+    if (!on) {
+      snprintf(s, sizeof s, "constexpr decltype(nullptr) %s = nullptr;\n", name), put(b, s);
       return;
     }
-    snprintf(s, sizeof s, "alignas(32) constexpr %s %s[%zu] = {\n", t.u ? "u16" : "i32", t.name, t.cur.size()), put(b, s);
+    snprintf(s, sizeof s, "alignas(32) constexpr %s %s[%zu] = {\n", type, name, cur.size()), put(b, s);
     int w = 0;
-    for (i32 v : t.cur) {
+    for (const V v : cur) {
       const int n = snprintf(s, sizeof s, " %d,", (int)v);
       if (!w) put(b, " "), w = 1;
       if (w + n > 118) put(b, "\n "), w = 1;
@@ -178,16 +202,21 @@ struct Trainer {
         "//     a kept part's blocks, from the planes that do\n"
         "//   ja_FAM, its three APMs, every row of 33 points (a0's and a1's contexts'\n"
         "//     16 rows, the third's 32 x 16, by context; jv_fam::prime_apm())\n"
+        "//   jc_FAM, the counters that do not start plain (cstart.inc)\n"
         "//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,\n"
         "//     Q16 (JModel::fits_prime())\n"
         "// A family without them: nullptr.\n");
 #define H_TXT(F) text(b, T.jp[Compressor::kFam_##F]);
 #define H_ATXT(F) text(b, T.ja[Compressor::kFam_##F]);
+#define H_CTXT(F) text(b, T.jc[Compressor::kFam_##F]);
     PJ_FAMS(H_TXT)
     PJ_VFAMS(H_TXT)
     PJ_VFAMS(H_ATXT)
+    PJ_FAMS(H_CTXT)
+    PJ_VFAMS(H_CTXT)
 #undef H_TXT
 #undef H_ATXT
+#undef H_CTXT
     text(b, T.fits);
     const u64 n = b.size();
     of.put(0, b.p, b.size());
@@ -209,11 +238,20 @@ struct Trainer {
     else if (!quiet)
       say("%s: %zu image%s, %zu run%s of related ones: %" PRIu64 " bytes a round\n", fn, one.size(), one.size() == 1 ? "" : "s", grp.size(),
           grp.size() == 1 ? "" : "s", nb);
-    total = nb * (rounds ? (u64)rounds + 1 + fits : 0), before = 0;
+    // (prior.inc's start is measured by the pass that the counters learn
+    // from, where that starts from it)
+    const bool own = fits && !plain;
+    total = nb * (rounds ? (u64)rounds + 2 + (fits && plain) : 0), before = 0;
     const u64 t0 = now_ms();
     u64 was = 0;
     int rc = 0;
-    if (rounds && fits) show_what("prior.inc's start"), was = both(nullptr, false);
+    if (rounds) {
+      if (fits && plain) show_what("prior.inc's start"), was = both(nullptr, false);
+      show_what("the counters' start");
+      const u64 a = both(&T, false, true);
+      if (own) was = a;
+      for (PriorCnt& t : T.jc) t.learnt();
+    }
     for (int r = rounds ? 1 : 0; r <= rounds && !rc; r++) {
       const u64 t1 = now_ms();
       u64 now = 0;
