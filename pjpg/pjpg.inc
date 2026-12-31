@@ -56,6 +56,8 @@ namespace pjpg_fw {
 }
 #include "cm.inc"
 #include "mapping.inc"
+#include "kalman.inc"
+#include "acnt.inc"
 #include "ptab.inc"
 #include "fam.inc"
 #include "bm.inc"

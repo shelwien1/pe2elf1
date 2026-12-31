@@ -564,10 +564,18 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // (jv_fam::forms(), JModel::zx_set()), ed's and dc's mixers' start learnt
 // with them (jp_ed, jp_dc): normal photographs 0.1 to 0.2 % smaller, and 2
 // to 4 % faster to decompress.
+// 152: the mixers of every family and what refines their output learnt by
+// Kalman filters (kalman.inc, from coder0i's MixN and SSE): a covariance for
+// each row of weights in place of a rate, a variance for each point of an
+// SSE, the errors' chain from the final mixer into the first ones; the
+// byte model's too, and coder0i's counter beside seven of its ten tables'
+// (acnt.inc); the start learnt again, with the covariances (jc_FAM).
+// Photographs 0.42 % smaller, drawn images 2.1 %, raw bytes 3 to 5 %, in 2.2
+// to 3 times the time.
 // The decompressor reads its own version alone: an older archive needs the
 // pjpg that wrote it (from version 100 to 151 each read those before it,
 // from 100 on).
-const u8 kVersion = 151;
+const u8 kVersion = 152;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name

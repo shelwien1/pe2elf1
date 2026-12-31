@@ -2,7 +2,7 @@
 // rounds. Each image is a sample, compressed by itself (its archive
 // dropped) by models that start from what the rounds before learnt (the
 // first from prior.inc, or from the plain start); as each of them ends it
-// tells what its mixers' and APMs' rows and its fits' weights have become,
+// tells what its mixers' and SSEs' rows and its fits' weights have become,
 // and the mean over the round's models is the next round's start (ptab.inc).
 // Images that one of them may take as its context (sizes of one photograph,
 // a burst, a motion JPEG's frames) are then compressed together, from the
@@ -27,8 +27,8 @@ struct Trainer {
 
   // the start of table t: r (prior.inc's), n values the model's; plain: none
   template <class R>
-  void table(PriorTab& t, const char* name, int kind, bool u, R r, sz n, bool plain) {
-    t.Init(name, kind, u), t.from(r), t.fix = !t.on;
+  void table(PriorTab& t, const char* name, bool u, int bits, u32 keep, R r, sz n, bool plain) {
+    t.Init(name, u, bits, keep), t.from(r), t.fix = !t.on;
     const bool ok = t.fix || t.cur.size() == n;
     fits = fits && ok;
     if (!ok && !plain) say("pjpg: prior.inc's %s is not of this model's contexts: learnt from the plain start\n", name);
@@ -38,19 +38,24 @@ struct Trainer {
     memset((void*)this, 0, sizeof *this);
     fn = name, in = s, nthr = nt, quiet = q, fits = true;
     T.g.open();
-#define H_TAB(F) table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, false, prior_ref(jp_##F), decltype(Compressor::f_##F)::prior_n(), plain);
-#define H_VTAB(F)                                                                                                             \
-  table(T.jp[Compressor::kFam_##F], "jp_" #F, 0, false, prior_ref(jp_##F), decltype(Compressor::v_##F)::prior_n(), plain); \
-  table(T.ja[Compressor::kFam_##F], "ja_" #F, 1, true, prior_ref(ja_##F), decltype(Compressor::v_##F)::prior_an(), plain);
+#define H_TAB2(F, f)                                                                                                       \
+  table(T.jp[Compressor::kFam_##F], "jp_" #F, false, 8, 0, prior_ref(jp_##F), decltype(Compressor::f)::prior_n(), plain); \
+  table(T.jc[Compressor::kFam_##F], "jc_" #F, false, 6, 0, prior_ref(jc_##F), decltype(Compressor::f)::prior_cn(), plain);
+#define H_TAB(F) H_TAB2(F, f_##F)
+#define H_VTAB(F)     \
+  H_TAB2(F, v_##F)    \
+  table(T.ja[Compressor::kFam_##F], "ja_" #F, true, 8, 307, prior_ref(ja_##F), decltype(Compressor::v_##F)::prior_an(), plain);
     PJ_FAMS(H_TAB)
     PJ_VFAMS(H_VTAB)
+#undef H_TAB2
 #undef H_TAB
 #undef H_VTAB
     const PriorRef<i32> f = prior_ref(jp_fits);
-    table(T.fits, "jp_fits", 2, false, f, f.n, plain);
+    table(T.fits, "jp_fits", false, 0, 0, f, f.n, plain);
   }
   void Quit() {
     for (PriorTab& t : T.jp) t.Quit();
+    for (PriorTab& t : T.jc) t.Quit();
     for (PriorTab& t : T.ja) t.Quit();
     T.fits.Quit(), one.Quit(), grp.Quit(), T.g.close();
   }
@@ -137,6 +142,7 @@ struct Trainer {
   }
   void next() {
     for (PriorTab& t : T.jp) t.next();
+    for (PriorTab& t : T.jc) t.next(true);
     for (PriorTab& t : T.ja) t.next();
     T.fits.next();
   }
@@ -169,17 +175,21 @@ struct Trainer {
         " Not to be edited: the archives depend on it.\n"
         "//   jp_FAM, a count family's: mixers 1-3, every row of 24 weights (a\n"
         "//     context's ND rows, by context), then the final mixer's rows (node * 5\n"
-        "//     + hs) of 4 (tc_fam::prime())\n"
+        "//     + hs) of 8, Q16 (tc_fam::prime())\n"
         "//   jp_FAM, a value family's: mixers 1-4, every row of 24 weights (a\n"
         "//     context's 16 rows, by context), then the final mixer's rows of 8\n"
         "//     (jv_fam::prime()); ac's, ed's and dc's rows of tm 1, a plane that takes\n"
         "//     a kept part's blocks, from the planes that do\n"
-        "//   ja_FAM, its three APMs, every row of 33 points (a0's and a1's contexts'\n"
-        "//     16 rows, the third's 32 x 16, by context; jv_fam::prime_apm())\n"
+        "//   jc_FAM: the covariance that a row of the first mixers starts with, by\n"
+        "//     the node or slot, its lower half by rows, 300 values, Q20; then the\n"
+        "//     final mixer's, 36 (kalman.inc)\n"
+        "//   ja_FAM, its three SSEs, every row of 17 points of two values, a stretch\n"
+        "//     (Q12 + 32768) and its variance (Q20) (a0's and a1's contexts' 16 rows,\n"
+        "//     the third's 32 x 16, by context; jv_fam::prime_sse())\n"
         "//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,\n"
         "//     Q16 (JModel::fits_prime())\n"
         "// A family without them: nullptr.\n");
-#define H_TXT(F) text(b, T.jp[Compressor::kFam_##F]);
+#define H_TXT(F) text(b, T.jp[Compressor::kFam_##F]), text(b, T.jc[Compressor::kFam_##F]);
 #define H_ATXT(F) text(b, T.ja[Compressor::kFam_##F]);
     PJ_FAMS(H_TXT)
     PJ_VFAMS(H_TXT)

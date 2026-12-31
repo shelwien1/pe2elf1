@@ -98,29 +98,20 @@ Number mwI, 1, 0!00000000
 Number mwJ, 1, 0!00000000
 Number mwK, 1, 0!00000000
 Number mwL, 1, 0!00000000
-Number rS1, 1, 0!01000
-Number rS2, 1, 0!01000
-! Number lr, 1, 0!01111
-! Number lrf, 1, 0!0
-Number lrp, 1, 0!11100
-Number lrfp, 1, 0!11111
 ! Number ndt, 1, 0!0
-! Number lrn, 1, 0!0
-! Number lfn, 1, 0!0
-Number mb, 1, 0!11111110
-! Number fa, 1, 0!0
-Number bw, 1, 0!00000
-Number qs, 1, 3!0011110
-Number qf, 1, 3!0110100
+Number kg, 1, 0!01010011
+Number ke, 1, 0!01000
+Number kf, 1, 0!01000000
+Number sg, 1, 0!01100000
+Number se, 1, 0!01000
+Number bw, 1, 0!01000
 
 Number rT, 1, 0!11111111
 Number mwT, 1, 0!00000000
 Number mt, 1, 0!010
 
-#  Frozen: what this family never reads (no hint: lrm, mbm, index n; no
+#  Frozen: what this family never reads (no hint: index n; no
 #  signs: rG, mwG, index g).
-! Number lrm, 1, 0!00000
-! Number mbm, 1, 0!00000000
 ! Number rG, 1, 0!00000000
 ! Number mwG, 1, 0!00000000
 

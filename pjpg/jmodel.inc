@@ -974,7 +974,7 @@ struct JModel : Model<f_DEC, LV> {
   int* mvtag[4];
   short* mvrow[4];
   i64 gcfl[4][4];
-  u64 nblocks;  // blocks coded (the mixers' rate)
+  u64 nblocks;  // blocks coded
   int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
   // the set each value family takes in this plane (version 15, vpair(): 0
   // ac, ed, dc; 1 its other set, ah, eh, dh), and of each, bit k, whether
@@ -1327,7 +1327,7 @@ struct JModel : Model<f_DEC, LV> {
   u32* vd(int c) { return vh_ + (sz)4 * 64 * JH_N + (sz)(c & 3) * JD_N; }
   u64 fits_prev;  // the blocks of the part before (planes_open(), version 60)
   // lossless images (code_ll()): the fits and the predictions' errors by
-  // class, the samples coded (the mixers' rate), the tables' rows
+  // class, the samples coded, the tables' rows
   jols2 lfit[LL_NK];  // the fast and the slow fit (LL_FD, LL_FD2B)
   // (version 39) the fits of the predictions, without and with the frame
   // before (each of as many inputs as its class's predictions)
@@ -1350,7 +1350,6 @@ struct JModel : Model<f_DEC, LV> {
   // blend's errors' magnitudes with the fits' predictions and without
   u32 ll_sg[2][LL_NK][16][2];
   i32 ll_err[LL_NK][LL_NP + LL_ND + LL_NPX];
-  u64 nsamp;
   int lcapb;
   bool ll_on;
   // (version 105) the offset code_ll() adds to the coded samples, and the
@@ -1681,7 +1680,6 @@ struct JModel : Model<f_DEC, LV> {
     tcon_ = false;
     tm_sq = true, tn_on = tn_pk = false, ji_prec = 8;
     npl = 0;
-    nsamp = 0;
     lcapb = 0;
     ll_on = false;
     llo_off = 0, llo_bits = 0;
@@ -5963,10 +5961,6 @@ struct JModel : Model<f_DEC, LV> {
         for (auto& f : els) f.sdv = 8, f.dec = fits_dec(1) - 1;
         for (auto& f : ls) f.sdv = 2, f.dec = fits_dec(0) - 1;
       }
-      if (pp)
-        pp_row(nblocks);
-      else
-        row_rates(nblocks);
       if (gate_ && c && !luma_wait(q_min<i64>(pl[0].h, (i64)(by + 1) * P.sy))) err_raise("stopped");
       if (cbg_ && c > 1 && !cbg_->wait(pl[1].h == P.h ? q_min<i64>(pl[1].h, by + 1) : pl[1].h)) err_raise("stopped");
       if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
@@ -7282,7 +7276,7 @@ struct JModel : Model<f_DEC, LV> {
   // block's values added by PP_HADD) go with them. Not for a plane of
   // fewer than kPpMin blocks, nor in the chroma states (whose threads
   // would take what is left of thr_free's before the luma)
-  enum { PP_NZ = 1, PP_NE, PP_AC, PP_ED, PP_DC, PP_ROW, PP_BIT, PP_HADD, PP_END };
+  enum { PP_NZ = 1, PP_NE, PP_AC, PP_ED, PP_DC, PP_BIT, PP_HADD, PP_END };
   // a value's extras (a PpExt after its jvx): its histogram the families'
   // (and a DC's prediction), the value added to it once coded (PX_ADDB:
   // jh_addb()'s), the match model on or off (PX_MON: on, mcv and mb)
@@ -7436,18 +7430,6 @@ struct JModel : Model<f_DEC, LV> {
     e.len = sizeof e, e.t = PP_BIT, e.sel = pp_st_, e.p8 = (i32)b, e.v = (i32)f;
     memcpy(p, &e, sizeof e);
   }
-  void pp_row(u64 nb) {
-    u8* p = pp_put(sizeof(PpHead));
-    PpHead h = {};
-    h.len = sizeof h, h.t = PP_ROW, h.v = (i32)(u32)nb, h.p8 = (i32)(u32)(nb >> 32);
-    memcpy(p, &h, sizeof h);
-  }
-  // the rows' rates, at each row (code_plane())
-  void row_rates(u64 nb) {
-    this->v_ac.boost(nb, tcon_), this->v_ed.boost(nb, tcon_), this->v_dc.boost(nb, tcon_);
-    this->v_ah.boost(nb, tcon_), this->v_eh.boost(nb, tcon_), this->v_dh.boost(nb, tcon_);
-    this->f_nz.rise(nb, tcon_), this->f_ne.rise(nb, tcon_), this->f_sd.rise(nb, tcon_), this->f_ctl.rise(nb, tcon_);
-  }
   static void* pp_run(void* a) {
     ((JModel*)a)->pp_loop();
     return nullptr;
@@ -7543,7 +7525,6 @@ struct JModel : Model<f_DEC, LV> {
         case PP_AC: pp_vrec(this->v_ac, this->v_ah, STG_AC, e, x, false); break;
         case PP_ED: pp_vrec(this->v_ed, this->v_eh, STG_ED, e, x, false); break;
         case PP_DC: pp_vrec(this->v_dc, this->v_dh, STG_DC, e, x, true); break;
-        case PP_ROW: row_rates((u64)(u32)e.v | (u64)(u32)e.p8 << 32); break;
         case PP_BIT: {  // (mt_bit()'s)
           const u32 f = (u32)e.v;
           uint bb = (uint)e.p8;
@@ -9112,12 +9093,8 @@ struct JModel : Model<f_DEC, LV> {
         const int y0 = (int)((u64)y * (u64)M / (u64)M0);
         bool past = true;
         for (int i = 0; i < n && past; i++) past = y0 >= h0 || ji.ll_reach(cs[i], y0) == 0;
-        if (past) {
-          nsamp += (u64)(h - y) * (u64)M;
-          break;
-        }
+        if (past) break;
       }
-      this->v_ls.boost(nsamp >> 6, false);  // (its rates the same primed: no rise)
       i32* cur = srow[y % 3];
       if (nr)  // (T.87's lines: jl_line())
         for (int i = 0; i < n; i++) {
@@ -9713,7 +9690,6 @@ struct JModel : Model<f_DEC, LV> {
       }
       // right of the row: its last samples of each colour
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
-      nsamp += (u64)M;
       if (pg_) pg_row((u64)M, (u64)M);
       if (st_keep) {
         memcpy(kre.data() + (sz)y * PAD * LL_NE, ec + (sz)(M - PAD) * LL_NE, (sz)PAD * LL_NE * sizeof(u16));

@@ -1,22 +1,23 @@
 // jfam.inc -- the value families (PLAN.md 7.3, 7.4): jv_fam<f_DEC, C> codes
 // one coefficient value (an interior one, an edge one, a DC residual) as
 // komla-jpeg -3's MModel::value does, with its numerics: probabilities of
-// a 1 in 16 bits, counters of a 22-bit probability and a 10-bit count,
-// i32 mixers in the stretch domain of +-2047, APMs of 33 points. The
-// contexts are the family's IDX indices (IDX/l3v, the class C).
+// a 1 in 16 bits, counters of a 22-bit probability and a 10-bit count. The
+// mixers and the last stage are coder0i's (version 152: kalman.inc), in the
+// stretch domain of +-2047. The contexts are the family's IDX indices
+// (IDX/l3v, the class C).
 //
 // Per decision of slot n (0 zero, 1 sign, 2-9 exponent, 10-15 mantissa,
 // jv_fam::value) the inputs are the sixteen counters' cell n of the rows
 // the indices select, the distance counter (or the sign counter), a bias
 // and the two parametric inputs; four mixers (rows m0, m1, m2, and the
-// logistic input's bucket) and a final one; three APMs (rows a0, a1, and
+// logistic input's bucket) and a final one; three SSEs (rows a0, a1, and
 // the logistic input's bucket). (Included by pjpg.inc, inside namespace pj.)
 
 // a value family's contexts (make() of the family's IDX file)
 struct jvx {
   int c[16];  // the counter tables' rows
   int m[3];   // the first three mixers'
-  int s[2];   // the first two APMs'
+  int s[2];   // the first two SSEs'
   int z;      // the distance counters'
 };
 
@@ -114,7 +115,7 @@ static const jv_st32_t jv_st32;
 // the probability given the coder, P(1) in 16 bits
 static INLINE u32 jv_clamp_p(u32 p) { return p < 16 ? 16 : p > 65520 ? 65520 : p; }
 
-enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_WFINIT = 18000 };
+enum { JV_NIN = 24, JV_NX = 20, JV_WINIT = 1 << 21, JV_WFINIT = 18000 << 8 };
 // (version 83) an exact values' histogram (JModel::vh_): the magnitudes 0
 // to 255 (255 and up as 255) coded at a component's place, a Fenwick tree
 // of 256 cells (f[1..256], value v's at v + 1; f[256] the total), then
@@ -125,7 +126,7 @@ enum { JH_N = 257 + 256, JV_NH = 20 };
 // value at this place of a block before, JModel's mt_); its weights' start
 // in the four first mixers JV_WM, its counters' rate 2^-JV_MR, and its
 // states JV_MS (JModel::mt_state())
-enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
+enum { JV_NM = 21, JV_WM = 1 << 22, JV_MR = 5, JV_MS = 80 };
 // (version 148) the candidate's state at a decision, its rows of the fourth
 // mixer and the final one (jv_fam's WH): the candidate's bit and the
 // counter's confidence in it (its stretch against that bit below 0, under
@@ -166,105 +167,6 @@ static INLINE void jh_add(u32* f, u32 v) { jh_addb<256>(f, v); }
 static INLINE u32 jd_bin(i32 v) { return (u32)q_clamp<i32>(v + JD_B / 2, 0, JD_B - 1); }
 // decision slots
 enum { JS_ZERO = 0, JS_SIGN = 1, JS_EXP = 2, JS_M1 = 10, JS_M2 = 11, JS_M3 = 14 };
-
-// a mixer's dot product and its update (komla-jpeg's Mixer)
-// (N a multiple of 8; the AVX2 path gives the same sums lane by lane)
-template <int N>
-static INLINE i32 jv_dot(const i32* w, const i32* x) {
-#ifdef PJPG_AVX2
-  __m256i s = _mm256_setzero_si256();
-  for (int i = 0; i < N; i += 8) {
-    __m256i p = _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), _mm256_loadu_si256((const __m256i*)(x + i)));
-    s = _mm256_add_epi32(s, _mm256_srai_epi32(p, 4));
-  }
-  __m128i h = _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
-  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4E));
-  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0xB1));
-  i32 t = _mm_cvtsi128_si32(h);
-#else
-  i32 t = 0;
-  for (int i = 0; i < N; i++) t += (w[i] * x[i]) >> 4;
-#endif
-  return q_clamp<i32>(t >> 12, -2047, 2047);
-}
-template <int N>
-static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
-  i32 err = ((i32)bit << 16) - (i32)jv_squash(d);
-  // (rounded: a floor's half step down, at every update, drove the weights
-  // down where the steps are small; version 71)
-  i32 e = (err * lr + 8192) >> 14;
-#ifdef PJPG_AVX2
-  // (x e + 512 by one vpmaddwd: each lane of x its low half and 1, of e
-  // its low half and 512, the same where both are within 16 bits: x a
-  // stretch's, or the final mixer's y[], e within 4 lr: bit()'s bound)
-  const __m256i ve = _mm256_set1_epi32((i32)((u32)e & 0xffff) | (512 << 16)), hi = _mm256_set1_epi32(JV_WMAX),
-                lo = _mm256_set1_epi32(-JV_WMAX), one = _mm256_set1_epi32(1 << 16);
-  for (int i = 0; i < N; i += 8) {
-    __m256i u = _mm256_srai_epi32(_mm256_madd_epi16(_mm256_blend_epi16(_mm256_loadu_si256((const __m256i*)(x + i)), one, 0xAA), ve), 10);
-    __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), u);
-    _mm256_storeu_si256((__m256i*)(w + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
-  }
-#else
-  for (int i = 0; i < N; i++) w[i] = q_clamp<i32>(w[i] + ((x[i] * e + 512) >> 10), -JV_WMAX, JV_WMAX);
-#endif
-}
-
-// the four first mixers' dot products (the same inputs) into y[0..3], and
-// their updates: jv_dot() and jv_train() of each, the inputs loaded once
-// and the four sums reduced together (the same sums: wrapping additions
-// in another order)
-static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
-#ifdef PJPG_AVX2
-  __m256i s[4];
-  for (int k = 0; k < 4; k++) s[k] = _mm256_setzero_si256();
-  for (int i = 0; i < JV_NIN; i += 8) {
-    const __m256i xv = _mm256_loadu_si256((const __m256i*)(x + i));
-    for (int k = 0; k < 4; k++)
-      s[k] = _mm256_add_epi32(s[k], _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(w[k] + i)), xv), 4));
-  }
-  const __m256i c = _mm256_hadd_epi32(_mm256_hadd_epi32(s[0], s[1]), _mm256_hadd_epi32(s[2], s[3]));
-  __m128i t = _mm_add_epi32(_mm256_castsi256_si128(c), _mm256_extracti128_si256(c, 1));
-  t = _mm_max_epi32(_mm_min_epi32(_mm_srai_epi32(t, 12), _mm_set1_epi32(2047)), _mm_set1_epi32(-2047));
-  _mm_storeu_si128((__m128i*)y, t);
-#else
-  for (int k = 0; k < 4; k++) y[k] = jv_dot<JV_NIN>(w[k], x);
-#endif
-}
-#ifdef PJPG_AVX2
-template <bool G>
-#endif
-static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit, i32 lr) {
-#ifdef PJPG_AVX2
-  // (the four errors together: y[] is jv_dot4()'s, within -2047 .. 2047,
-  // so jv_squash() needs no clamp; each lane's u16 by a 32-bit gather of
-  // the cell before it and itself, the high half; G false, by loads)
-  __m128i sq;
-  if (G) {
-    const __m128i y4 = _mm_add_epi32(_mm_loadu_si128((const __m128i*)y), _mm_set1_epi32(2047));
-    sq = _mm_srli_epi32(_mm_i32gather_epi32((const int*)pj_sq16, y4, 2), 16);
-  } else
-    sq = _mm_setr_epi32(pj_sq16[y[0] + 2048], pj_sq16[y[1] + 2048], pj_sq16[y[2] + 2048], pj_sq16[y[3] + 2048]);
-  const __m128i e4 = _mm_srai_epi32(
-      _mm_add_epi32(_mm_mullo_epi32(_mm_sub_epi32(_mm_set1_epi32((i32)bit << 16), sq), _mm_set1_epi32(lr)), _mm_set1_epi32(8192)),
-      14);
-  // (x e + 512 by one vpmaddwd, as jv_train()'s: x's lanes' high halves
-  // made 1 once for the four, e's 512)
-  const __m128i e4p = _mm_or_si128(_mm_and_si128(e4, _mm_set1_epi32(0xffff)), _mm_set1_epi32(512 << 16));
-  __m256i ve[4];
-  for (int k = 0; k < 4; k++) ve[k] = _mm256_permutevar8x32_epi32(_mm256_castsi128_si256(e4p), _mm256_set1_epi32(k));
-  const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), one = _mm256_set1_epi32(1 << 16);
-  for (int i = 0; i < JV_NIN; i += 8) {
-    const __m256i xv = _mm256_blend_epi16(_mm256_loadu_si256((const __m256i*)(x + i)), one, 0xAA);
-    for (int k = 0; k < 4; k++) {
-      __m256i u = _mm256_srai_epi32(_mm256_madd_epi16(xv, ve[k]), 10);
-      __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w[k] + i)), u);
-      _mm256_storeu_si256((__m256i*)(w[k] + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
-    }
-  }
-#else
-  for (int k = 0; k < 4; k++) jv_train<JV_NIN>(w[k], x, y[k], bit, lr);
-#endif
-}
 
 #ifdef PJPG_AVX2
 // A decision's 16 counters, as jv_fam::bit() reads and updates them: by
@@ -324,44 +226,6 @@ static INLINE void jv_wr16(u32* gbase, const i32* roff, u32* const* row, int n, 
     for (int i = 0; i < 16; i++) row[i][n] = o[i];
 }
 #endif
-
-// an APM (komla-jpeg's): 33 points a row, the probability interpolated
-// between the two about the stretch domain's d; a row's plain start the
-// identity (plain()), a primed one's (version 92) prior.inc's
-struct jv_apm {
-  u16* t;
-  u32 idx, wt;
-  static u16 plain(int j) {
-    u32 v = jv_squash((j - 16) * 128);
-    return (u16)(v < 65535 ? v : 65535);
-  }
-  // every row the plain one (made once, then copied: a small image's
-  // start is mostly such fills)
-  void Init(sz rows) {
-    t = (u16*)mem_alloc(rows * 33 * sizeof(u16));
-    if (!rows) return;
-    for (int j = 0; j < 33; j++) t[j] = plain(j);
-    for (sz i = 1; i < rows; i++) memcpy(t + i * 33, t, 33 * sizeof(u16));
-  }
-  void Quit() { mem_free(t), t = nullptr; }
-  INLINE u32 pp(i32 d, sz row) {
-    u32 dd = (u32)(q_clamp<i32>(d, -2047, 2047) + 2048);
-    u32 w = dd & 127;
-    idx = (u32)(row * 33 + (dd >> 7));
-    wt = w;
-    return ((u32)t[idx] * (128 - w) + (u32)t[idx + 1] * w) >> 7;
-  }
-  INLINE void upd(u32 bit, int rate) {
-    i32 target = bit ? 65535 : 0;
-    i32 w = (i32)wt;
-    u16& a = t[idx];
-    // (rounded, version 71)
-    const i32 h = 64 << rate;
-    a = (u16)((i32)a + ((((target - (i32)a) * (128 - w)) + h) >> (7 + rate)));
-    u16& b = t[idx + 1];
-    b = (u16)((i32)b + ((((target - (i32)b) * w) + h) >> (7 + rate)));
-  }
-};
 
 // (version 151) The value coders' closed forms: a decision's stretched
 // probability under a two-sided exponential distribution of centre mu and
@@ -457,25 +321,29 @@ struct jv_fam {
   u32* tab[16];      // the counter tables
   u32* row[16];      // the rows selected
   u32 *zrow, *gt;    // the distance counters (z's rows), the sign counters
-  i32 *W[4], *WF;    // the mixers' weights
+  // the mixers' weights and their covariances (kalman.inc), the first four's
+  // and the final one's
+  i32 *W[4], *WF;
+  i16 *P[4], *PF;
+  // a covariance's start by the decision's slot: its diagonal, and the
+  // trained one (prior.inc's jc_FAM: a slot's of the first four mixers, then
+  // those of the final one; null: the plain one)
+  i32 dg[16 * JV_NIN], dgf[16 * 8];
+  const i32* cst;
   // (version 148) where mvh, the fourth mixer's rows and the final one's by
   // the candidate's state (JV_MH x 16 rows of JV_NIN, then as many of 8:
   // hopen(), on the first decision that takes them), their start each the
   // fourth mixer's row of pin 0 (its eighth) and the final one's first row
-  // (wh3, whf: wire()'s, prime_w()'s)
+  // (wh3, whf: wire()'s, prime()'s); PH their covariances
   i32* WH;
+  i16* PH;
+  u32 nd;            // (km_tick()'s)
   bool mvh;
   i32 wh3[16 * JV_NIN], whf[16 * 8];
-  jv_apm A[3];
-  i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
-  sz ar0, ar1;       // the APMs'
-  i32* wb[3];        // (select()) the first three mixers' rows of slot 0, and the final one's
-  i32* wfb;
-  u16* ab[2];        // and the first two APMs'
-  i32 lr;            // the first mixers' rate now
-  i32 lr1, lrf1;     // it after the boost, and the final mixer's (rates(), boost())
-  bool rpr;          // a primed start's (rising halfway to the plain one's: tc_rise())
-  i32 lrb;           // its boost at the start (C::lrb; half that primed)
+  ks_pt* A[3];       // the SSEs' points
+  i32 *wb[3], *wfb;  // (select()) the first three mixers' rows of slot 0, and the final one's
+  i16 *pb[3], *pfb;  // and their covariances
+  ks_pt* ab[2];      // and the first two SSEs'
   u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
   // a large table's rows (kPackMin or more) placed from its start as the
   // coder first reaches them: row r of table i (bit i of pkm) at tab[i] +
@@ -682,13 +550,15 @@ struct jv_fam {
   // code's) are x[20..23], in a plane that has none of these inputs' own
   // (x[JV_NH], x[JV_NM], x[JV_NP], x[JV_NQ]). The two uses have weights of
   // their own: those of the plane's in the mixers, the other's meanwhile in
-  // zw (four a row, W[0]'s rows first), changed over by zmode()
-  bool zon;
+  // zw (four a row, W[0]'s rows first), changed over by zmode(), and there
+  // the covariances of the rows that have learnt (pon: some have) forget
+  // these inputs
+  bool zon, pon;
   const jzx* zx;
   i32* zw;
   static INLINE int psn() { return C::psn; }  // (value()'s scale)
   static constexpr bool HZX = jv_full<typename C::V>::zx;  // (the family's values have predictions: ed's, dc's)
-  static INLINE sz zrows() { return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16; }
+  static INLINE sz zrows() { return mix_rows(0) + mix_rows(1) + mix_rows(2) + mix_rows(3); }
   // a plane's forms, as it starts
   void forms(bool on) {
     TC_DUMP(rec('F', (int)on));
@@ -696,18 +566,36 @@ struct jv_fam {
   }
   void zmode(bool on) {
     if (!HZX || on == zon || !W[0]) return;
-    zon = on;
-    const sz n[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
+    zon = on, starts();
     i32* z = zw;
     for (int i = 0; i < 4; i++)
-      for (sz k = 0; k < n[i]; k++, z += 4)
+      for (sz k = 0; k < mix_rows(i); k++, z += 4) {
+        i32* const w = W[i] + k * JV_NIN + JV_NX;
+        i16* const p = P[i] + k * JV_NIN * JV_NIN;
         for (int j = 0; j < 4; j++) {
-          i32& w = W[i][k * JV_NIN + JV_NX + j];
-          const i32 v = w;
-          w = z[j], z[j] = v;
+          const i32 v = w[j];
+          w[j] = z[j], z[j] = v;
         }
+        if (!pon || !p[0]) continue;
+        for (int j = JV_NX; j < JV_NIN; j++) {
+          for (int a = 0; a < JV_NIN; a++) p[km_at<JV_NIN>(j, a)] = p[km_at<JV_NIN>(a, j)] = 0;
+          p[km_at<JV_NIN>(j, j)] = (i16)dg[(k & 15) * JV_NIN + (sz)j];
+        }
+      }
     for (int j = JV_NX; j < JV_NIN; j++) x[j] = 0;
   }
+  // the covariances' starts of the decision slots: the trained one's inputs
+  // from JV_NX on are the predictions'
+  static constexpr sz kCs = km_half(JV_NIN), kCf = km_half(8);
+  int cin() const { return HZX && zon ? JV_NIN : JV_NX; }
+  void starts() {
+    for (int n = 0; n < 16; n++) {
+      km_diag<JV_NIN, KM_Q1>(dg + n * JV_NIN, cst ? cst + (sz)n * kCs : nullptr, cin(), KM_P0);
+      km_diag<8, KM_Q2>(dgf + n * 8, cst ? cst + 16 * kCs + (sz)n * kCf : nullptr, 8, KM_PF);
+    }
+  }
+  // the rows of the first four mixers (3 the fourth), and of the final one
+  static constexpr sz mix_rows(int i) { return (sz)(i == 1 ? C::kM1 : i == 2 ? C::kM2 : i == 3 ? 16 : C::kM0) * 16; }
   i64 pinv;  // 2^32 / ps8, rounded up
   // the tail masses of the value's last few bounds (tail(): one decision's
   // bounds are mostly the last one's), cleared at each value
@@ -717,27 +605,25 @@ struct jv_fam {
                        PARAM = jv_full<typename C::V>::par, HDC = jv_full<typename C::V>::dc;
   u16 lp[16 * 16];  // P(0) of a mantissa bit below the FULL, by exponent and place
 #ifdef PJPG_DUMP
-  // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), L a
-  // boost(), M the variables of a value at make_select(), V a value() and
-  // what it is given)
+  // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), M the
+  // variables of a value at make_select(), V a value() and what it is given)
   tc_dump dump_;
 #endif
 
   void Init() {
     rc = nullptr, t = nullptr;
     dirm = nullptr, dirn = 0, pkm = 0;
-    for (int i = 0; i < 4; i++) W[i] = nullptr;
-    WF = nullptr, WH = nullptr, mvh = false;
-    for (int i = 0; i < 3; i++) A[i].t = nullptr;
+    for (int i = 0; i < 4; i++) W[i] = nullptr, P[i] = nullptr;
+    WF = WH = nullptr, PF = PH = nullptr, nd = 0, mvh = false, cst = nullptr;
+    for (int i = 0; i < 3; i++) A[i] = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
     hf = nullptr, hpc = 0;
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0, mdv = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
     pxl = nullptr, pxc = 0, pxd = pxi = 0;
     dry = meter = false, cost = 0;
-    zon = false, zx = nullptr, zw = nullptr;
-    rates(false), lrb = C::lrb;
-    ptab = patab = nullptr;
+    zon = pon = false, zx = nullptr, zw = nullptr;
+    ptab = pctab = patab = nullptr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
@@ -754,11 +640,15 @@ struct jv_fam {
 #ifdef PJPG_DUMP
     dump_.Quit();
 #endif
-    if (ENC && ptab) told(true), ptab = patab = nullptr;
-    for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
+    if (ENC && ptab) told(true), ptab = pctab = patab = nullptr;
+    for (int i = 0; i < 4; i++) {
+      mem_free(W[i]), W[i] = nullptr;
+      if (P[i]) tc_unmap(P[i], mix_rows(i) * sizeof(i16) * JV_NIN * JV_NIN), P[i] = nullptr;
+    }
     mem_free(WF), WF = nullptr, mem_free(WH), WH = nullptr, mem_free(zw), zw = nullptr;
-    for (int i = 0; i < 3; i++)
-      if (A[i].t) A[i].Quit();
+    if (PF) tc_unmap(PF, mix_rows(4) * sizeof(i16) * 64), PF = nullptr;
+    if (PH) tc_unmap(PH, kPH), PH = nullptr;
+    for (int i = 0; i < 3; i++) mem_free(A[i]), A[i] = nullptr;
     if (dirm) tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
   static i32* mixer(sz rows, int n, i32 init) {
@@ -786,15 +676,19 @@ struct jv_fam {
     }
     gtn = vg ? kGtN : 0, gtc = 0, gtb[0] = gtb[1] = 0, gts[0] = gts[1] = 0;
 #endif
-    W[0] = mixer((sz)C::kM0 * 16, JV_NIN, JV_WINIT);
-    W[1] = mixer((sz)C::kM1 * 16, JV_NIN, JV_WINIT);
-    W[2] = mixer((sz)C::kM2 * 16, JV_NIN, JV_WINIT);
-    W[3] = mixer(16 * 16, JV_NIN, JV_WINIT);
-    WF = mixer((sz)C::kM0 * 16, 8, JV_WFINIT);
+    // (a covariance's memory zeros, no page of it made before its row learns)
+    for (int i = 0; i < 4; i++) {
+      W[i] = mixer(mix_rows(i), JV_NIN, JV_WINIT);
+      P[i] = (i16*)tc_map(mix_rows(i) * sizeof(i16) * JV_NIN * JV_NIN, "a value family's mixer");
+    }
+    WF = mixer(mix_rows(4), 8, JV_WFINIT);
+    PF = (i16*)tc_map(mix_rows(4) * sizeof(i16) * 64, "a value family's final mixer");
     if (HZX) zw = mixer(zrows(), 4, 0);
-    zon = false;
-    // (the final mixer's unused inputs are zeros: their weights never move)
-    for (int k = 0; k < 3; k++) A[k].Init(apm_rows(k));
+    zon = pon = false, cst = nullptr, starts();
+    for (int k = 0; k < 3; k++) {
+      const sz n = sse_rows(k) * KS_N * sizeof(ks_pt);
+      A[k] = (ks_pt*)mem_alloc(n), memset((void*)A[k], 0, n);
+    }
     hzero();
     whsnap();
   }
@@ -806,15 +700,17 @@ struct jv_fam {
   // (version 148) the rows by the candidate's state, made as the first
   // decision takes them: an archive without a plane whose blocks repeat
   // never takes their 0.35 MB a family
+  static constexpr sz kPH = (sz)JV_MH * 16 * (JV_NIN * JV_NIN + 64) * sizeof(i16);
   NOINLINE void hopen() {
     WH = (i32*)mem_alloc((sz)JV_MH * 16 * (JV_NIN + 8) * sizeof(i32));
+    PH = (i16*)tc_map(kPH, "a value family's mixer");
     for (int j = 0; j < JV_MH; j++) {
       memcpy(WH + (sz)j * 16 * JV_NIN, wh3, sizeof wh3);
       memcpy(WH + (sz)JV_MH * 16 * JV_NIN + (sz)j * 16 * 8, whf, sizeof whf);
     }
   }
-  // the APMs' rows: a0's and a1's contexts' 16 each, the third's 32 x 16
-  static sz apm_rows(int k) { return (sz)(k == 0 ? C::kS0 : k == 1 ? C::kS1 : 32) * 16; }
+  // the SSEs' rows: a0's and a1's contexts' 16 each, the third's 32 x 16
+  static constexpr sz sse_rows(int k) { return (sz)(k == 0 ? C::kS0 : k == 1 ? C::kS1 : 32) * 16; }
   // (version 83) the histogram's input's weights at the start, in the four
   // first mixers: 0 (its input at the start is noise: 8192, the other
   // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0);
@@ -824,88 +720,75 @@ struct jv_fam {
   // of mma.jpg); (version 146) the few-count prefix counters' 0 (before,
   // x[JV_NQ] 0: its weights never count)
   void hzero() {
-    const sz r[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
     for (int i = 0; i < 4; i++)
-      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM, W[i][k * JV_NIN + JV_NQ] = 0;
+      for (sz k = 0; k < mix_rows(i); k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM, W[i][k * JV_NIN + JV_NQ] = 0;
   }
-  // the trained start (prior.inc), in the four mixers and the final one:
-  // each row its own weights (the main set's);
-  // its rates, and half the boost. (A family without them, the other set's
-  // too: the rates.)
-  void prime(PriorRef<i32> p) {
+  // the trained start (prior.inc), in the four mixers and the final one: each
+  // row its own weights, Q16, the covariances by the decision's slot (the main
+  // set's, and ls's); the SSEs' points. (A family without them, the other
+  // set's: the plain one.)
+  void prime(PriorRef<i32> p, PriorRef<i32> c) {
     TC_DUMP(rec('P'));
-    if (p.p) prime_w(p);
-    rates(true);
-  }
-  // (version 92) the APMs' trained start (prior.inc's ja_FAM: every row of
-  // the three in order, 33 points each), the main set's; a family without
-  // it keeps the plain start
-  static constexpr sz prior_an() { return (apm_rows(0) + apm_rows(1) + apm_rows(2)) * 33; }
-  template <class T>
-  void prime_apm(PriorRef<T> p) {
     if (!p.p) return;
-    if (p.n != prior_an()) err_raise("internal: %s's APM start in prior.inc is not its APMs'", C::name());
-    const T* q = p.p;
-    for (int k = 0; k < 3; q += apm_rows(k++) * 33)
-      for (sz i = 0; i < apm_rows(k) * 33; i++) A[k].t[i] = (u16)q[i];
-  }
-  static constexpr sz prior_n() {
-    return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16 * JV_NIN + (sz)C::kM0 * 16 * 8;
-  }
-  void prime_w(PriorRef<i32> p) {
-    const sz r[5] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16, (sz)C::kM0};
-    if (p.n != prior_n())
+    if (p.n != prior_n() || c.n != prior_cn())
       err_raise("internal: %s's start weights in prior.inc are not its mixers'", C::name());
     const i32* q = p.p;
     for (int i = 0; i < 5; i++) {
-      i32* w = i < 4 ? W[i] : WF;
-      const sz n = r[i] * 16 * (sz)(i < 4 ? JV_NIN : 8);  // (each context's 16 rows)
-      memcpy(w, q, sizeof(i32) * n), q += n;
+      i32* const w = i < 4 ? W[i] : WF;
+      const sz n = mix_rows(i) * (sz)(i < 4 ? JV_NIN : 8);
+      for (sz k = 0; k < n; k++) w[k] = q[k] * 256;
+      q += n;
     }
+    cst = c.p, starts();
     // (version 151) x[20..23]'s weights learnt are the predictions'
     // (zmode())
     i32* z = zw;
     for (int i = 0; i < 4 && HZX; i++)
-      for (sz k = 0; k < r[i] * 16; k++, z += 4) memcpy(z, W[i] + k * JV_NIN + JV_NX, 4 * sizeof(i32));
+      for (sz k = 0; k < mix_rows(i); k++, z += 4) memcpy(z, W[i] + k * JV_NIN + JV_NX, 4 * sizeof(i32));
     hzero();
     whsnap();
-    lrb = C::lrb / 2;
   }
-  // the rates: a primed start's (C::lrp, lrfp), or the plain one's (C::lr,
-  // lrf: rise()'s aim)
-  void rates(bool primed) {
-    lr = lr1 = primed ? C::lrp : C::lr;
-    lrf1 = primed ? C::lrfp : C::lrf;
-    rpr = primed;
+  static constexpr sz prior_n() {
+    return (mix_rows(0) + mix_rows(1) + mix_rows(2) + mix_rows(3)) * JV_NIN + mix_rows(4) * 8;
   }
-  // (pjpg p, ptab.inc) the start's values, of the mixers told to table m, of
-  // the APMs to table a, as the model starts and, by Quit(), as it ends (the
-  // predictions' weights in their places: zmode())
-  PriorTab *ptab, *patab;
-  void learn(PriorTab* m, PriorTab* a) {
-    if (prior_train->learn) ptab = m, patab = a, told(false);
+  static constexpr sz prior_cn() { return 16 * (kCs + kCf); }
+  // (version 92) the SSEs' trained start (prior.inc's ja_FAM: every point of
+  // the three in order, two values each), the main set's; a family without
+  // it keeps the plain start
+  static constexpr sz prior_an() { return (sse_rows(0) + sse_rows(1) + sse_rows(2)) * KS_N * 2; }
+  template <class U>
+  void prime_sse(PriorRef<U> p) {
+    if (!p.p) return;
+    if (p.n != prior_an()) err_raise("internal: %s's SSE start in prior.inc is not its SSEs'", C::name());
+    const U* q = p.p;
+    for (int k = 0; k < 3; k++)
+      for (sz i = 0; i < sse_rows(k) * KS_N; i++, q += 2) A[k][i] = ks_start((int)(i % KS_N), (u32)q[0], (u32)q[1]);
+  }
+  // (pjpg p, ptab.inc) the start's values, of the mixers told to tables m
+  // and c, of the SSEs to table a, as the model starts and, by Quit(), as it
+  // ends (the predictions' weights in their places: zmode())
+  PriorTab *ptab, *pctab, *patab;
+  void learn(PriorTab* m, PriorTab* c, PriorTab* a) {
+    if (prior_train->learn) ptab = m, pctab = c, patab = a, told(false);
   }
   NOINLINE void told(bool end) {
     constexpr bool TM = jv_full<typename C::V>::tm;
-    const PriorSec s[5] = {{(sz)C::kM0 * 16, JV_NIN, 16, TM}, {(sz)C::kM1 * 16, JV_NIN, 16, TM}, {(sz)C::kM2 * 16, JV_NIN, 16, TM}, {16 * 16, JV_NIN, 16, false}, {(sz)C::kM0 * 16, 8, 16, TM}};
-    const PriorSec as[3] = {{apm_rows(0), 33, 0, false}, {apm_rows(1), 33, 0, false}, {apm_rows(2), 33, 0, false}};
-    const i32* const w[5] = {W[0], W[1], W[2], W[3], WF};
-    const u16* const aw[3] = {A[0].t, A[1].t, A[2].t};
     zmode(true);
     prior_train->g.lock();
-    if (end) ptab->add(w, prior_train->kept), patab->add(aw, prior_train->kept);
-    else ptab->begin(s, w, 5), patab->begin(as, aw, 3);
+    if (end) {
+      auto slot = [](sz k) { return k & 15; };
+      for (int i = 0; i < 4; i++) prior_rows<JV_NIN, KM_Q1>(ptab, pctab, (sz)i, W[i], P[i], dg, 0, slot);
+      prior_rows<8, KM_Q2>(ptab, pctab, 4, WF, PF, dgf, 1, slot);
+    } else {
+      const PriorSec s[5] = {{mix_rows(0), JV_NIN, 16, TM}, {mix_rows(1), JV_NIN, 16, TM}, {mix_rows(2), JV_NIN, 16, TM}, {mix_rows(3), JV_NIN, 16, false}, {mix_rows(4), 8, 16, TM}};
+      const i32* const w[5] = {W[0], W[1], W[2], W[3], WF};
+      ptab->begin(s, w, 5);
+      prior_cov<JV_NIN>(pctab, 16, dg, dgf);
+    }
+    const sz an[3] = {sse_rows(0) * KS_N, sse_rows(1) * KS_N, sse_rows(2) * KS_N};
+    prior_points(patab, A, an, 3, end);
     prior_train->g.unlock();
     zmode(false);
-  }
-  // the first mixers' rate: lr, and lrb more at the start, falling to none
-  // over the first 4000 blocks; a primed start's rates rising halfway to
-  // the plain one's, or all the way in a part that takes the one before as
-  // context (full: tc_rise())
-  void boost(u64 blocks, bool full) {
-    TC_DUMP(rec('L', (i64)blocks, (i64)full));
-    if (rpr && blocks > TC_RISE0) lr1 = tc_rise(C::lrp, C::lr, blocks, full), lrf1 = tc_rise(C::lrfp, C::lrf, blocks, full);
-    lr = lr1 + (blocks < 4000 ? (i32)((u64)lrb * (4000 - blocks) / 4000) : 0);
   }
 
   // the contexts of a value from its variables
@@ -984,52 +867,32 @@ struct jv_fam {
     }
     zrow = C::Z(t) + (sz)X.z * 24 * 16;
     gt = C::G(t);
-    wm[0] = X.m[0] * 16, wm[1] = X.m[1] * 16, wm[2] = X.m[2] * 16;
-    ar0 = (sz)X.s[0] * 16, ar1 = (sz)X.s[1] * 16;
-    for (int k = 0; k < 3; k++) wb[k] = W[k] + (sz)wm[k] * JV_NIN;
-    wfb = WF + (sz)wm[0] * 8;
-    ab[0] = A[0].t + ar0 * 33, ab[1] = A[1].t + ar1 * 33;
+    for (int k = 0; k < 3; k++) wb[k] = W[k] + (sz)X.m[k] * 16 * JV_NIN, pb[k] = P[k] + (sz)X.m[k] * 16 * JV_NIN * JV_NIN;
+    wfb = WF + (sz)X.m[0] * 16 * 8, pfb = PF + (sz)X.m[0] * 16 * 64;
+    for (int k = 0; k < 2; k++) ab[k] = A[k] + (sz)X.s[k] * 16 * KS_N;
   }
 
 
   // --- one decision of slot n, of class K (0 a zero, 1 the sign, 2 an
   // exponent bit, 3 a mantissa bit): P(1) from the inputs, coded, learnt.
-  // By the class (version 71; C::lkz ...): the first mixers' rate and the
-  // final one's, 16ths of lr and lrf1; the APMs' rate; the output's
-  // weights, 16ths, of the final mixer and the first two APMs, the third
-  // APM's 16 less theirs (none below 0)
+  // By the class (version 71): the output's weights, 16ths, of the final
+  // mixer and the first two SSEs (C::bz0 ...), the third SSE's 16 less
+  // theirs (none below 0)
   // (version 151) Z: value_t()'s
   template <int K, int Z = 0>
   INLINE u32 bit(int n, u32 b) {
-    const int LK = K == 0 ? C::lkz : K == 1 ? C::lks : K == 2 ? C::lke : C::lkm;
-    const int FK = K == 0 ? C::fkz : K == 1 ? C::fks : K == 2 ? C::fke : C::fkm;
-    const int AR = K == 0 ? C::arz : K == 1 ? C::ars : K == 2 ? C::are : C::arm;
     const int B0 = K == 0 ? C::bz0 : K == 1 ? C::bs0 : K == 2 ? C::be0 : C::bm0;
     const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
     const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
     const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
-    // (the mixers' updates multiply by vpmaddwd, exact where the inputs and
-    // the steps are within 16 bits: the inputs are stretches (i16), y[] of
-    // jv_dot4() within 2047; a step e = (err lr + 2^13) >> 14 with |err| at
-    // most 2^16 is within 4 lr, the rate at most the larger of the plain
-    // and primed ones plus the boost: rates(), boost(); the tuning builds'
-    // are read as they run: a trial of rates beyond that would code nonsense)
-#ifndef PJ_TUNING
-    static_assert(4 * ((((C::lr > C::lrp ? C::lr : C::lrp) + C::lrb) * LK) >> 4) < 32768 &&
-                      4 * (((C::lrf > C::lrfp ? C::lrf : C::lrfp) * (FK > 16 ? FK : 16)) >> 4) < 32768,
-                  "jv_fam: a mixer's step beyond 16 bits");
-#endif
-    // the three APMs' cells of slot n (33 of 2 bytes, two or three lines),
-    // fetched as the decision starts: the cell its d picks is read at the
-    // end of the chain from the counters through the mixers (A10
-    // decompressed 1.2 % faster, a 4:4:4 photograph at quality 90 2 %)
-    {
-      const char* const a0 = (const char*)(ab[0] + (sz)n * 33);
-      const char* const a1 = (const char*)(ab[1] + (sz)n * 33);
-      const char* const a2 = (const char*)(A[2].t + ((sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n) * 33);
-      __builtin_prefetch(a0), __builtin_prefetch(a0 + 65);
-      __builtin_prefetch(a1), __builtin_prefetch(a1 + 65);
-      __builtin_prefetch(a2), __builtin_prefetch(a2 + 65);
+    // the three SSEs' rows of slot n (17 points of 8 bytes, three lines),
+    // fetched as the decision starts: the points its d picks are read at the
+    // end of the chain from the counters through the mixers
+    ks_pt* const ar[3] = {ab[0] + (sz)n * KS_N, ab[1] + (sz)n * KS_N,
+                          A[2] + ((sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n) * KS_N};
+    for (int k = 0; k < 3; k++) {
+      const char* const a = (const char*)ar[k];
+      __builtin_prefetch(a), __builtin_prefetch(a + 64), __builtin_prefetch(a + 135);
     }
 #ifdef PJPG_AVX2
     gtc++;
@@ -1061,6 +924,7 @@ struct jv_fam {
     const sz nx = (sz)n * JV_NIN;
     i32* w3 = W[3] + (sz)(s3 * 16) * JV_NIN + nx;
     i32* wf = wfb + (sz)n * 8;
+    i16 *pf = pfb + (sz)n * 64, *p3 = P[3] + ((sz)s3 * 16 + (sz)n) * JV_NIN * JV_NIN;
     // (version 148) the candidate's state picks the fourth mixer's row and
     // the final one's (the drawn set 1.1 % smaller, mma.jpg 0.5 %)
     if (mvh && (mexp >= 0 || mdv)) {
@@ -1072,40 +936,19 @@ struct jv_fam {
         h = 7 + mdv;
       h = h * 15 + mb / 5;
       if (!WH) hopen();
-      w3 = WH + (sz)h * 16 * JV_NIN + nx, wf = WH + (sz)JV_MH * 16 * JV_NIN + ((sz)h * 16 + (sz)n) * 8;
+      const sz hr = (sz)h * 16 + (sz)n;
+      w3 = WH + hr * JV_NIN, wf = WH + (sz)JV_MH * 16 * JV_NIN + hr * 8;
+      p3 = PH + hr * JV_NIN * JV_NIN, pf = PH + (sz)JV_MH * 16 * JV_NIN * JV_NIN + hr * 64;
     }
     i32* const wk[4] = {wb[0] + nx, wb[1] + nx, wb[2] + nx, w3};
     alignas(32) i32 y[8];
-    jv_dot4(wk, x, y);
+    km_dots<JV_NIN, 4>(wk, x, y);
     y[4] = 256, y[5] = y[6] = y[7] = 0;
-#ifdef PJPG_AVX2
-    // (jv_dot<8>() a product at a time: on the way to the coder, sooner
-    // than in lanes; the inputs past y[4] are 0)
-    i32 df = q_clamp<i32>((((wf[0] * y[0]) >> 4) + ((wf[1] * y[1]) >> 4) + ((wf[2] * y[2]) >> 4) + ((wf[3] * y[3]) >> 4) +
-                           ((wf[4] * 256) >> 4)) >> 12, -2047, 2047);
-#else
-    i32 df = jv_dot<8>(wf, y);
-#endif
-    u32 p0 = jv_squash(df);
-#ifdef PJPG_AVX2
-    // the three APMs (jv_apm::pp() and upd()): one d, so one point and
-    // weight; each APM's two cells by one 32-bit load, the low half the
-    // point's (here, on the way to the coder, one at a time: lanes would
-    // take longer; their updates below in lanes)
-    const u32 add = (u32)(q_clamp<i32>(df, -2047, 2047) + 2048), aw = add & 127;
-    u16* const ac0 = ab[0] + (sz)n * 33 + (add >> 7);
-    u16* const ac1 = ab[1] + (sz)n * 33 + (add >> 7);
-    u16* const ac2 = A[2].t + ((sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n) * 33 + (add >> 7);
-    alignas(16) u32 av[4];
-    memcpy(av, ac0, 4), memcpy(av + 1, ac1, 4), memcpy(av + 2, ac2, 4), av[3] = 0;
-    auto ip = [aw](u32 v) { return ((v & 0xffff) * (128 - aw) + (v >> 16) * aw) >> 7; };
-    u32 pa = ip(av[0]), pc = ip(av[1]), pd = ip(av[2]);
-#else
-    u32 pa = A[0].pp(df, ar0 + (sz)n);
-    u32 pc = A[1].pp(df, ar1 + (sz)n);
-    u32 pd = A[2].pp(df, (sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n);
-#endif
-    u32 p = jv_clamp_p(((u32)B0 * p0 + (u32)B1 * pa + (u32)B2 * pc + (u32)B3 * pd + 8) >> 4);
+    const i32 df = km_dot1<5>(wf, y);
+    const u32 p0 = pj_sq16[df + 2048];
+    ks_pred s[3];
+    for (int k = 0; k < 3; k++) s[k].pp(ar[k], df);
+    const u32 p = jv_clamp_p(((u32)B0 * p0 + (u32)B1 * s[0].p + (u32)B2 * s[1].p + (u32)B3 * s[2].p + 8) >> 4);
     // the coder takes P(0) in 15 bits
     u32 f = (65536 - p) >> 1;
     if (!dry) {
@@ -1130,39 +973,11 @@ struct jv_fam {
     for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
 #endif
     jv_upd(*dc, dcx, b, (u32)C::limz);
-#ifdef PJPG_AVX2
-    if (vg)
-      jv_train4<true>(wk, x, y, b, (lr * LK) >> 4);
-    else
-      jv_train4<false>(wk, x, y, b, (lr * LK) >> 4);
-#else
-    jv_train4(wk, x, y, b, (lr * LK) >> 4);
-#endif
-    // (a class's 0 leaves the final mixer as it is: its weights within
-    // the bounds, an update of step 0 changes none)
-    // (pjpg p: learnt at its rate, where a class's 0 leaves it as it starts)
-    const int fk = ENC && prior_train && prior_train->learn ? 16 : FK;
-    if (fk) jv_train<8>(wf, y, df, b, (lrf1 * fk) >> 4);
-#ifdef PJPG_AVX2
-    {
-      // (the two cells' values in lanes 0 to 2 and 4 to 6, their weights)
-      const __m128i a4 = _mm_load_si128((const __m128i*)av);
-      const __m256i a8 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_and_si128(a4, _mm_set1_epi32(0xffff))),
-                                                 _mm_srli_epi32(a4, 16), 1);
-      const __m256i w8 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_set1_epi32(128 - (i32)aw)),
-                                                 _mm_set1_epi32((i32)aw), 1);
-      const __m256i d = _mm256_mullo_epi32(_mm256_sub_epi32(_mm256_set1_epi32(b ? 65535 : 0), a8), w8);
-      const __m256i na = _mm256_add_epi32(a8, _mm256_srai_epi32(_mm256_add_epi32(d, _mm256_set1_epi32(64 << AR)), 7 + AR));
-      const __m128i nv = _mm_or_si128(_mm_and_si128(_mm256_castsi256_si128(na), _mm_set1_epi32(0xffff)),
-                                      _mm_slli_epi32(_mm256_extracti128_si256(na, 1), 16));
-      _mm_store_si128((__m128i*)av, nv);
-      memcpy(ac0, av, 4), memcpy(ac1, av + 1, 4), memcpy(ac2, av + 2, 4);
-    }
-#else
-    A[0].upd(b, AR);
-    A[1].upd(b, AR);
-    A[2].upd(b, AR);
-#endif
+    // the first mixers' rows, each from its own error and the final mixer's
+    i16* const pk[4] = {pb[0] + nx * JV_NIN, pb[1] + nx * JV_NIN, pb[2] + nx * JV_NIN, p3};
+    const km_start st = {dg + nx, dgf + n * 8, cst ? cst + (sz)n * kCs : nullptr, cst ? cst + 16 * kCs + (sz)n * kCf : nullptr, cin()};
+    if (UNLIKELY((km_learn<JV_NIN, 4>(b, p0, wk, pk, x, wf, pf, y, st, C::kg, C::ke, C::kf, nd)))) pon = true;
+    for (int k = 0; k < 3; k++) s[k].upd(b, p, C::sg, C::se);
     mupd(b);
     if (pxl) pxupd(b);
     return b;

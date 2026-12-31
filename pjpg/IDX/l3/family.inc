@@ -7,7 +7,7 @@
     MOD/l3/<family>_h.inc.  Edit this file and the .idx, not MOD/;
     ../../mk.sh regenerates both.
 
-    `_A`-`_E`, `_H`-`_L` are the ten counters, `_S` and `_F` the two APMs,
+    `_A`-`_E`, `_H`-`_L` are the ten counters, `_SA`, `_S` and `_F` the SSEs,
     `_W`, `_W2` and `_W3` the three mixers (selected by indices m, w and
     s) and `_WF` the one that mixes them (by node and the state of
     code()'s hint), `_MT` and `_WM` the mantissa plane and its mixer, `_G`
@@ -34,20 +34,14 @@ Table( cm_cnt2, %M%J, tc_rows(%M%j_Volume, %M%hJ) * H_%F%_ND );
 Table( cm_cnt2, %M%K, tc_rows(%M%k_Volume, %M%hK) * H_%F%_ND );
 Table( cm_cnt2, %M%L, tc_rows(%M%l_Volume, %M%hL) * H_%F%_ND );
 Table( cm_cnt, %M%MT, tc_rows(%M%t_Volume, %M%hT) * H_%F%_MND );
-Table( i16,    %M%S, tc_rows(%M%s_Volume, %M%hS) * H_%F%_ND * cm_apm_q(%M%qs) );
-Table( u8,     %M%SC, tc_rows(%M%s_Volume, %M%hS) * H_%F%_ND * cm_apm_q(%M%qs) );
-Table( i16,    %M%F, tc_rows(%M%f_Volume, %M%hF) * H_%F%_ND * cm_apm_q(%M%qf) );
-Table( u8,     %M%FC, tc_rows(%M%f_Volume, %M%hF) * H_%F%_ND * cm_apm_q(%M%qf) );
+Table( ks_pt,  %M%SA, tc_rows(%M%s_Volume, %M%hS) * H_%F%_ND * KS_N );
+Table( ks_pt,  %M%S, tc_rows(%M%s_Volume, %M%hS) * H_%F%_ND * KS_N );
+Table( ks_pt,  %M%F, tc_rows(%M%f_Volume, %M%hF) * H_%F%_ND * KS_N );
 Table( i32,    %M%W, tc_rows(%M%m_Volume, %M%hM) * H_%F%_ND * TC_MIXN );
-Table( u8,     %M%WC, tc_rows(%M%m_Volume, %M%hM) * H_%F%_ND );
-Table( i32,    %M%WM, tc_rows(%M%n_Volume, %M%hN) * H_%F%_MND * 3 );
-Table( u8,     %M%WMC, tc_rows(%M%n_Volume, %M%hN) * H_%F%_MND );
+Table( i32,    %M%WM, tc_rows(%M%n_Volume, %M%hN) * H_%F%_MND * 8 );
 Table( i32,    %M%W2, %M%w_Volume * H_%F%_ND * TC_MIXN );
-Table( u8,     %M%W2C, %M%w_Volume * H_%F%_ND );
 Table( i32,    %M%W3, tc_rows(%M%s_Volume, %M%hS) * H_%F%_ND * TC_MIXN );
-Table( u8,     %M%W3C, tc_rows(%M%s_Volume, %M%hS) * H_%F%_ND );
-Table( i32,    %M%WF, H_%F%_ND * 5 * 4 );
-Table( u8,     %M%WFC, H_%F%_ND * 5 );
+Table( i32,    %M%WF, H_%F%_ND * 5 * 8 );
 Table( cm_cnt, %M%G, %M%g_Volume * H_%F%_NG );
 
 // the family's configuration class (famcfg.inc): the level's shape, as

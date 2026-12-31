@@ -53,6 +53,8 @@ namespace pjpg_fw {
 }
 #include "../cm.inc"
 #include "../mapping.inc"
+#include "../kalman.inc"
+#include "../acnt.inc"
 #include "../ptab.inc"
 #include "../fam.inc"
 #include "../bm.inc"
@@ -99,8 +101,8 @@ int hint_state(const char*& p, const char* e) {
 // archive (zero, as tc_table maps them), the hint's counters made at once
 // (code() makes them at its first hint, zero too); the family of bytes by
 // its own class (bm.inc), as tc_fam_of picks it
-template <class C, class P>
-void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
+template <class C, class P, class Q>
+void replay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior) {
   typedef typename tc_fam_of<0, C>::type F;
   static const int any = 0;  // (prpa only set: what bitm() asks of it)
   F* f = nullptr;              // the family (the last stream's), on zeroed pages
@@ -131,13 +133,11 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
         case 'P':  // (archive version 29 on: the trained start, prior.inc)
-          f->prime(prior_ref(prior));
+          if (tc_dump_get(p, e))
+            f->prime(prior_ref(prior), prior_ref(cprior));
+          else  // (the plain one)
+            f->prime(prior_ref(nullptr), prior_ref(nullptr));
           break;
-        case 'L': {  // (its rates rising: the blocks coded, and all the way or not)
-          const u64 b = (u64)tc_dump_get(p, e);
-          f->rise(b, tc_dump_get(p, e) != 0);
-          break;
-        }
         case 'M': {
           int* v = reinterpret_cast<int*>(&D);
           for (size_t k = 0; k < sizeof D / sizeof(int); k++) v[k] = (int)tc_dump_get(p, e);
@@ -154,7 +154,7 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
             f->size_class((int)(c & 255), false, (int)(c >> 8));
           else
             f->size_class((int)c);
-          f->reserve(~(sz)0 >> 1, true);  // (as for a long run of bytes: its pages made at once)
+          if constexpr (C::ND == 256) f->reserve(~(sz)0 >> 1, true);  // (as for a long run of bytes: its pages made at once)
           break;
         }
         case 'B': {
@@ -190,9 +190,9 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
 }
 
 // A value family's dumps (jfam.inc), as JModel codes them: its tables
-// mapped fresh at each archive, its mixers and APMs made anew
-template <class C, class P, class A>
-void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior) {
+// mapped fresh at each archive, its mixers and SSEs made anew
+template <class C, class P, class Q, class A>
+void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior, const A& aprior) {
   typedef jv_fam<0, C> F;
   F* f = nullptr;
   typename C::T* t = nullptr;
@@ -219,17 +219,12 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
         case 'P':
-          f->prime(prior_ref(prior)), f->prime_apm(prior_ref(aprior));
+          f->prime(prior_ref(prior), prior_ref(cprior)), f->prime_sse(prior_ref(aprior));
           break;
         case 'C': {
           i64 b = tc_dump_get(p, e);
           if (b < 1 || b > 31) err_raise("a cap of %" PRId64 " bits in a dump", b);
           f->cap((int)b);
-          break;
-        }
-        case 'L': {
-          const u64 b = (u64)tc_dump_get(p, e);
-          f->boost(b, tc_dump_get(p, e) != 0);
           break;
         }
         case 'M': {
@@ -283,8 +278,8 @@ struct Replay : tc_rc<0> {
     if (!setjmp(t.jb)) {
       err_push(t);
       rc_Init();
-#define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
-#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, ja_##F) :
+#define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, jc_##F) :
+#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, jc_##F, ja_##F) :
       PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
 #undef FT_VFAM

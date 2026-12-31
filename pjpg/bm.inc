@@ -3,37 +3,40 @@
 // and bin.idx's contexts and parameters (IDX/l3/bin.idx through famcfg.inc),
 // built for what a byte costs in memory reads and instructions:
 //
-//  - each counter is 32 bits: P(0) in 16 bits, its count in 8 and a fast
-//    probability Q in 8 (bm_upd), and a context's counters for the 15 nodes
-//    of a nibble are one slot of 64 bytes, one cache line: the first
-//    nibble's slot by the context (run 0), the second's by the context and
-//    the first nibble (runs 1-16);
+//  - each counter is 32 bits: P(0) in 16 bits and its count in 8 (bm_upd),
+//    and a context's counters for the 15 nodes of a nibble are one slot of
+//    64 bytes, one cache line: the first nibble's slot by the context (run
+//    0), the second's by the context and the first nibble (runs 1-16);
+//  - seven of the ten tables have a cell of coder0i's counter (acnt.inc) by
+//    each counter too, which learns its rate and its weight: four contexts
+//    (kAcT) give the mixers both, three only the cell's (kAcX). (The other
+//    three, orders 2, 5 and 6 of mostly few bytes each, lost by it);
 //  - a table whose index has few contexts has a slot for each context and
 //    run (17 a context, direct); the others hash a context to a page of 64
 //    slots, as many pages as the input's size class asks, and its runs to
 //    17 slots in a row there (one page, one TLB entry, for a byte), and a
 //    slot's place 0 holds the tag of the context and run it holds: another
 //    one takes it over, from zero;
-//  - the mixers' inputs: the ten counters' P stretched, the Q of the four
-//    with the slowest rates, the match model's prediction and the bias,
-//    16 in all, so that a mixer's row is a cache line; three mixers (by
+//  - the mixers' inputs: the ten tables' P stretched, four more of the
+//    cells', the match model's prediction and the bias, 16 in all, so that
+//    a mixer's row is a cache line; three mixers (by
 //    the m, w and s indices; on noise, the third by t) and a final one
-//    (by node), in 32-bit arithmetic: each product shifted by 4 before the
-//    sum, a weight's step the input times the error (by 2^6) by 2^10, a
-//    weight in +-2^20;
-//  - the APM by f, refining the final probability by the final mixer's
-//    output, in rows of up to 16 points, each point its refinement and
-//    count side by side, a row a cache line;
-//  - the mixers learn only from final errors over kTSkip, the counters
-//    from those over kCSkip: most bits of data that the model foresees well
-//    cost neither (and the archive is the smaller for it);
+//    (by node), kalman.inc's; a covariance (512 bytes) for each row of the
+//    first two, and for the third, 4.2 million rows, 65,536 that they
+//    share (2 GB for one each: book1, wcc386 and three more the same size
+//    to 0.01 %);
+//  - an SSE by f, refining the final probability by the final mixer's
+//    output;
+//  - the mixers and the SSE learn only from final errors over kTSkip, the
+//    counters from those over kCSkip: most bits of data that the model
+//    foresees well cost neither;
 //  - while a node is coded, the rows of its children are fetched, and at
 //    the first nibble's last level the second nibble's slots (coding, those
 //    of the child the bit leads to; decoding, of both); and the inputs of
 //    the child (decoding, of both children) are made, so that they do not
 //    wait for the bit.
 //
-// Each row of a mixer or the APM is by its context and the node's place in
+// Each row of a mixer or the SSE is by its context and the node's place in
 // the context's 256 (npos(): the first nibble's 15 nodes, then each
 // subtree's 15), so that a byte reads two runs of a context's rows.
 //
@@ -44,24 +47,21 @@
 namespace pjpg_fw {
 
 //  A counter: P(0) in bits 0-15, the count in 16-23 (0: not yet updated,
-//  P and Q then 1/2), Q in 24-31
+//  P then 1/2)
 static INLINE int bm_p(u32 v) {
-  if(!(v >> 16 & 255))
+  if(!(v >> 16))
     return CM_PHALF;
   const int p = (int)(v & 0xFFFF) >> (CM_CBITS - CM_PBITS);
   return p < 1 ? 1 : p;
 }
-static INLINE int bm_q(u32 v) { return v >> 16 & 255 ? (int)(v >> 24) * 16 + 8 : CM_PHALF; }
-//  (as cm_cnt2::upd, with Q moving 1/8 of the way, rounded: it stays in
-//  3-252)
+//  (as cm_cnt2::upd)
 static INLINE u32 bm_upd(u32 v, int bit, int lim, int mw) {
-  int t = (int)(v >> 16 & 255);
-  int cur = t ? (int)(v & 0xFFFF) : CM_CONE / 2, cq = t ? (int)(v >> 24) : 128;
+  int t = (int)(v >> 16);
+  int cur = t ? (int)(v & 0xFFFF) : CM_CONE / 2;
   const int target = bit ? mw : CM_CONE - 1 - mw;
   t += t < lim;
   cur += ((target - cur) * cm_rec[t]) >> CM_CBITS;
-  cq += ((bit ? 0 : 255) - cq + 4) >> 3;
-  return (u32)cur | (u32)t << 16 | (u32)cq << 24;
+  return (u32)cur | (u32)t << 16;
 }
 
 //  A page's first access a write: a read first maps the zero page, and
@@ -89,91 +89,40 @@ static INLINE void bm_claim(u32 *s, u32 t) {
   s[0] = t;
 }
 
-//  An APM in rows of BM_AQ points (64 bytes): cm_apm's arithmetic, each
-//  point's refinement (i16) and count (bits 16-23) in one word
-constexpr int BM_AQ = 16;
-struct bm_apm {
-  u32 *__restrict e;
-  int q, idx, bkt;
-  u16 ident[BM_AQ];
-  void init(u32 *tab, int qq) {
-    e = tab;
-    q = qq < 3 ? 3 : qq > BM_AQ ? BM_AQ : qq;
-    idx = bkt = 0;
-    for(int j = 0; j < q; j++)
-      ident[j] = (u16)cm_squash(j * 4096 / (q - 1) - CM_STMAX - 1);
-  }
-  //  (by the stretched probability st, in +-CM_STMAX)
-  INLINE int pp(int st, u32 row) {
-    const int s = st + CM_STMAX;
-    const int pos = s * (q - 1);
-    const int w = (pos & 4095) >> 5;
-    bkt = pos >> 12;
-    idx = (int)(row * (u32)BM_AQ) + bkt;
-    const int t0 = (i16)(u16)e[idx], t1 = (i16)(u16)e[idx + 1];
-    return (((int)ident[bkt] + t0) * (128 - w) + ((int)ident[bkt + 1] + t1) * w) >> 7;
-  }
-  INLINE void upd1(int i, int b, int g, int lim) {
-    const u32 x = e[i];
-    const int k = (int)(x >> 16);
-    int v = (int)ident[b] + (i16)(u16)x;
-    v += ((g - v) * cm_arec[k]) >> 16;
-    e[i] = (u32)(u16)(i16)(v - (int)ident[b]) | (u32)(k + (k < lim)) << 16;
-  }
-  INLINE void upd(int bit, int lim) {
-    const int g = bit ? 0 : CM_PONE;
-    upd1(idx, bkt, g, lim);
-    upd1(idx + 1, bkt + 1, g, lim);
-  }
-};
-
-//  The mixers' arithmetic: a weight w (as stored: past w0, the start) in
-//  +-BM_WLIM, so that (w + w0) x, x in +-2047, stays in 32 bits
-constexpr int BM_WLIM = (1 << 20) - (1 << 15);
-static INLINE int bm_dot(const i32 *w, const int *x, int n, int w0) {
-  int s = 0;
-  for(int i = 0; i < n; i++)
-    s += ((w[i] + w0) * x[i]) >> 4;
-  return s;
-}
-static INLINE void bm_train(i32 *w, const int *x, int n, int e) {
-  for(int i = 0; i < n; i++) {
-    const int v = w[i] + ((x[i] * e) >> 10);
-    w[i] = v < -BM_WLIM ? -BM_WLIM : v > BM_WLIM ? BM_WLIM : v;
-  }
-}
-static INLINE int bm_clampst(int d) {
-#if(defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
-  //  (by cmov: as a branch, which compilers may make of it, it is seldom
-  //  foreseen)
-  const int lo = -CM_STMAX, hi = CM_STMAX;
-  __asm__("cmpl %1, %0\n\tcmovl %1, %0\n\tcmpl %2, %0\n\tcmovg %2, %0" : "+r"(d) : "r"(lo), "r"(hi) : "cc");
-  return d;
-#else
-  return d < -CM_STMAX ? -CM_STMAX : d > CM_STMAX ? CM_STMAX : d;
-#endif
-}
-static INLINE int bm_clampp(int p) { return p < 1 ? 1 : p > CM_PONE - 1 ? CM_PONE - 1 : p; }
-
 template <int f_DEC, class C> struct bm_fam {
   static constexpr int ENC = (f_DEC == 0);
-  static const int NC = C::NC, ND = C::ND, NIN = 16, NQ = 4;
+  static const int NC = C::NC, ND = C::ND, NIN = 16;
   static_assert(NC == 10 && ND == 256, "bm_fam: bin's shape, ten counters and a byte's tree");
-  static_assert(C::NMIX == 3 && C::NAPM == 2, "bm_fam: three mixers and two APMs");
+  static_assert(C::NMIX == 3 && C::NAPM == 2, "bm_fam: three mixers and two SSEs");
   //  (its tables its own, mapped as wire() and size_class() size them: the
   //  template's, sized for tc_fam, not mapped, 710 MB of address space)
   static constexpr bool kOwn = true;
   //  hashed slots: 2^(c + kSlotX) for inputs of under 2^c bytes, at least
   //  2^kSlotMin, at most 2^kSlotMax; the mixers learn from final errors
-  //  over kTSkip (of CM_PONE), the counters from those over kCSkip.
+  //  over kTSkip (of 65536), the counters from those over kCSkip.
   //  (Version 119: at least 2^kSlotMinJ for an input holding a JPEG, whose
   //  bytes are its headers', a few KB: a 36 KB photograph's 10 tables in
   //  2^11 slots, 1.3 MB, not 2^14's 10 MB, 2,902 page faults decompressing
   //  it, not 3,929, the system's time 5.0 ms, not 6.0, the 97 files'
   //  archives 43 bytes larger; made again with 2^kSlotMin where more bytes
   //  come: reserve())
-  static constexpr int kSlotX = -1, kSlotMin = 14, kSlotMinJ = 10, kSlotMax = 17, kTSkip = 32, kCSkip = 96;
-  static constexpr int W0 = (1 << 16) / NIN, WF0 = (1 << 16) / 4;
+  static constexpr int kSlotX = -1, kSlotMin = 14, kSlotMinJ = 10, kSlotMax = 17, kTSkip = 160, kCSkip = 768;
+  //  The mixers' start: every input's weight the same, 1/16 (the first
+  //  ones' stored less it, so that their memory starts as zeros), the final
+  //  one's 1/4; and their variances, Q20: eight and six times the image
+  //  families' plain ones (raw data changes more: with those 1.2 % more)
+  static constexpr int W0 = (1 << KM_WQ) / NIN, WF0 = (1 << KM_WQ) / 4, kP0 = 245 << 10, kPF = 63 << 10;
+  //  mixer 3's covariances: 2^kP3 blocks of 16 rows, by a hash of its
+  //  context and the nibble's run (0, 1-16), the node's place in it
+  static constexpr int kP3 = 12;
+  //  the cells' lanes: the table of each, the mixers' input it is (AC_L - kAc
+  //  lanes idle)
+  static constexpr int kAc = 7;
+  static constexpr u8 kAcT[kAc] = {1, 3, 5, 7, 0, 4, 8}, kAcX[kAc] = {10, 11, 12, 13, 0, 4, 8};
+  //  and its cells' slots as bits, at most: h's and e's 2^17 slots share
+  //  2^15 and 2^16 (0.04 % of raw data for 63 MB)
+  static constexpr u8 kAcB[kAc] = {17, 17, 15, 17, 17, 16, 17};
+  static constexpr sz kPR = NIN * NIN * sizeof(i16);  // (a covariance's bytes)
   tc_rc<f_DEC> *rc;
 #ifdef PJPG_DUMP
   tc_dump dump_;
@@ -194,14 +143,21 @@ template <int f_DEC, class C> struct bm_fam {
   u32 *cs[NC];      // the slots of the nibble
   alignas(32) int so[16];  // (as words past ct0; past NC 0)
   u32 *cn2[2][NC];  // the second nibble's, either (at nodes 8-15)
-  int lim[NC], tg[NC], qk[NQ];
+  int lim[NC], tg[NC];
   //  (as 32-bit lanes, 16, past NC 0: the counters' limits and targets
   //  for bit 0 and 1, for the vector path)
-  alignas(32) int vlim[16], vtg[2][16], vqk[8];
+  alignas(32) int vlim[16], vtg[2][16];
   i32 *W1, *W2, *W3, *WF;
-  u8 *C1, *C2, *C3, *CF;
-  u32 *A2;
+  i16 *P1, *P2, *P3, *PF;
+  alignas(32) i32 dg[NIN], dgf[8];  // the covariances' start: its diagonals
+  u32 nd;                           // (km_tick()'s)
+  ks_pt *A2;
   sz nW1, nW2, nW3, nA2;
+  ac_cell *ac0;    // the cells, of those tables' slots as words past ct0,
+  sz acn;          // each lane's from ao[]; (their bytes)
+  i64 ao[kAc];
+  int ac1[kAc], acm[kAc];  // the first of its table's counters, and which bits of a counter's place past it are its cell's
+  ac_cell acx;     // (the idle lanes')
   int pst;  // the counters' pages: 1 a byte has reached them, 2 made (reserve())
   //  (version 119) size_class()'s c, priv and lo, and the bytes reserve()
   //  was told of since: where lo left the slots fewer than 2^kSlotMin and
@@ -212,14 +168,10 @@ template <int f_DEC, class C> struct bm_fam {
   int zc, zlo;
   bool zpriv;
   u64 zn;
-  bm_apm ap2;
-  u32 rm, rw, rs, rf;    // the rows' bases: context * 256
-  const int *lrc, *lfc;  // the mixers' rates by count, the final one's (select(): on noise or not)
-  int lrt[2][CM_AMAX + 1], lft[2][CM_AMAX + 1];
+  u32 rm, rw, rs, rf;  // the rows' bases: context * 256
 #ifdef PJPG_AVX2
   //  a node's inputs: its counters (0-7, and 8 and 9 in lanes 0 and 1), and
-  //  the mixers' inputs 0-7 and 8-13 (lanes 0-5), the Ps stretched and the
-  //  Qs; pre[ps] this node's if pv, made at the node before
+  //  the mixers' inputs 0-7, and 8 and 9, their Ps stretched; pre[ps] this node's if pv, made at the node before
   struct alignas(32) bm_in {
     __m256i va, vb, s1, s2;
   };
@@ -248,9 +200,8 @@ template <int f_DEC, class C> struct bm_fam {
         __atomic_store_n(&jv_gslow, 1, __ATOMIC_RELAXED);
     }
   }
-  //  (counters 0-7 gathered or loaded, 8 and 9 loaded; bm_p and bm_q
-  //  eight at a time; then cm_stretch of the Ps of 0-7, and of those of 8
-  //  and 9 with the four Qs, chosen by lanes 2-5 of vqk)
+  //  (counters 0-7 gathered or loaded, 8 and 9 loaded; bm_p eight at a
+  //  time, and cm_stretch of them)
   template <bool G>
   INLINE void xin(u32 pi, bm_in &o) const {
     if(G)
@@ -258,30 +209,22 @@ template <int f_DEC, class C> struct bm_fam {
     else
       o.va = _mm256_setr_epi32((int)ct0[so[0] + pi], (int)ct0[so[1] + pi], (int)ct0[so[2] + pi], (int)ct0[so[3] + pi], (int)ct0[so[4] + pi],
                                (int)ct0[so[5] + pi], (int)ct0[so[6] + pi], (int)ct0[so[7] + pi]);
-    o.vb = _mm256_castsi128_si256(_mm_unpacklo_epi32(_mm_cvtsi32_si128((int)ct0[so[8] + pi]), _mm_cvtsi32_si128((int)ct0[so[9] + pi])));
-    const __m256i m16 = _mm256_set1_epi32(0xFFFF), m8 = _mm256_set1_epi32(255), z = _mm256_setzero_si256();
-    const __m256i half = _mm256_set1_epi32(CM_PHALF), one = _mm256_set1_epi32(1), eight = _mm256_set1_epi32(8);
-    auto pq = [&](__m256i c, __m256i &p, __m256i &q) {
-      const __m256i fresh = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_srli_epi32(c, 16), m8), z);
-      p = _mm256_blendv_epi8(_mm256_max_epi32(_mm256_srli_epi32(_mm256_and_si256(c, m16), CM_CBITS - CM_PBITS), one), half, fresh);
-      q = _mm256_blendv_epi8(_mm256_add_epi32(_mm256_slli_epi32(_mm256_srli_epi32(c, 24), 4), eight), half, fresh);
+    o.vb = _mm256_inserti128_si256(_mm256_setzero_si256(), _mm_unpacklo_epi32(_mm_cvtsi32_si128((int)ct0[so[8] + pi]), _mm_cvtsi32_si128((int)ct0[so[9] + pi])), 0);
+    const __m256i m16 = _mm256_set1_epi32(0xFFFF), z = _mm256_setzero_si256();
+    const __m256i half = _mm256_set1_epi32(CM_PHALF), one = _mm256_set1_epi32(1);
+    auto pq = [&](__m256i c) {
+      const __m256i fresh = _mm256_cmpeq_epi32(_mm256_srli_epi32(c, 16), z);
+      return _mm256_blendv_epi8(_mm256_max_epi32(_mm256_srli_epi32(_mm256_and_si256(c, m16), CM_CBITS - CM_PBITS), one), half, fresh);
     };
-    __m256i pa, qa, pb8, qb8;
-    pq(o.va, pa, qa);
-    pq(o.vb, pb8, qb8);
-    const __m256i ix = _mm256_load_si256((const __m256i *)vqk);
-    const __m256i qi = _mm256_blendv_epi8(_mm256_permutevar8x32_epi32(qa, ix), _mm256_permutevar8x32_epi32(qb8, ix),
-                                          _mm256_cmpgt_epi32(ix, _mm256_set1_epi32(7)));
-    //  (lanes 6 and 7 of i2 CM_PHALF or a Q, in the table either way)
-    const __m256i i2 = _mm256_blend_epi32(pb8, qi, 0x3C);
+    const __m256i pa = pq(o.va), pb8 = pq(o.vb);
     if(G) {
       o.s1 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, pa, 2), 16), 16);
-      o.s2 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, i2, 2), 16), 16);
+      o.s2 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, pb8, 2), 16), 16);
     } else {
       alignas(32) u32 ta[8], tb[8];
-      _mm256_store_si256((__m256i *)ta, pa), _mm256_store_si256((__m256i *)tb, i2);
+      _mm256_store_si256((__m256i *)ta, pa), _mm256_store_si256((__m256i *)tb, pb8);
       o.s1 = _mm256_setr_epi32(cm_st[ta[0]], cm_st[ta[1]], cm_st[ta[2]], cm_st[ta[3]], cm_st[ta[4]], cm_st[ta[5]], cm_st[ta[6]], cm_st[ta[7]]);
-      o.s2 = _mm256_setr_epi32(cm_st[tb[0]], cm_st[tb[1]], cm_st[tb[2]], cm_st[tb[3]], cm_st[tb[4]], cm_st[tb[5]], cm_st[tb[6]], cm_st[tb[7]]);
+      o.s2 = _mm256_setr_epi32(cm_st[tb[0]], cm_st[tb[1]], 0, 0, 0, 0, 0, 0);
     }
   }
 #endif
@@ -294,8 +237,9 @@ template <int f_DEC, class C> struct bm_fam {
     for(int k = 0; k < 16; k++)
       so[k] = 0;
     ct0 = nullptr, ctn = 0, pst = 0;
+    ac0 = nullptr, acn = 0, acx = ac_cell{};
     W1 = W2 = W3 = WF = nullptr;
-    C1 = C2 = C3 = CF = nullptr;
+    P1 = P2 = P3 = PF = nullptr, nd = 0;
     A2 = nullptr;
     prp = -1, prpa = nullptr, hint = -1, hs = 0;
 #ifdef PJPG_DUMP
@@ -304,18 +248,18 @@ template <int f_DEC, class C> struct bm_fam {
   }
   void unslot() {
     if(ct0)
-      tc_unmap(ct0, ctn), ct0 = nullptr;
+      tc_unmap(ct0, ctn), tc_unmap(ac0, acn), ct0 = nullptr, ac0 = nullptr;
     for(int k = 0; k < NC; k++)
       ct[k] = nullptr;
   }
   void Quit() {
     unslot();
     if(W1) {
-      tc_unmap(W1, nW1 * NIN * 4), tc_unmap(C1, nW1);
-      tc_unmap(W2, nW2 * NIN * 4), tc_unmap(C2, nW2);
-      tc_unmap(W3, nW3 * NIN * 4), tc_unmap(C3, nW3);
-      tc_unmap(WF, 256 * 4 * 4), tc_unmap(CF, 256);
-      tc_unmap(A2, nA2 * BM_AQ * 4);
+      tc_unmap(W1, nW1 * NIN * 4), tc_unmap(P1, nW1 * kPR);
+      tc_unmap(W2, nW2 * NIN * 4), tc_unmap(P2, nW2 * kPR);
+      tc_unmap(W3, nW3 * NIN * 4), tc_unmap(P3, ((sz)16 << kP3) * kPR);
+      tc_unmap(WF, 256 * 8 * 4), tc_unmap(PF, 256 * 64 * 2);
+      tc_unmap(A2, nA2 * KS_N * sizeof(ks_pt));
       W1 = nullptr;
     }
 #ifdef PJPG_DUMP
@@ -331,45 +275,23 @@ template <int f_DEC, class C> struct bm_fam {
     tc_ifits("mixer", C::kM, (sz)ND * NIN);
     tc_ifits("mixer 2", C::kW, (sz)ND * NIN);
     tc_ifits("mixer 3", C::kS + C::kT, (sz)ND * NIN);
-    tc_ifits("the APM", C::kF, (sz)ND * BM_AQ);
+    tc_ifits("the SSE", C::kF, (sz)ND * KS_N);
     nW1 = C::kM * ND, nW2 = C::kW * ND, nW3 = (C::kS + C::kT) * ND, nA2 = C::kF * ND;
     for(int k = 0; k < NC; k++)
       lim[k] = C::lim[k] < 255 ? C::lim[k] : 255, tg[k] = C::tg[k];
-    //  (a rate at most 16383: an error times it, by 2^6, under 2^20)
-    cm_mix_lrt(lrt[0], C::lr, C::mb), cm_mix_lrt(lrt[1], C::lrn, C::mb);
-    cm_mix_lrt(lft[0], C::lrf, C::mb), cm_mix_lrt(lft[1], C::lfn, C::mb);
-    for(int n = 0; n <= CM_AMAX; n++)
-      for(int j = 0; j < 2; j++) {
-        lrt[j][n] = lrt[j][n] > 16383 ? 16383 : lrt[j][n];
-        lft[j][n] = lft[j][n] > 16383 ? 16383 : lft[j][n];
-      }
+    km_diag<NIN, KM_Q1>(dg, nullptr, 0, kP0), km_diag<8, KM_Q2>(dgf, nullptr, 0, kPF);
     for(int k = 0; k < 16; k++) {
       vlim[k] = k < NC ? lim[k] : 0;
       vtg[0][k] = k < NC ? CM_CONE - 1 - tg[k] : 0;
       vtg[1][k] = k < NC ? tg[k] : 0;
     }
-    //  (Q: of the NQ counters of the highest count limits, the first of
-    //  equals first)
-    for(int j = 0; j < NQ; j++) {
-      int best = -1;
-      for(int k = 0; k < NC; k++) {
-        bool used = false;
-        for(int i = 0; i < j; i++)
-          used |= qk[i] == k;
-        if(!used && (best < 0 || lim[k] > lim[best]))
-          best = k;
-      }
-      qk[j] = best;
-    }
-    for(int j = 0; j < 8; j++)
-      vqk[j] = j >= 2 && j < 2 + NQ ? qk[j - 2] : 0;
   }
   INLINE void make(const typename C::V &D, tcx &X) {
     TC_DUMP(vars(reinterpret_cast<const int *>(&D), sizeof D / sizeof(int)));
     C::make(D, X);
   }
   //  The input's size class c (its size's bits): the counters' slots; and
-  //  the mixers and the APM, mapped (once) here, not in wire(): a model
+  //  the mixers and the SSE, mapped (once) here, not in wire(): a model
   //  state that codes no bytes (JModel's chroma state) maps none of them
   //  (mixer 3 263 MB of address space). (priv: the counters' slots
   //  private, where no byte reaches them before reserve() makes them:
@@ -383,12 +305,13 @@ template <int f_DEC, class C> struct bm_fam {
     unslot();
     zc = c, zlo = lo, zpriv = priv, zn = 0;
     if(!W1) {
-      W1 = (i32 *)tc_map(nW1 * NIN * 4, "mixer 1"), C1 = (u8 *)tc_map(nW1, "mixer 1");
-      W2 = (i32 *)tc_map(nW2 * NIN * 4, "mixer 2"), C2 = (u8 *)tc_map(nW2, "mixer 2");
-      W3 = (i32 *)tc_map(nW3 * NIN * 4, "mixer 3"), C3 = (u8 *)tc_map(nW3, "mixer 3");
-      WF = (i32 *)tc_map(256 * 4 * 4, "the final mixer"), CF = (u8 *)tc_map(256, "the final mixer");
-      A2 = (u32 *)tc_map(nA2 * BM_AQ * 4, "the APM");
-      ap2.init(A2, C::qf);
+      W1 = (i32 *)tc_map(nW1 * NIN * 4, "mixer 1"), P1 = (i16 *)tc_map(nW1 * kPR, "mixer 1");
+      W2 = (i32 *)tc_map(nW2 * NIN * 4, "mixer 2"), P2 = (i16 *)tc_map(nW2 * kPR, "mixer 2");
+      W3 = (i32 *)tc_map(nW3 * NIN * 4, "mixer 3"), P3 = (i16 *)tc_map(((sz)16 << kP3) * kPR, "mixer 3");
+      WF = (i32 *)tc_map(256 * 8 * 4, "the final mixer"), PF = (i16 *)tc_map(256 * 64 * 2, "the final mixer");
+      for(int k = 0; k < 256; k++)
+        WF[k * 8] = WF[k * 8 + 1] = WF[k * 8 + 2] = WF[k * 8 + 3] = WF0;
+      A2 = (ks_pt *)tc_map(nA2 * KS_N * sizeof(ks_pt), "the SSE");
     }
     int hb = c + kSlotX;
     hb = hb < lo ? lo : hb > kSlotMax ? kSlotMax : hb;
@@ -407,6 +330,15 @@ template <int f_DEC, class C> struct bm_fam {
     pst = 0;
     for(sz k = 0, o = 0; k < (sz)NC; o += cn[k] * 16, k++)
       ct[k] = ct0 + o;
+    acn = 0;
+    for(int i = 0; i < kAc; i++) {
+      const int k = kAcT[i], b = kAcB[i];
+      const bool fold = cn[k] > (sz)1 << b;
+      ao[i] = (i64)(acn / sizeof(ac_cell)), ac1[i] = (int)(ct[k] - ct0), acm[i] = fold ? (16 << b) - 1 : ~0;
+      acn += (fold ? (sz)1 << b : cn[k]) * 16 * sizeof(ac_cell);
+    }
+    acn = tc_mapsize(acn, true);
+    ac0 = (ac_cell *)tc_map(acn, "the counters' cells", true, priv);
   }
   //  context k's run r: its slot, and taken over if another's
   INLINE u32 *slot(int k, u32 r) const { return pb[k] + ((ln[k] + r) & lm[k]) * 16; }
@@ -444,7 +376,7 @@ template <int f_DEC, class C> struct bm_fam {
     if(ct0 && zlo < kSlotMin && zc + kSlotX < kSlotMin && (zn += (u64)n) >> (zc + 1))
       size_class(zc, zpriv, kSlotMin);
     if(!(pst & 2) && ct0 && n >= ctn >> (raw ? 17 : 13))
-      tc_populate(ct0, ctn, !(pst & 1)), pst |= 2;
+      tc_populate(ct0, ctn, !(pst & 1)), tc_populate(ac0, acn, !(pst & 1)), pst |= 2;
   }
   INLINE void select(const tcx &x) {
     TC_DUMP(rec('S'));
@@ -465,6 +397,7 @@ template <int f_DEC, class C> struct bm_fam {
       so[k] = (int)(cs[k] - ct0);
       CM_PREFETCH(cs[k]);
     }
+    cells(1);
     //  (on noise, mixer 3's rows by t, after s's: by s, nearly every byte
     //  of noise would take the rows of a context not yet seen, four pages)
     if(x.r)
@@ -474,8 +407,6 @@ template <int f_DEC, class C> struct bm_fam {
     rf = (C::hF ? tc_hrow((u32)x.f, C::hF) : (u32)x.f) * 256;
     rm = (C::hM ? tc_hrow((u32)x.m, C::hM) : (u32)x.m) * 256;
     rw = (u32)x.w * 256;
-    lrc = lrt[x.r != 0];
-    lfc = lft[x.r != 0];
     rows(1, 1);
     for(int k = 0; k < NC; k++)
       claim(k, cs[k], 0);
@@ -483,17 +414,27 @@ template <int f_DEC, class C> struct bm_fam {
     pv = 0;
 #endif
   }
-  //  the rows of mixers and APMs at places p0 and p1, on their way
+  //  the rows of mixers and SSEs at places p0 and p1, on their way
   INLINE void rows(u32 p0, u32 p1) {
     CM_PREFETCH(W1 + (sz)(rm + p0) * NIN);
     CM_PREFETCH(W2 + (sz)(rw + p0) * NIN);
     CM_PREFETCH(W3 + (sz)(rs + p0) * NIN);
-    CM_PREFETCH(A2 + (sz)(rf + p0) * BM_AQ);
+    CM_PREFETCH(A2 + (sz)(rf + p0) * KS_N);
     if(p1 != p0) {
       CM_PREFETCH(W1 + (sz)(rm + p1) * NIN);
       CM_PREFETCH(W2 + (sz)(rw + p1) * NIN);
       CM_PREFETCH(W3 + (sz)(rs + p1) * NIN);
-      CM_PREFETCH(A2 + (sz)(rf + p1) * BM_AQ);
+      CM_PREFETCH(A2 + (sz)(rf + p1) * KS_N);
+    }
+  }
+  //  the cell of lane i at the counter ct0[at]; and those of the counters pi
+  //  of the slots so, on their way
+  INLINE ac_cell *cell(int i, int at) const { return ac0 + (ao[i] + ((at - ac1[i]) & acm[i])); }
+  INLINE void cells(u32 pi) const {
+    for(int i = 0; i < kAc; i++) {
+      const char *const a = (const char *)cell(i, so[kAcT[i]] + (int)pi);
+      CM_PREFETCH(a);
+      CM_PREFETCH(a + sizeof(ac_cell) - 1);
     }
   }
   //  what the node's children read
@@ -511,28 +452,24 @@ template <int f_DEC, class C> struct bm_fam {
           CM_PREFETCH(cn2[1][k]);
         }
       }
+    if(c0 >= 16 && c0 < 32) {
+      for(int i = 0; i < kAc; i++)
+        for(int j = ENC ? b : 0; j < (ENC ? b + 1 : 2); j++)
+          CM_PREFETCH(cell(i, (int)(cn2[j][kAcT[i]] - ct0) + 1));
+    } else if(ENC)
+      cells(kNodes.si[c0 + b]);
+    else
+      cells(kNodes.si[c0]), cells(kNodes.si[c0 + 1]);
     if(ENC)
       rows(kNodes.np[c0 + b], kNodes.np[c0 + b]);
     else
       rows(kNodes.np[c0], kNodes.np[c0 + 1]);
-    CM_PREFETCH(WF + c0 * 4);
+    CM_PREFETCH(WF + c0 * 8);
   }
-  //  a mixer's row: its count and rate, then its weights by the error of pr
-  INLINE void train(i32 *w, u8 *cnt, const int *lr, const int *x, int pr, int b) {
-    const int er = (b ? 0 : CM_PONE) - pr;
-    const int n = *cnt;
-    *cnt = (u8)(n + (n < CM_AMAX));
-    const int e = (er * lr[n]) >> 6;
-#ifdef PJPG_AVX2
-    const __m256i ve = _mm256_set1_epi32(e), lo = _mm256_set1_epi32(-BM_WLIM), hi = _mm256_set1_epi32(BM_WLIM);
-    for(int i = 0; i < 16; i += 8) {
-      const __m256i d = _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_load_si256((const __m256i *)(x + i)), ve), 10);
-      const __m256i v = _mm256_add_epi32(_mm256_load_si256((const __m256i *)(w + i)), d);
-      _mm256_store_si256((__m256i *)(w + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
-    }
-#else
-    bm_train(w, x, 16, e);
-#endif
+  //  mixer 3's covariance row at node (in the run r of its nibble)
+  INLINE i16 *cov3(int node, u32 pi) const {
+    const u32 r = node < 16 ? 0 : (u32)(node >> (31 - __builtin_clz((u32)node) - 4)) - 15;
+    return P3 + ((sz)((rs + r) * 0x9E3779B1u >> (32 - kP3)) * 16 + pi) * NIN * NIN;
   }
 #ifdef PJPG_AVX2
   INLINE int bit(int node, int b) { return vg ? bitg<true>(node, b) : bitg<false>(node, b); }
@@ -580,102 +517,92 @@ template <int f_DEC, class C> struct bm_fam {
       if(!ENC)
         xin<G>(kNodes.si[2 * node + 1], pre[1]);
     }
-    _mm256_store_si256((__m256i *)x, in.s1);
-    _mm256_store_si256((__m256i *)(x + 8), _mm256_blend_epi32(in.s2, _mm256_setr_epi32(0, 0, 0, 0, 0, 0, sp, 256), 0xC0));
+    _mm256_store_si256((__m256i *)v, in.va), _mm256_store_si256((__m256i *)(v + 8), in.vb);
 #else
     for(int k = 0; k < NC; k++)
       v[k] = cs[k][pi];
-    for(int k = 0; k < NC; k++)
-      x[k] = cm_stretch(bm_p(v[k]));
-    for(int j = 0; j < NQ; j++)
-      x[NC + j] = cm_stretch(bm_q(v[qk[j]]));
-    x[NC + NQ] = sp;
-    x[NC + NQ + 1] = 256;
 #endif
-    i32 *const r1 = W1 + (sz)(rm + pn) * NIN, *const r2 = W2 + (sz)(rw + pn) * NIN, *const r3 = W3 + (sz)(rs + pn) * NIN;
-    i32 *const rf4 = WF + node * 4;
-    //  (a row of mixer 3 not yet trained is zeros: written as such, its
-    //  page's first access is a write)
-    if(!C3[rs + pn]) {
-#ifdef PJPG_AVX2
-      _mm256_store_si256((__m256i *)r3, _mm256_setzero_si256());
-      _mm256_store_si256((__m256i *)(r3 + 8), _mm256_setzero_si256());
-#else
-      memset(r3, 0, 64);
-#endif
-    }
-    bm_touch(A2 + (sz)(rf + pn) * BM_AQ);
-    //  the three mixers, then the final one of their outputs and the bias
-    alignas(16) int xf[4];
-    int zf;
+    //  the cells, each learnt where its counter is
+    ac_bank ac;
+    for(int i = 0; i < AC_L; i++)
+      if(i < kAc)
+        ac.at[i] = cell(i, so[kAcT[i]] + (int)pi), ac.on[i] = -(i32)(v[kAcT[i]] >> 16 != 0);
+      else
+        ac.at[i] = &acx, ac.on[i] = 0;
+    ac.predict();
 #ifdef PJPG_AVX2
     {
-      const __m256i x0 = _mm256_load_si256((const __m256i *)x), x1 = _mm256_load_si256((const __m256i *)(x + 8));
-      const __m256i w0 = _mm256_set1_epi32(W0);
-      auto part = [&](const i32 *r) {
-        const __m256i a = _mm256_mullo_epi32(_mm256_add_epi32(_mm256_load_si256((const __m256i *)r), w0), x0);
-        const __m256i c = _mm256_mullo_epi32(_mm256_add_epi32(_mm256_load_si256((const __m256i *)(r + 8)), w0), x1);
-        return _mm256_add_epi32(_mm256_srai_epi32(a, 4), _mm256_srai_epi32(c, 4));
-      };
-      const __m256i s1 = part(r1), s2 = part(r2), s3 = part(r3);
-      const __m256i h = _mm256_hadd_epi32(_mm256_hadd_epi32(s1, s2), _mm256_hadd_epi32(s3, s3));
-      __m128i d = _mm_srai_epi32(_mm_add_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1)), 12);
-      d = _mm_blend_epi32(_mm_max_epi32(_mm_min_epi32(d, _mm_set1_epi32(CM_STMAX)), _mm_set1_epi32(-CM_STMAX)), _mm_set1_epi32(256), 8);
-      _mm_store_si128((__m128i *)xf, d);
-      //  (the final mixer in scalar: its inputs are out first)
-      const int d0 = _mm_cvtsi128_si32(d), d1 = _mm_extract_epi32(d, 1), d2 = _mm_extract_epi32(d, 2);
-      zf = bm_clampst((((rf4[0] + WF0) * d0 >> 4) + ((rf4[1] + WF0) * d1 >> 4) + ((rf4[2] + WF0) * d2 >> 4) + ((rf4[3] + WF0) * 256 >> 4)) >> 12);
+      const __m256i z = _mm256_load_si256((const __m256i *)ac.z);
+      static_assert(kAcX[0] == 10 && kAcX[3] == 13 && kAcX[4] == 0 && kAcX[5] == 4 && kAcX[6] == 8 && kAc == 7, "the lanes' places here");
+      _mm256_store_si256((__m256i *)x, _mm256_blend_epi32(in.s1, _mm256_permutevar8x32_epi32(z, _mm256_setr_epi32(4, 0, 0, 0, 5, 0, 0, 0)), 0x11));
+      const __m256i h = _mm256_blend_epi32(in.s2, _mm256_permutevar8x32_epi32(z, _mm256_setr_epi32(6, 0, 0, 1, 2, 3, 0, 0)), 0x3D);
+      _mm256_store_si256((__m256i *)(x + 8), _mm256_blend_epi32(h, _mm256_setr_epi32(0, 0, 0, 0, 0, 0, sp, 256), 0xC0));
     }
 #else
-    xf[0] = bm_clampst(bm_dot(r1, x, 16, W0) >> 12);
-    xf[1] = bm_clampst(bm_dot(r2, x, 16, W0) >> 12);
-    xf[2] = bm_clampst(bm_dot(r3, x, 16, W0) >> 12);
-    xf[3] = 256;
-    zf = bm_clampst(bm_dot(rf4, xf, 4, WF0) >> 12);
+    for(int k = 0; k < NC; k++)
+      x[k] = cm_stretch(bm_p(v[k]));
+    for(int i = 0; i < kAc; i++)
+      x[kAcX[i]] = ac.z[i];
+    x[14] = sp;
+    x[15] = 256;
 #endif
-    //  (squash's outputs are in 1-4095)
-    const int pm = cm_sq[zf + CM_STMAX];
-    int pf = pm;
-    if(C::bw < 16)
-      pf = bm_clampp((C::bw * pm + (16 - C::bw) * ap2.pp(zf, rf + pn) + 8) >> 4);
-    b = tc_bit(rc, pf, b);
+    i32 *const w[3] = {W1 + (sz)(rm + pn) * NIN, W2 + (sz)(rw + pn) * NIN, W3 + (sz)(rs + pn) * NIN};
+    i32 *const wf = WF + node * 8;
+    bm_touch(w[2]);
+    bm_touch(A2 + (sz)(rf + pn) * KS_N);
+    //  the three mixers, then the final one of their outputs and the bias
+    int xs = 0;  // (the inputs' sum: W0's part of each output)
+#ifdef PJPG_AVX2
+    {
+      const __m256i t = _mm256_add_epi32(_mm256_load_si256((const __m256i *)x), _mm256_load_si256((const __m256i *)(x + 8)));
+      __m128i h = _mm_add_epi32(_mm256_castsi256_si128(t), _mm256_extracti128_si256(t, 1));
+      h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4E));
+      xs = _mm_cvtsi128_si32(_mm_add_epi32(h, _mm_shuffle_epi32(h, 0xB1)));
+    }
+#else
+    for(int k = 0; k < NIN; k++)
+      xs += x[k];
+#endif
+    alignas(32) i32 y[8];
+    km_dots<NIN, 3>(w, x, y, xs * (W0 >> (KM_WQ - 12)));
+    y[3] = 256, y[4] = y[5] = y[6] = y[7] = 0;
+    const i32 df = km_dot1<4>(wf, y);
+    const u32 p2 = pj_sq16[df + 2048];
+    ks_pred f;
+    f.pp(A2 + (sz)(rf + pn) * KS_N, df);
+    u32 pr = (u32)(C::bw * p2 + (16 - C::bw) * f.p + 8) >> 4;
+    pr = pr < 16 ? 16 : pr > 65520 ? 65520 : pr;
+    b = tc_bit15(rc, pr >> 1, b);
 #ifdef PJPG_AVX2
     ps = ENC ? 0 : b;
 #endif
-    //  (the mixers learn only from a final error over kTSkip: on data
-    //  foreseen well that is a few bits in ten, and those it leaves out
-    //  teach next to nothing)
-    const int ef = (b ? 0 : CM_PONE) - pm;
+    //  (the mixers and the SSE learn only from a final error over kTSkip:
+    //  what the others teach is next to nothing)
+    const u32 z = !b;
+    const int ef = (int)(z << 16) - (int)p2;
     if(ef > kTSkip || ef < -kTSkip) {
-      train(r1, C1 + rm + pn, lrc, x, cm_sq[xf[0] + CM_STMAX], b);
-      train(r2, C2 + rw + pn, lrc, x, cm_sq[xf[1] + CM_STMAX], b);
-      train(r3, C3 + rs + pn, lrc, x, cm_sq[xf[2] + CM_STMAX], b);
-      u8 *const cf = CF + node;
-      const int n = *cf;
-      *cf = (u8)(n + (n < CM_AMAX));
-      const int e = (ef * lfc[n]) >> 6;
-#ifdef PJPG_AVX2
-      const __m128i dw = _mm_srai_epi32(_mm_mullo_epi32(_mm_load_si128((const __m128i *)xf), _mm_set1_epi32(e)), 10);
-      const __m128i nw = _mm_add_epi32(_mm_load_si128((const __m128i *)rf4), dw);
-      _mm_store_si128((__m128i *)rf4, _mm_max_epi32(_mm_min_epi32(nw, _mm_set1_epi32(BM_WLIM)), _mm_set1_epi32(-BM_WLIM)));
-#else
-      bm_train(rf4, xf, 4, e);
-#endif
+      i16 *const p[3] = {P1 + (sz)(rm + pn) * NIN * NIN, P2 + (sz)(rw + pn) * NIN * NIN, cov3(node, pi)};
+      i16 *const pf = PF + node * 64;
+      km_learn<NIN, 3>(z, p2, w, p, x, wf, pf, y, km_start{dg, dgf, nullptr, nullptr, 0}, C::kg, C::ke, C::kf, nd);
+      f.upd(z, pr, C::sg, C::se);
     }
-    if(C::bw < 16)
-      ap2.upd(b, C::rS2);
     //  (the counters likewise, over kCSkip: a context that the model
     //  foresees well enough is left as it is)
     if(ef > kCSkip || ef < -kCSkip) {
+      //  (the cells: the final output by each one's, Q12)
+      alignas(32) i32 dy[AC_L] = {};
+      for(int i = 0; i < kAc; i++)
+        for(int j = 0; j < 3; j++)
+          dy[i] += ((wf[j] >> 12) * ((w[j][kAcX[i]] + W0) >> 12)) >> 12;
+      ac.update((int)z, ef, dy);
 #ifdef PJPG_AVX2
     //  (bm_upd, eight counters at a time)
     for(int j = 0; j < 2; j++) {
-      const __m256i m16 = _mm256_set1_epi32(0xFFFF), m8 = _mm256_set1_epi32(255), z = _mm256_setzero_si256();
+      const __m256i m16 = _mm256_set1_epi32(0xFFFF);
       const __m256i c = j ? in.vb : in.va;
-      __m256i t = _mm256_and_si256(_mm256_srli_epi32(c, 16), m8);
-      const __m256i fresh = _mm256_cmpeq_epi32(t, z);
+      __m256i t = _mm256_srli_epi32(c, 16);
+      const __m256i fresh = _mm256_cmpeq_epi32(t, _mm256_setzero_si256());
       __m256i cur = _mm256_blendv_epi8(_mm256_and_si256(c, m16), _mm256_set1_epi32(CM_CONE / 2), fresh);
-      __m256i cq = _mm256_blendv_epi8(_mm256_srli_epi32(c, 24), _mm256_set1_epi32(128), fresh);
       t = _mm256_sub_epi32(t, _mm256_cmpgt_epi32(_mm256_load_si256((const __m256i *)(vlim + 8 * j)), t));
       __m256i rec;
       if(G)
@@ -686,8 +613,7 @@ template <int f_DEC, class C> struct bm_fam {
         rec = _mm256_setr_epi32(cm_rec[tt[0]], cm_rec[tt[1]], cm_rec[tt[2]], cm_rec[tt[3]], cm_rec[tt[4]], cm_rec[tt[5]], cm_rec[tt[6]], cm_rec[tt[7]]);
       }
       cur = _mm256_add_epi32(cur, _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_sub_epi32(_mm256_load_si256((const __m256i *)(vtg[b] + 8 * j)), cur), rec), CM_CBITS));
-      cq = _mm256_add_epi32(cq, _mm256_srai_epi32(_mm256_add_epi32(_mm256_sub_epi32(_mm256_set1_epi32(b ? 0 : 255), cq), _mm256_set1_epi32(4)), 3));
-      _mm256_store_si256((__m256i *)(v + 8 * j), _mm256_or_si256(_mm256_or_si256(cur, _mm256_slli_epi32(t, 16)), _mm256_slli_epi32(cq, 24)));
+      _mm256_store_si256((__m256i *)(v + 8 * j), _mm256_or_si256(cur, _mm256_slli_epi32(t, 16)));
     }
     for(int k = 0; k < 8; k++)
       ct0[so[k] + pi] = v[k];
@@ -704,11 +630,10 @@ template <int f_DEC, class C> struct bm_fam {
     return b;
   }
   void dump_discard() { TC_DUMP(discard()); }
-  void prime(PriorRef<i32>) {}      // (no trained start: Model::start())
-  void rates(bool) {}               // (nor rates of one)
-  void rise(u64, bool) {}
+  void prime(PriorRef<i32>, PriorRef<i32>) {}  // (no trained start: Model::start())
   static constexpr sz prior_n() { return 0; }
-  void learn(PriorTab *) {}
+  static constexpr sz prior_cn() { return 0; }
+  void learn(PriorTab *, PriorTab *) {}
   //  (tc_fam's calls that a family of bytes never makes)
   int bitm(int, int) {
     err_raise("internal: bin has no mantissa");

@@ -42,25 +42,16 @@ static const int H3_ctl_mwI = (165+0) * (1);
 static const int H3_ctl_mwJ = (0+0) * (1);
 static const int H3_ctl_mwK = (36+0) * (1);
 static const int H3_ctl_mwL = (6+0) * (1);
-static const int H3_ctl_rS1 = (0+0) * (1);
-static const int H3_ctl_rS2 = (0+0) * (1);
-static const int H3_ctl_lr = (15+0) * (1);
-static const int H3_ctl_lrf = (0+0) * (1);
-static const int H3_ctl_lrp = (4+0) * (1);
-static const int H3_ctl_lrfp = (2+0) * (1);
 static const int H3_ctl_ndt = (0+0) * (1);
-static const int H3_ctl_lrn = (0+0) * (1);
-static const int H3_ctl_lfn = (0+0) * (1);
-static const int H3_ctl_mb = (0+0) * (1);
-static const int H3_ctl_fa = (0+0) * (1);
-static const int H3_ctl_bw = (5+0) * (1);
-static const int H3_ctl_qs = (30+3) * (1);
-static const int H3_ctl_qf = (16+3) * (1);
+static const int H3_ctl_kg = (83+0) * (1);
+static const int H3_ctl_ke = (8+0) * (1);
+static const int H3_ctl_kf = (64+0) * (1);
+static const int H3_ctl_sg = (96+0) * (1);
+static const int H3_ctl_se = (8+0) * (1);
+static const int H3_ctl_bw = (8+0) * (1);
 static const int H3_ctl_rT = (0+0) * (1);
 static const int H3_ctl_mwT = (0+0) * (1);
 static const int H3_ctl_mt = (2+0) * (1);
-static const int H3_ctl_lrm = (0+0) * (1);
-static const int H3_ctl_mbm = (0+0) * (1);
 static const int H3_ctl_rG = (0+0) * (1);
 static const int H3_ctl_mwG = (0+0) * (1);
 static const int H3_ctl_hA = (10+0) * (1);
@@ -112,20 +103,14 @@ struct H3_ctl_T {
   cm_cnt2 H3_ctl_K[tc_rows(H3_ctl_k_Volume, H3_ctl_hK) * H_ctl_ND];
   cm_cnt2 H3_ctl_L[tc_rows(H3_ctl_l_Volume, H3_ctl_hL) * H_ctl_ND];
   cm_cnt H3_ctl_MT[tc_rows(H3_ctl_t_Volume, H3_ctl_hT) * H_ctl_MND];
-  i16 H3_ctl_S[tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * cm_apm_q(H3_ctl_qs)];
-  u8 H3_ctl_SC[tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * cm_apm_q(H3_ctl_qs)];
-  i16 H3_ctl_F[tc_rows(H3_ctl_f_Volume, H3_ctl_hF) * H_ctl_ND * cm_apm_q(H3_ctl_qf)];
-  u8 H3_ctl_FC[tc_rows(H3_ctl_f_Volume, H3_ctl_hF) * H_ctl_ND * cm_apm_q(H3_ctl_qf)];
+  ks_pt H3_ctl_SA[tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * KS_N];
+  ks_pt H3_ctl_S[tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * KS_N];
+  ks_pt H3_ctl_F[tc_rows(H3_ctl_f_Volume, H3_ctl_hF) * H_ctl_ND * KS_N];
   i32 H3_ctl_W[tc_rows(H3_ctl_m_Volume, H3_ctl_hM) * H_ctl_ND * TC_MIXN];
-  u8 H3_ctl_WC[tc_rows(H3_ctl_m_Volume, H3_ctl_hM) * H_ctl_ND];
-  i32 H3_ctl_WM[tc_rows(H3_ctl_n_Volume, H3_ctl_hN) * H_ctl_MND * 3];
-  u8 H3_ctl_WMC[tc_rows(H3_ctl_n_Volume, H3_ctl_hN) * H_ctl_MND];
+  i32 H3_ctl_WM[tc_rows(H3_ctl_n_Volume, H3_ctl_hN) * H_ctl_MND * 8];
   i32 H3_ctl_W2[H3_ctl_w_Volume * H_ctl_ND * TC_MIXN];
-  u8 H3_ctl_W2C[H3_ctl_w_Volume * H_ctl_ND];
   i32 H3_ctl_W3[tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * TC_MIXN];
-  u8 H3_ctl_W3C[tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND];
-  i32 H3_ctl_WF[H_ctl_ND * 5 * 4];
-  u8 H3_ctl_WFC[H_ctl_ND * 5];
+  i32 H3_ctl_WF[H_ctl_ND * 5 * 8];
   cm_cnt H3_ctl_G[H3_ctl_g_Volume * H_ctl_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -142,20 +127,14 @@ struct H3_ctl_T {
                               + (unsigned long long)sizeof(cm_cnt2) * (unsigned long long)(tc_rows(H3_ctl_k_Volume, H3_ctl_hK) * H_ctl_ND)
                               + (unsigned long long)sizeof(cm_cnt2) * (unsigned long long)(tc_rows(H3_ctl_l_Volume, H3_ctl_hL) * H_ctl_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(tc_rows(H3_ctl_t_Volume, H3_ctl_hT) * H_ctl_MND)
-                              + (unsigned long long)sizeof(i16) * (unsigned long long)(tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * cm_apm_q(H3_ctl_qs))
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * cm_apm_q(H3_ctl_qs))
-                              + (unsigned long long)sizeof(i16) * (unsigned long long)(tc_rows(H3_ctl_f_Volume, H3_ctl_hF) * H_ctl_ND * cm_apm_q(H3_ctl_qf))
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_ctl_f_Volume, H3_ctl_hF) * H_ctl_ND * cm_apm_q(H3_ctl_qf))
+                              + (unsigned long long)sizeof(ks_pt) * (unsigned long long)(tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * KS_N)
+                              + (unsigned long long)sizeof(ks_pt) * (unsigned long long)(tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * KS_N)
+                              + (unsigned long long)sizeof(ks_pt) * (unsigned long long)(tc_rows(H3_ctl_f_Volume, H3_ctl_hF) * H_ctl_ND * KS_N)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_ctl_m_Volume, H3_ctl_hM) * H_ctl_ND * TC_MIXN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_ctl_m_Volume, H3_ctl_hM) * H_ctl_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_ctl_n_Volume, H3_ctl_hN) * H_ctl_MND * 3)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_ctl_n_Volume, H3_ctl_hN) * H_ctl_MND)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_ctl_n_Volume, H3_ctl_hN) * H_ctl_MND * 8)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(H3_ctl_w_Volume * H_ctl_ND * TC_MIXN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(H3_ctl_w_Volume * H_ctl_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND * TC_MIXN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_ctl_s_Volume, H3_ctl_hS) * H_ctl_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(H_ctl_ND * 5 * 4)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(H_ctl_ND * 5)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(H_ctl_ND * 5 * 8)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(H3_ctl_g_Volume * H_ctl_NG);
   void H3_ctl_Init( void ) {}
   void H3_ctl_Quit( void ) {}

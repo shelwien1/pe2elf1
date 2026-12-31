@@ -26,13 +26,14 @@ at 4:2:0, 2.1 MP gray; on four CPUs most colour photographs 1.5 to 3.1 times as 
 without `-b`, their archives 0.07 to 0.5 % larger, those of 1.5 to 4 MP 1.5 to 2.1 times
 (4:4:4 ones less), 0.1 to 1.6 % larger, a gray one 2.3 to 3.7 times, 0.7 to 1.5 % larger).
 
-It is assembled from three code bases (`PLAN.md` has the details):
+It is assembled from these code bases (`PLAN.md` has the details):
 
 - the JPEG marker parser and coroutine I/O of jpegdet (`pjpg0.inc`, `tag_*.inc`,
   `entropy.inc`, `Lib3/`), extended to keep the coefficients and to write scans again
   (`jwrite.inc`), and to decode and write JPEG-LS scans (`jls.inc`);
 - the range coder, model families and IDX tools of ttf-2 (`rc.inc`, `cm.inc`, `fam.inc`,
-  `IDX/`);
+  `IDX/`), since version 152 with the mixers, SSE and (for bytes) counters of `../coder0i`
+  (`kalman.inc`, `acnt.inc`);
 - the coefficient model of komla-jpeg's strongest mode (`-3`): block order, least-squares
   predictors, contexts and value binarisation (`jfam.inc`, `jpred.inc`, `ols.inc`,
   `jmodel.inc`).
@@ -280,6 +281,31 @@ photographs 605,142 instead of 606,250 (−0.18 %), komla-jpeg's 36 test images 
 of 2,139,547 (−0.21 %), the 478 files of the round-trip sets 133,071,537 instead of 133,149,353
 (−0.058 %), mma.jpg 1,195,689 instead of 1,196,056 (−0.03 %); decompressing takes 2.5 to 4 %
 less time on one core for photographs.
+
+Version 152 takes the mixers and the SSE of `../coder0i` in place of its own (`kalman.inc`): each
+row of a mixer's weights keeps their covariance and learns by a Kalman filter's step, so every
+weight has its own rate, where one rate and a count served a row; each point of an SSE (what
+the APMs were) keeps its variance; the first mixers learn from the final one's error too. The
+byte model also takes coder0i's counter, which learns its rate and how far to trust itself,
+beside those of seven of its ten tables (`acnt.inc`). The model's design (contexts, counters,
+binarisation, the final mix's shape) and the range coder are as they were; the start is learnt
+again, the covariances with it. On one core, against version 151:
+
+| | Files | Input | Version 151 | Version 152 | Size |
+|---|---:|---:|---:|---:|---:|
+| photographs, not learnt from | 39 | 10,503,910 | 6,769,855 | 6,741,516 | -0.42 % |
+| lossless JPEG, not learnt from | 8 | 1,833,374 | 1,088,666 | 1,086,021 | -0.24 % |
+| screenshots of code, text, a chart | 6 | 1,538,509 | 591,811 | 579,440 | -2.09 % |
+| text (Calgary's book1) | 1 | 768,771 | 213,691 | 207,114 | -3.08 % |
+| a program (wcc386) | 1 | 536,624 | 245,194 | 237,387 | -3.18 % |
+| shared libraries (a tar, its first 24 MB) | 1 | 24,000,000 | 4,078,845 | 3,852,812 | -5.54 % |
+| sources and a program, 0.3 to 27 KB | 13 | 84,762 | 25,124 | 24,557 | -2.26 % |
+
+Every one of these files is smaller. It costs time: 2.2 times as long for photographs (2.3 MB
+4.7 s to 10.4 compressing, 4.8 to 10.6 decompressing), 2.3 to 3 times for raw bytes. And memory:
+that photograph 137 MB instead of 116, one state of the byte model at its largest 404 MB instead of
+243. As before, a large input's segments have a model each: 24 MB of raw bytes in four threads
+take 1.4 GB (785 MB), in two 761 MB (449); `-t` sets how many.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1531,6 +1557,7 @@ smallest files too (an empty file: 1.9 ms against 6.4 ms compressing, 1.0 ms aga
 decompressing, wall clock). Each of the 108 test files, timed on one core, the two programs
 taking turns, the least of 5 runs (20 where they came within 3 %): pjpg's time at most 0.95
 of komla-jpeg's, compressing and decompressing (before cut images were recoded).
+(These times are of versions before 152, which takes 2.2 to 3 times as long.)
 Its byte model (`bm.inc`) is built for what a byte costs in memory reads: a context's counters
 for the 15 decisions of a half-byte in one cache line, the slots of a context's runs in one
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
@@ -1791,7 +1818,7 @@ way, so a preview must not hold them. The search takes about 2.5 ms a MB of byte
 archive and none where IN begins with one.
 
 `p` learns `prior.inc`, the trained start every archive's model begins with (its mixers' and
-fits' weights, the value families' APMs' rows), from the images of IN: an archive of pjpg's
+fits' weights, the mixers' covariances, the value families' SSEs' points), from the images of IN: an archive of pjpg's
 (decompressed first; `-r` its RAW), or any file that holds images (a tar, one JPEG). In each of
 ROUNDS rounds (`-n`, 16 without it) every image is compressed by itself from what the rounds
 before learnt, and each row of weights becomes the mean of what it was at the end of the images
@@ -2272,7 +2299,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x97 0x03                       magic, format version 151, level 3 (0x43 with -r;
+"PJPG" 0x97 0x03                       magic, format version 152, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the archive ends with the trials' choices:
                                        below; version 117)
@@ -2739,11 +2766,12 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 151 alone: it names another archive's version and stops. An
+`pjpg d` reads archives of version 152 alone: it names another archive's version and stops. An
 older archive is read by the pjpg of an older commit:
 
 | Archive's version | pjpg of commit |
 |---|---|
+| 151 | e4fb00d1 (as imported into this branch, before version 152) |
 | 100 to 151 | 34ec5e0 |
 | 99, 98, 97, 96 | 87469b6, 897cb54, 8f74834, 6190fc7 (each its own alone) |
 | 95, 94, 93, 92 | a0ce8f8, 0ef5a5d, 37d9106, 279eca8 |

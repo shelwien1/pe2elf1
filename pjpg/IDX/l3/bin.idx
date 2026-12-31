@@ -130,35 +130,26 @@ Number mwI, 1, 0!00000011
 Number mwJ, 1, 0!00000000
 Number mwK, 1, 0!00000001
 Number mwL, 1, 0!00000000
-#  bm.inc has the APM by f alone (rS2, qf; bw/16 the mixers' share of the
-#  final probability): rS1 and qs, the APM by s's, are frozen.
-! Number rS1, 1, 0!00101
-Number rS2, 1, 0!01000
-#  The mixers' rates: lr the three's, lrf the final one's; on noise (nd at
-#  ndt or above: 48 distinct values or more among the last 64 bytes) lrn
-#  and lfn in their place.  (fa: tc_fam's, both APMs refining the final
-#  probability; bm.inc has no such choice.)
-Number lr, 1, 0!1101101
-Number lrf, 1, 0!00001111
-! Number lrp, 1, 0!0
-! Number lrfp, 1, 0!0
+#  On noise (nd at ndt or above: 48 distinct values or more among the last
+#  64 bytes) mixer 3's rows are by t.
 Number ndt, 1, 0!01100
-Number lrn, 1, 0!00011111
-Number lfn, 1, 0!00011111
-Number mb, 1, 0!00101110
-! Number fa, 1, 0!1
-Number bw, 1, 0!01100
-! Number qs, 1, 3!0001010
-Number qf, 1, 3!0100001
+#  The filters (kalman.inc): kg/64 the first mixers' gain, ke/16 the share of
+#  the final mixer's error in theirs, kf/64 the final one's gain, sg/64 the
+#  SSE's and se/16 the share of the coder's error in its; bw/16 the final
+#  mixer's share of the coder's probability.  (The SSE is by f alone.)
+Number kg, 1, 0!01010011
+Number ke, 1, 0!01100
+Number kf, 1, 0!10000000
+Number sg, 1, 0!11000000
+Number se, 1, 0!00000
+Number bw, 1, 0!00100
 
 
 #  Frozen: what bin never reads, which live would only take opt.pl's trials:
-#  it codes with bit() alone: no mantissa (rT, mwT, mt); no hint (lrm, mbm, index n); no signs (rG, mwG, index g).
+#  it codes with bit() alone: no mantissa (rT, mwT, mt); no hint (index n); no signs (rG, mwG, index g).
 ! Number rT, 1, 0!00000000
 ! Number mwT, 1, 0!00000000
 ! Number mt, 1, 0!000
-! Number lrm, 1, 0!00000
-! Number mbm, 1, 0!00000000
 ! Number rG, 1, 0!00000000
 ! Number mwG, 1, 0!00000000
 

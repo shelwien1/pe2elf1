@@ -11,7 +11,7 @@
     decision slot), `_Z` the distance counters (by z, the distance's bucket
     and the slot), `_G` the sign counters (by the sign prediction's bucket
     and the magnitude's closeness to the prediction).  The mixers, the final
-    mixer and the APMs are jv_fam's own (jfam.inc).  */
+    mixer and the SSEs are jv_fam's own (jfam.inc).  */
 
 void H3_dh_make( const H_dh_v & D, jvx & X ) {
   int x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, m0, m1, m2, a0, a1, z;
@@ -146,19 +146,19 @@ struct V3_dh {
   // a table's index: 0 direct, else hashed into 2^h rows
   static const int hc[16];
   static const sz kc[16];  // its rows
-  // the mixers' and APMs' rows
+  // the mixers' and SSEs' rows
   static const int kM0, kM1, kM2, kS0, kS1, kZ;
-  // the counters' limits, the parametric scale, the mixers' rates (first
-  // layer, its boost at the start, the final one)
-  static const int lim, limz, psn, lr, lrb, lrf;
-  static const int lrp, lrfp;  // lr and lrf of a primed start (0 in the .idx: lr, lrf)
+  // the counters' limits, the parametric scale
+  static const int lim, limz, psn;
+  // the filters' (kalman.inc): the first mixers' gain (Q8) and the share of
+  // the final mixer's error in theirs (of 256), the final mixer's gain, the
+  // SSEs' and the share of the coder's error in theirs
+  static const int kg, ke, kf, sg, se;
   // by the decision's slot (version 71), at a zero (z), the sign (s), an
-  // exponent bit (e) and a mantissa bit (m): the mixers' rates, the first
-  // ones' and the final one's in 16ths of lr and lrf; the APMs' rate; the
-  // output's weights of the final mixer and the first two APMs, in 16ths
-  // (the third APM's 16 less theirs)
-  static const int lkz, lks, lke, lkm, fkz, fks, fke, fkm;
-  static const int arz, ars, are, arm, bz0, bz1, bz2, bs0, bs1, bs2, be0, be1, be2, bm0, bm1, bm2;
+  // exponent bit (e) and a mantissa bit (m): the output's weights of the
+  // final mixer and the first two SSEs, in 16ths (the third SSE's 16 less
+  // theirs)
+  static const int bz0, bz1, bz2, bs0, bs1, bs2, be0, be1, be2, bm0, bm1, bm2;
 };
 #define set const int V3_dh::
 set hc[16] = {
@@ -177,15 +177,11 @@ set kZ = (int)FCX(z_Volume);
 set lim = tc_clamp(FCX(lim), 1, 1023);
 set limz = tc_clamp(FCX(limz), 1, 1023);
 set psn = tc_clamp(FCX(psn), 1, 255);
-set lr = tc_clamp(FCX(lr), 1, 4095);
-set lrb = tc_clamp(FCX(lrb), 0, 8191);
-set lrf = tc_clamp(FCX(lrf), 1, 4095);
-set lrp = FCX(lrp) ? tc_clamp(FCX(lrp), 1, 4095) : tc_clamp(FCX(lr), 1, 4095);
-set lrfp = FCX(lrfp) ? tc_clamp(FCX(lrfp), 1, 4095) : tc_clamp(FCX(lrf), 1, 4095);
-set arz = tc_clamp(FCX(arz), 1, 15);
-set ars = tc_clamp(FCX(ars), 1, 15);
-set are = tc_clamp(FCX(are), 1, 15);
-set arm = tc_clamp(FCX(arm), 1, 15);
+set kg = tc_clamp(FCX(kg), 1, 255) * 4;
+set ke = tc_clamp(FCX(ke), 0, 16) * 16;
+set kf = tc_clamp(FCX(kf), 1, 255) * 4;
+set sg = tc_clamp(FCX(sg), 1, 255) * 4;
+set se = tc_clamp(FCX(se), 0, 16) * 16;
 set bz0 = tc_clamp(FCX(bz0), 0, 16);
 set bz1 = tc_clamp(FCX(bz1), 0, 16);
 set bz2 = tc_clamp(FCX(bz2), 0, 16);
@@ -198,14 +194,6 @@ set be2 = tc_clamp(FCX(be2), 0, 16);
 set bm0 = tc_clamp(FCX(bm0), 0, 16);
 set bm1 = tc_clamp(FCX(bm1), 0, 16);
 set bm2 = tc_clamp(FCX(bm2), 0, 16);
-set lkz = tc_clamp(FCX(lkz), 0, 63);
-set lks = tc_clamp(FCX(lks), 0, 63);
-set lke = tc_clamp(FCX(lke), 0, 63);
-set lkm = tc_clamp(FCX(lkm), 0, 63);
-set fkz = tc_clamp(FCX(fkz), 0, 63);
-set fks = tc_clamp(FCX(fks), 0, 63);
-set fke = tc_clamp(FCX(fke), 0, 63);
-set fkm = tc_clamp(FCX(fkm), 0, 63);
 #undef set
 const sz V3_dh::kc[16] = {
     tc_rows(FCX(x0_Volume), FCX(h0)),   tc_rows(FCX(x1_Volume), FCX(h1)),   tc_rows(FCX(x2_Volume), FCX(h2)),

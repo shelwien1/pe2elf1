@@ -351,29 +351,31 @@ struct Model : tc_rc<f_DEC> {
 #define H_NUM(F) kFam_##F,
   enum { PJ_FAMS(H_NUM) PJ_VFAMS(H_NUM) kFams };
 #undef H_NUM
-  static INLINE PriorRef<i32> start_of(int f, PriorRef<i32> r) { return ENC && prior_train ? prior_train->jp[f].ref() : r; }
-  // the tables, mapped, as the run starts; primed, the mixers' and the
-  // fits' trained weights (prior.inc) in place of their plain start, and
-  // the mixers' rates of that start (prime(); else rates() of the plain one)
+  static INLINE PriorRef<i32> start_of(PriorTab (PriorTrain::*t)[PriorTrain::N], int f, PriorRef<i32> r) {
+    return ENC && prior_train ? (prior_train->*t)[f].ref() : r;
+  }
+  // the tables, mapped, as the run starts; primed, the mixers', the SSEs' and
+  // the fits' trained start (prior.inc) in place of their plain one
   void start(bool primed) {
     primed_ = primed;
 #define H_MAP(F)                                                                       \
   if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
   f_##F.wire(t_##F, rco_);                                                             \
-  if (primed_) f_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                     \
-  else f_##F.rates(false);                                                             \
-  if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F);
+  f_##F.prime(primed_ ? start_of(&PriorTrain::jp, kFam_##F, prior_ref(jp_##F)) : prior_ref(nullptr), \
+              primed_ ? start_of(&PriorTrain::jc, kFam_##F, prior_ref(jc_##F)) : prior_ref(nullptr)); \
+  if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F, prior_train->jc + kFam_##F);
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
   if (primed_) {                                                                     \
-    v_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                              \
-    if (ENC && prior_train) v_##F.prime_apm(prior_train->ja[kFam_##F].ref());        \
-    else v_##F.prime_apm(prior_ref(ja_##F));                                         \
-  } else                                                                             \
-    v_##F.rates(false);                                                              \
-  if (ENC && prior_train) v_##F.learn(prior_train->jp + kFam_##F, prior_train->ja + kFam_##F);
+    v_##F.prime(start_of(&PriorTrain::jp, kFam_##F, prior_ref(jp_##F)),              \
+                start_of(&PriorTrain::jc, kFam_##F, prior_ref(jc_##F)));             \
+    if (ENC && prior_train) v_##F.prime_sse(prior_train->ja[kFam_##F].ref());        \
+    else v_##F.prime_sse(prior_ref(ja_##F));                                         \
+  }                                                                                  \
+  if (ENC && prior_train)                                                            \
+    v_##F.learn(prior_train->jp + kFam_##F, prior_train->jc + kFam_##F, prior_train->ja + kFam_##F);
     PJ_VMAIN(H_VMAP)
   }
   // the other value sets' tables, mapped (once) as a plane first runs its
@@ -382,7 +384,7 @@ struct Model : tc_rc<f_DEC> {
     if (t_ah) return;
     PJ_VALT(H_VMAP)
   }
-  // the lossless family's table, mixers and APMs, mapped (once) as the first
+  // the lossless family's table, mixers and SSEs, mapped (once) as the first
   // lossless image starts: an archive of JPEG images never takes their
   // memory (version 72's selectors made them 0.7 MB)
   void vll_map() {

@@ -11,7 +11,7 @@
 //   #define FC_FAM   skp      // the family: its variables (H_skp_v), node counts
 //   #define FC_NC    10       // counters: the first FC_NC of A-E, H-L
 //   #define FC_NMIX  3        // mixers: 1 (by index m), or 3 (m, w, s) and the final one
-//   #define FC_NAPM  2        // APMs: 0, or 2 (by s, refining A's; by f, the last step)
+//   #define FC_NAPM  2        // SSEs: 0, or 2 contexts of them (by s, an input's and one of the last step's; by f, the other)
 //   #include "../../famcfg.inc"
 //
 // and the template declaring the tables of that shape. Every clamp is the
@@ -72,8 +72,8 @@ struct FC_NAME {
   static u64 bytes(const T* t) { return t->FCX(Size); }
   static const int ND = FCF(_ND), MND = FCF(_MND), NG = FCF(_NG);
   static const int NC = FC_NC, NMIX = FC_NMIX, NAPM = FC_NAPM;
-  // the mixers' inputs: two per counter, the APM's refinement of A's (A's
-  // own without APMs), the outside prediction, the bias and the hint's
+  // the mixers' inputs: two per counter, the SSE's refinement of A's (A's
+  // own without SSEs), the outside prediction, the bias and the hint's
   // counter, in lanes of 8
   static const int NIN = (2 * NC + 4 + 7) / 8 * 8;
   static const u64 Uses = 0 FCX(USES)(FC_USE);  // the variables the indices read
@@ -82,20 +82,20 @@ struct FC_NAME {
   static const sz kc[NC];                       // its rows
   static const long long vol[NC];               // its index's Volume (bm.inc)
   static const int rT, mwT, mt, rG, mwG;        // the mantissa's counters and tree, the signs'
-  static const int lr, mb, lrm, mbm;            // the mixers' rates
-  static const int lrf;                         // the final mixer's (0 in the .idx: lr)
-  static const int ndt, lrn, lfn;               // on noise (nd at ndt or above; ndt 0: never), their rates (0: lr, lrf)
-  static const int lrp, lrfp, lrnp, lfnp;       // the four of a primed start (archive version 29 on; 0 in the .idx: lr, lrf)
+  // the filters' (kalman.inc): the first mixers' gain (Q8) and the share of
+  // the final mixer's error in theirs (of 256), the final mixer's gain, the
+  // SSEs' and the share of the coder's error in theirs; bw/16 the final
+  // mixer's share of the coder's probability
+  static const int kg, ke, kf, sg, se, bw;
+  static const int ndt;                         // noise: nd at ndt or above (ndt 0: never)
   static const int hM, hT, hN;                  // mixer 1's, the mantissa's, its mixer's index
   static const sz kM, kT, kN, kG;               // their rows, and the signs'
   // (0 where the shape has not the part, which tc_fam then never reads)
-  static const int hS;  // mixer 3's and APM 1's index
+  static const int hS;  // mixer 3's and SSE 1's index
   static const sz kS;
   static const sz kW;   // mixer 2's rows (its index is direct)
-  static const int hF;  // APM 2's index
+  static const int hF;  // SSE 2's index
   static const sz kF;
-  static const int rS1, rS2, qs, qf, bw;  // the APMs' rates and widths, and the last one's share
-  static const int fa;  // 1: both APMs refine the final probability, averaged with it (bw its share)
   // the tables, in the order tc_fam takes them
   static void tables(T* t, tc_tabs<Cnt>& b) {
 #define FC_TAB(U, l)                                                                                 \
@@ -105,14 +105,8 @@ struct FC_NAME {
     FC_CNT(FC_TAB)
 #undef FC_TAB
     b.T = t->FCX(MT), b.G = t->FCX(G);
-    b.W = t->FCX(W), b.WC = t->FCX(WC), b.WM = t->FCX(WM), b.WMC = t->FCX(WMC);
-#if FC_NMIX > 1
-    b.W2 = t->FCX(W2), b.W2C = t->FCX(W2C), b.W3 = t->FCX(W3), b.W3C = t->FCX(W3C);
-    b.WF = t->FCX(WF), b.WFC = t->FCX(WFC);
-#endif
-#if FC_NAPM
-    b.S = t->FCX(S), b.SC = t->FCX(SC), b.F = t->FCX(F), b.FC = t->FCX(FC);
-#endif
+    b.W = t->FCX(W), b.W2 = t->FCX(W2), b.W3 = t->FCX(W3), b.WF = t->FCX(WF), b.WM = t->FCX(WM);
+    b.SA = t->FCX(SA), b.S = t->FCX(S), b.F = t->FCX(F);
   }
 };
 
@@ -133,22 +127,13 @@ set mwT = tc_clamp(FCX(mwT) * 64, 0, CM_CONE / 4);
 set mt = tc_clamp(FCX(mt), 0, TC_MTREE);
 set rG = tc_clamp(FCX(rG), 1, CM_TMAX);
 set mwG = tc_clamp(FCX(mwG) * 64, 0, CM_CONE / 4);
-set lr = tc_clamp(FCX(lr), 1, 255);
-set mb = tc_clamp(FCX(mb), 0, 255);
-set lrf = FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255);
+set kg = tc_clamp(FCX(kg), 1, 255) * 4;
+set ke = tc_clamp(FCX(ke), 0, 16) * 16;
+set kf = tc_clamp(FCX(kf), 1, 255) * 4;
+set sg = tc_clamp(FCX(sg), 1, 255) * 4;
+set se = tc_clamp(FCX(se), 0, 16) * 16;
+set bw = FC_NAPM ? tc_clamp(FCX(bw), 0, 16) : 16;
 set ndt = tc_clamp(FCX(ndt), 0, 64);
-set lrn = FCX(lrn) ? tc_clamp(FCX(lrn), 1, 255) : tc_clamp(FCX(lr), 1, 255);
-set lfn = FCX(lfn) ? tc_clamp(FCX(lfn), 1, 255) : (FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255));
-#define FC_LRP (FCX(lrp) ? tc_clamp(FCX(lrp), 1, 255) : tc_clamp(FCX(lr), 1, 255))
-#define FC_LRFP (FCX(lrfp) ? tc_clamp(FCX(lrfp), 1, 255) : FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255))
-set lrp = FC_LRP;
-set lrfp = FC_LRFP;
-set lrnp = FCX(lrn) ? tc_clamp(FCX(lrn), 1, 255) : FC_LRP;
-set lfnp = FCX(lfn) ? tc_clamp(FCX(lfn), 1, 255) : FC_LRFP;
-#undef FC_LRP
-#undef FC_LRFP
-set lrm = tc_clamp(FCX(lrm), 1, 64);
-set mbm = tc_clamp(FCX(mbm), 0, 255);
 set hM = FC_HASH(FCX(m_Volume), FCX(hM));
 set hT = FC_HASH(FCX(t_Volume), FCX(hT));
 set hN = FC_HASH(FCX(n_Volume), FCX(hN));
@@ -159,20 +144,8 @@ set hS = 0;
 #endif
 #if FC_NAPM
 set hF = FC_HASH(FCX(f_Volume), FCX(hF));
-set rS1 = cm_apm_limit(tc_clamp(FCX(rS1), 1, 15));
-set rS2 = cm_apm_limit(tc_clamp(FCX(rS2), 1, 15));
-set qs = cm_apm_q(FCX(qs));
-set qf = cm_apm_q(FCX(qf));
-set bw = tc_clamp(FCX(bw), 0, 16);
-set fa = FCX(fa) ? 1 : 0;
 #else
 set hF = 0;
-set rS1 = 0;
-set rS2 = 0;
-set qs = 0;
-set qf = 0;
-set bw = 0;
-set fa = 0;
 #endif
 #undef set
 #define set const sz FC_NAME::

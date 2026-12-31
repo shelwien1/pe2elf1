@@ -48,25 +48,16 @@ static const int H3_sd_mwI = (0+0) * (1);
 static const int H3_sd_mwJ = (0+0) * (1);
 static const int H3_sd_mwK = (0+0) * (1);
 static const int H3_sd_mwL = (0+0) * (1);
-static const int H3_sd_rS1 = (8+0) * (1);
-static const int H3_sd_rS2 = (8+0) * (1);
-static const int H3_sd_lr = (15+0) * (1);
-static const int H3_sd_lrf = (0+0) * (1);
-static const int H3_sd_lrp = (28+0) * (1);
-static const int H3_sd_lrfp = (31+0) * (1);
 static const int H3_sd_ndt = (0+0) * (1);
-static const int H3_sd_lrn = (0+0) * (1);
-static const int H3_sd_lfn = (0+0) * (1);
-static const int H3_sd_mb = (254+0) * (1);
-static const int H3_sd_fa = (0+0) * (1);
-static const int H3_sd_bw = (0+0) * (1);
-static const int H3_sd_qs = (30+3) * (1);
-static const int H3_sd_qf = (52+3) * (1);
+static const int H3_sd_kg = (83+0) * (1);
+static const int H3_sd_ke = (8+0) * (1);
+static const int H3_sd_kf = (64+0) * (1);
+static const int H3_sd_sg = (96+0) * (1);
+static const int H3_sd_se = (8+0) * (1);
+static const int H3_sd_bw = (8+0) * (1);
 static const int H3_sd_rT = (255+0) * (1);
 static const int H3_sd_mwT = (0+0) * (1);
 static const int H3_sd_mt = (2+0) * (1);
-static const int H3_sd_lrm = (0+0) * (1);
-static const int H3_sd_mbm = (0+0) * (1);
 static const int H3_sd_rG = (0+0) * (1);
 static const int H3_sd_mwG = (0+0) * (1);
 static const int H3_sd_hA = (5+0) * (1);
@@ -118,20 +109,14 @@ struct H3_sd_T {
   cm_cnt2 H3_sd_K[tc_rows(H3_sd_k_Volume, H3_sd_hK) * H_sd_ND];
   cm_cnt2 H3_sd_L[tc_rows(H3_sd_l_Volume, H3_sd_hL) * H_sd_ND];
   cm_cnt H3_sd_MT[tc_rows(H3_sd_t_Volume, H3_sd_hT) * H_sd_MND];
-  i16 H3_sd_S[tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * cm_apm_q(H3_sd_qs)];
-  u8 H3_sd_SC[tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * cm_apm_q(H3_sd_qs)];
-  i16 H3_sd_F[tc_rows(H3_sd_f_Volume, H3_sd_hF) * H_sd_ND * cm_apm_q(H3_sd_qf)];
-  u8 H3_sd_FC[tc_rows(H3_sd_f_Volume, H3_sd_hF) * H_sd_ND * cm_apm_q(H3_sd_qf)];
+  ks_pt H3_sd_SA[tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * KS_N];
+  ks_pt H3_sd_S[tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * KS_N];
+  ks_pt H3_sd_F[tc_rows(H3_sd_f_Volume, H3_sd_hF) * H_sd_ND * KS_N];
   i32 H3_sd_W[tc_rows(H3_sd_m_Volume, H3_sd_hM) * H_sd_ND * TC_MIXN];
-  u8 H3_sd_WC[tc_rows(H3_sd_m_Volume, H3_sd_hM) * H_sd_ND];
-  i32 H3_sd_WM[tc_rows(H3_sd_n_Volume, H3_sd_hN) * H_sd_MND * 3];
-  u8 H3_sd_WMC[tc_rows(H3_sd_n_Volume, H3_sd_hN) * H_sd_MND];
+  i32 H3_sd_WM[tc_rows(H3_sd_n_Volume, H3_sd_hN) * H_sd_MND * 8];
   i32 H3_sd_W2[H3_sd_w_Volume * H_sd_ND * TC_MIXN];
-  u8 H3_sd_W2C[H3_sd_w_Volume * H_sd_ND];
   i32 H3_sd_W3[tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * TC_MIXN];
-  u8 H3_sd_W3C[tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND];
-  i32 H3_sd_WF[H_sd_ND * 5 * 4];
-  u8 H3_sd_WFC[H_sd_ND * 5];
+  i32 H3_sd_WF[H_sd_ND * 5 * 8];
   cm_cnt H3_sd_G[H3_sd_g_Volume * H_sd_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -148,20 +133,14 @@ struct H3_sd_T {
                               + (unsigned long long)sizeof(cm_cnt2) * (unsigned long long)(tc_rows(H3_sd_k_Volume, H3_sd_hK) * H_sd_ND)
                               + (unsigned long long)sizeof(cm_cnt2) * (unsigned long long)(tc_rows(H3_sd_l_Volume, H3_sd_hL) * H_sd_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(tc_rows(H3_sd_t_Volume, H3_sd_hT) * H_sd_MND)
-                              + (unsigned long long)sizeof(i16) * (unsigned long long)(tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * cm_apm_q(H3_sd_qs))
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * cm_apm_q(H3_sd_qs))
-                              + (unsigned long long)sizeof(i16) * (unsigned long long)(tc_rows(H3_sd_f_Volume, H3_sd_hF) * H_sd_ND * cm_apm_q(H3_sd_qf))
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_sd_f_Volume, H3_sd_hF) * H_sd_ND * cm_apm_q(H3_sd_qf))
+                              + (unsigned long long)sizeof(ks_pt) * (unsigned long long)(tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * KS_N)
+                              + (unsigned long long)sizeof(ks_pt) * (unsigned long long)(tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * KS_N)
+                              + (unsigned long long)sizeof(ks_pt) * (unsigned long long)(tc_rows(H3_sd_f_Volume, H3_sd_hF) * H_sd_ND * KS_N)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_sd_m_Volume, H3_sd_hM) * H_sd_ND * TC_MIXN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_sd_m_Volume, H3_sd_hM) * H_sd_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_sd_n_Volume, H3_sd_hN) * H_sd_MND * 3)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_sd_n_Volume, H3_sd_hN) * H_sd_MND)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_sd_n_Volume, H3_sd_hN) * H_sd_MND * 8)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(H3_sd_w_Volume * H_sd_ND * TC_MIXN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(H3_sd_w_Volume * H_sd_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND * TC_MIXN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(H3_sd_s_Volume, H3_sd_hS) * H_sd_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(H_sd_ND * 5 * 4)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(H_sd_ND * 5)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(H_sd_ND * 5 * 8)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(H3_sd_g_Volume * H_sd_NG);
   void H3_sd_Init( void ) {}
   void H3_sd_Quit( void ) {}

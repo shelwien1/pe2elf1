@@ -1,5 +1,5 @@
 // lv3.inc -- level 3, the one level of pjpg: the stock-shape families
-// (IDX/l3, tc_fam: ten counters, three mixers and the final one, two APMs)
+// (IDX/l3, tc_fam: ten counters, three mixers and the final one, two SSEs)
 // and the value-shape families (IDX/l3v, jfam.inc's jv_fam), generated
 // into MOD/l3: each family's constants and tables (_h.inc), its index
 // builder and its configuration class C3_<family> or V3_<family> (_p.inc);
