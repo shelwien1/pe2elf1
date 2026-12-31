@@ -446,7 +446,7 @@ threads faulting in a private table's pages make for it: a 15 MB input of three 
 two text files, in four segments, 11.3 s instead of 13.8, the system's time 0.6 s instead of
 2.3. Version 78 gives the value coders' mixers rows of their own for an image that takes the one
 before it as context (a clip's frame, a web size after a larger one, a burst's photograph),
-trained apart on 14 files of such images (`./mk.sh kprior`; the rest of the trained start as it
+trained apart on 14 files of such images (the rest of the trained start as it
 was, so an archive with no such image is as version 77 wrote it but its version byte): 41
 web-size sets and clips 0.11 % smaller (21,788,694 bytes instead of 21,812,935, none larger), 19
 clips 0.11 % (10,546,762 instead of 10,558,398), 107 pairs of a photograph and a copy 2,351
@@ -1753,10 +1753,6 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh tuning` | `./pjpg-tune`, every IDX parameter patchable (`IDX/opt.pl`) |
 | `./mk.sh dump DIR FILE...` | what each family codes, per file (`-DPJPG_DUMP`) |
 | `./mk.sh famtune` | `./famtune`, which codes a family's dumps again under patched parameters (`IDX/ftune.py`) |
-| `./mk.sh prior [+]ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start (its mixers' and fits' weights, the value families' APMs' rows), from the files (`IDX/prior.py`; with `+`, learning on from `prior.inc` as it is; changes every archive: a new archive version) |
-| `./mk.sh lsprior ROUNDS FILE...` | after them, train apart the lossless family's mixers (`IDX/prior.py --ls`), from lossless images (version 108's: `./mk.sh lsprior 8` on the 14 of `test/mkll.py`) |
-| `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
-| `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits`, the means over the files of the fits' weights after each), each round from the one before (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -1766,9 +1762,10 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] [-thumb FILE[:WxH[,CxR]]] IN OUT  compress
 pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress
 pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress, compare
+pjpg p [-q] [-z] [-n ROUNDS] [-t N] [-r RAW] IN PRIORS.INC  learn the trained start (prior.inc)
 ```
 
-IN `-` is standard input, for `c`, `d` and `t` (`curl -s URL | pjpg c - photo.pjpg`), and so is
+IN `-` is standard input, for every command (`curl -s URL | pjpg c - photo.pjpg`), and so is
 the RAW that `d` reads, but not both; the messages call it `(stdin)`. It is read whole before
 the coding starts; sent from a file of 16 MB or more (`< FILE`), it is mapped as a named one is;
 from a pipe it is held in memory up to 16 MB, past that in a file without a name beside OUT
@@ -1792,6 +1789,31 @@ archive inside it (a segment's, a frame's), which would give a part of the outpu
 before the archive holding `PJPG` and a version byte after it (100 to 135) are refused the same
 way, so a preview must not hold them. The search takes about 2.5 ms a MB of bytes before the
 archive and none where IN begins with one.
+
+`p` learns `prior.inc`, the trained start every archive's model begins with (its mixers' and
+fits' weights, the value families' APMs' rows), from the images of IN: an archive of pjpg's
+(decompressed first; `-r` its RAW), or any file that holds images (a tar, one JPEG). In each of
+ROUNDS rounds (`-n`, 16 without it) every image is compressed by itself from what the rounds
+before learnt, and each row of weights becomes the mean of what it was at the end of the images
+that moved it; a row that none moved stays. Runs of related images (a photograph's sizes, a
+burst, a motion JPEG's frames) are then compressed together, for the rows of the planes that take
+an earlier image as context alone. The first round starts from this pjpg's own `prior.inc`, or
+with `-z` from the plain start, after a change of the model's contexts (a table of another size
+is learnt from the plain start in any case). PRIORS.INC is written after every round, so a run
+can be stopped at any time; `-n 0` writes the start as it is. The result does not depend on `-t`.
+It takes the time to compress the images `ROUNDS + 2` times, and says how far it is: a line a
+round, the progress line in a terminal, and at the end the images' size with the start before and
+the one learnt:
+
+```
+train.tar: 186 images, 26 runs of related ones: 20558084 bytes a round
+round 1 of 16: 12630650 bytes, 20987 ms, 5:14 left
+...
+```
+
+To use it, put it in `prior.inc`'s place and build pjpg again: its archives are then of another
+format (raise `kVersion`), as decompressing starts from the same tables. The start in the tree was
+learnt from 63 photographs, 14 files of related images and 14 lossless images (`test/mkll.py`).
 
 `-v` prints what each part of the model costs. Where stderr is a terminal, a run that takes
 more than a second shows a progress line there, written over every quarter of a second

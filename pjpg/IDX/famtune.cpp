@@ -24,7 +24,10 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include <pthread.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #else
 #include <io.h>
@@ -41,6 +44,7 @@
 
 #include "../err.inc"
 #include "../mem.inc"
+#include "../thr.inc"
 #include "../cmbase.inc"
 #include "../rcio.inc"
 #include "../rc.inc"
@@ -49,6 +53,7 @@ namespace pjpg_fw {
 }
 #include "../cm.inc"
 #include "../mapping.inc"
+#include "../ptab.inc"
 #include "../fam.inc"
 #include "../bm.inc"
 // the level's families, inside the namespace as pjpg.inc includes them
@@ -126,7 +131,7 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
         case 'P':  // (archive version 29 on: the trained start, prior.inc)
-          f->prime(prior);
+          f->prime(prior_ref(prior));
           break;
         case 'L': {  // (its rates rising: the blocks coded, and all the way or not)
           const u64 b = (u64)tc_dump_get(p, e);
@@ -214,7 +219,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
         case 'P':
-          f->prime(prior), f->prime_apm(aprior);
+          f->prime(prior_ref(prior)), f->prime_apm(prior_ref(aprior));
           break;
         case 'C': {
           i64 b = tc_dump_get(p, e);

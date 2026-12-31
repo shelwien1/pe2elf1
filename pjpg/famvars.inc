@@ -79,7 +79,7 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 //       them, 2 below twice, 3 more (in ed and dc too); from version 78
 //       tm 1 where the plane takes a kept part's blocks as context (JPlane::
 //       prev), else 0: the first field of the mixers' contexts m0 to m2 (in
-//       ed and dc too), whose rows of 1 prior.inc trains apart (IDX/prior.py)
+//       ed and dc too), whose rows of 1 are learnt apart (ptab.inc)
 #define H_ac_VARS(X)                                                                                                 \
   X(j, 0) X(kz, 0) X(cls, 0) X(left, 0) X(nz, 0) X(nzd, 0) X(wavg, 0) X(c1, 0) X(c8, 0) X(s1, 0) X(s8, 0) X(s9, 0) \
   X(sa, 0) X(sl, 0) X(sal, 0) X(pls, 0) X(plr, 0) X(lsc, 0) X(act, 0) X(run, 0) X(lrem, 0) X(lrun, 0) X(xpx, 0)    \
@@ -155,22 +155,22 @@ typedef H_dc_v H_dh_v;
 template <class V>
 struct jv_full {
   static constexpr int m = 16, s = 0, par = 1, dc = 0;
-  static constexpr bool zx = false;
+  static constexpr bool zx = false, tm = true;
 };
 template <>
 struct jv_full<H_ls_v> {
   static constexpr int m = 2, s = LL_START, par = LL_PARAM, dc = 0;
-  static constexpr bool zx = false;
+  static constexpr bool zx = false, tm = false;
 };
 template <>
 struct jv_full<H_dc_v> {
   static constexpr int m = 16, s = 0, par = 1, dc = 1;
-  static constexpr bool zx = true;
+  static constexpr bool zx = true, tm = true;
 };
 template <>
 struct jv_full<H_ed_v> {
   static constexpr int m = 16, s = 0, par = 1, dc = 0;
-  static constexpr bool zx = true;
+  static constexpr bool zx = true, tm = true;
 };
 
 // a family's variables as the locals of its index builder (family.inc)

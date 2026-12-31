@@ -110,6 +110,7 @@ struct Show {
   // the input's bytes that a frame's table takes too (its copies: total
   // less than us)
   u64 cs, us;
+  bool bare;  // (neither size nor ratio shown: p's, whose total is of every pass)
   int len;  // (the line's, to clear it: under g while on)
 };
 static Show show_;
@@ -185,13 +186,13 @@ static void* show_run(void*) {
       show_time(e, sizeof e, left);
       snprintf(r, sizeof r, ", %s left", e);
     }
-    const u64 q = show_ratio(s), m = mem_used();
+    const u64 q = s.bare ? 0 : show_ratio(s), m = mem_used();
     int k = q && q < 100000 ? snprintf(x, sizeof x, ", ratio %u.%02u%%", (unsigned)(q / 100), (unsigned)(q % 100)) : 0;
     if (m) snprintf(x + k, sizeof x - (size_t)k, ", RAM %" PRIu64 " MB", (m + (1 << 19)) >> 20);
     // (in 79 columns, so that \r goes back to its start: without "pjpg: ",
     // then without the size, where it is longer)
     for (int j = 0; j < 3; j++) {
-      k = snprintf(b, sizeof b, "\r%s%s%s: %u.%u%%%s, %s%s", j ? "" : "pjpg: ", s.what, j < 2 ? z : "", (unsigned)(pm / 100),
+      k = snprintf(b, sizeof b, "\r%s%s%s: %u.%u%%%s, %s%s", j ? "" : "pjpg: ", s.what, j < 2 && !s.bare ? z : "", (unsigned)(pm / 100),
                    (unsigned)(pm / 10 % 10), x, a, r);
       k = Min(k, (int)sizeof b - 1);
       if (k <= 80) break;
@@ -221,6 +222,13 @@ static void show_runs(u64 (*done)(const void*, size_t), const void* ctx, const v
   if (!show_.on) return;
   show_.g.lock();
   show_.done = done, show_.ctx = ctx, show_.p = (const u8*)p, show_.n = n, show_.stride = stride, show_.total = total;
+  show_.g.unlock();
+}
+// and what is being done, from here on
+static void show_what(const char* what) {
+  if (!show_.on) return;
+  show_.g.lock();
+  show_.what = what;
   show_.g.unlock();
 }
 static u64 show_one(const void* a, size_t i) { return ((const PjProg*)a)[i].done(); }
@@ -487,7 +495,7 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
         if (more) c->addout(ob, kIo);
       },
       [&](uint code) {
-        if (code == kYieldStats && verbose && st)
+        if (code == kYieldStats && (verbose || prior_train) && st)
           st->add(*c);
         else if (code == kYieldFail && !(defer && mem_short_) && !a.scan)
           say("%s", c->note);
@@ -1067,9 +1075,48 @@ static i64 seg_crop(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const 
   }
   return d;
 }
+// (compressor only) the cuts between two images of one picture (seg_rel(),
+// seg_crop()): of the np pieces' images in order, jobs[c].refs piece c's,
+// from the g[c]-th on, those of each image and an earlier one of the latest
+// kFineLook, big[c] none before piece c (null: piece 0 alone): one added
+// to si[k] at the first cut spanned, the one before image k, and taken from
+// that after the last
+static void seg_spans(const Job* jobs, size_t np, const bool* big, const size_t* g, i32* si) {
+  static constexpr size_t kFineLook = 64;
+  struct Im {
+    const PjRef* r;
+    size_t k;
+  };
+  Buf<Im> win;
+  win.Init();
+  i32 tu[8][256];
+  i64 tx[8], ty[8];
+  for (size_t c = 0; c < np; c++) {
+    if (big && big[c]) win.clear();
+    const Buf<PjRef>& rs = jobs[c].refs;
+    for (size_t k = 0; k < rs.size(); k++) {
+      const PjRef& b = rs[k];
+      for (int t = 0; t < 8; t++) Compressor::thumb_turn(b.t, t, b.X, b.Y, tu[t], tx[t], ty[t]);
+      // (and the image b is nearest a part of, if under kRefCropD: the
+      // nearest alone, as any pair compared would be another photograph's
+      // at times)
+      size_t wc = win.size();
+      i64 dc = Compressor::kRefCropD;
+      for (size_t w = 0; w < win.size(); w++) {
+        if (seg_rel(*win[w].r, b, tu, tx, ty)) si[win[w].k + 1]++, si[g[c] + k + 1]--;
+        const i64 d = seg_crop(*win[w].r, b, tu, tx, ty);
+        if (d < dc) dc = d, wc = w;
+      }
+      if (wc < win.size()) si[win[wc].k + 1]++, si[g[c] + k + 1]--;
+      if (win.size() == kFineLook) memmove(win.data(), win.data() + 1, (kFineLook - 1) * sizeof(Im)), win.resize(kFineLook - 1);
+      win.push_back(Im{&b, g[c] + k});
+    }
+  }
+  win.Quit();
+}
 // (compressor only) cuts (pj_cuts()'s) with finer ones (its at kSegFine)
-// between them where no two images of one picture (seg_rel() or seg_crop(),
-// among the latest kFineLook of a segment of cuts' alone) are on either side
+// between them where no two images of one picture (seg_spans(),
+// in a segment of cuts' alone) are on either side
 // of one, or moved to the nearest such place, so that a set of unrelated
 // photographs too small for cuts at kSegMin is made in threads, each image
 // after a finer cut losing only the statistics the images before it taught
@@ -1090,7 +1137,6 @@ static i64 seg_crop(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const 
 static void seg_fine(const char* fn, const PjSrc& in, const PjIndex& ix, Buf<u64>& cuts, int nthr, Buf<PjRef>& ext,
                      Buf<size_t>& en) {
   const u64 n = in.n;
-  static constexpr size_t kFineLook = 64;
   Buf<u64> fc, u;
   fc.Init(), u.Init();
   pj_cuts(ix, in, fc, kSegFine);
@@ -1131,16 +1177,8 @@ static void seg_fine(const char* fn, const PjSrc& in, const PjIndex& ix, Buf<u64
     while (i < cuts.size() && cuts[i] < u[c - 1]) i++;
     big[c] = i < cuts.size() && cuts[i] == u[c - 1];
   }
-  struct Im {
-    const PjRef* r;
-    size_t k;
-  };
-  Buf<Im> win;  // (the latest kFineLook images since the last of cuts)
-  win.Init();
-  i32 tu[8][256];
-  i64 tx[8], ty[8];
+  seg_spans(jobs, np, big, g, si);
   for (size_t c = 0; c < np; c++) {
-    if (big[c]) win.clear();
     const Buf<PjRef>& rs = jobs[c].refs;
     // its bytes neither in an image nor 0 (a tar's padding, say)
     const u64 pe = jobs[c].base + jobs[c].n;
@@ -1155,25 +1193,7 @@ static void seg_fine(const char* fn, const PjSrc& in, const PjIndex& ix, Buf<u64
     for (size_t k = 0; k < rs.size(); k++) other(Min<u64>(rs[k].at, pe)), at = Max(at, Min<u64>(rs[k].at + rs[k].len, pe));
     other(pe);
     if (jobs[c].rc || rs.size() >= Compressor::kRefN || ob * 8 > jobs[c].n) sp[c]++, sp[c + 2]--;  // (cuts c and c + 1)
-    for (size_t k = 0; k < rs.size(); k++) {
-      const PjRef& b = rs[k];
-      for (int t = 0; t < 8; t++) Compressor::thumb_turn(b.t, t, b.X, b.Y, tu[t], tx[t], ty[t]);
-      // (and the image b is nearest a part of, if under kRefCropD: the
-      // nearest alone, as any pair compared would be another photograph's
-      // at times)
-      size_t wc = win.size();
-      i64 dc = Compressor::kRefCropD;
-      for (size_t w = 0; w < win.size(); w++) {
-        if (seg_rel(*win[w].r, b, tu, tx, ty)) si[win[w].k + 1]++, si[g[c] + k + 1]--;
-        const i64 d = seg_crop(*win[w].r, b, tu, tx, ty);
-        if (d < dc) dc = d, wc = w;
-      }
-      if (wc < win.size()) si[win[wc].k + 1]++, si[g[c] + k + 1]--;
-      if (win.size() == kFineLook) memmove(win.data(), win.data() + 1, (kFineLook - 1) * sizeof(Im)), win.resize(kFineLook - 1);
-      win.push_back(Im{&b, g[c] + k});
-    }
   }
-  win.Quit();
   PjAt pa;
   pa.Init(in);
   // (bl[k]: the cut before image k spanned; tl[k]: image k a JPEG's start
@@ -2157,6 +2177,8 @@ static bool thumb_run(const char* fn, const PjSrc& in, const ThumbOpt& o, Buf<u8
   return true;
 }
 
+#include "ptrain.inc"
+
 static int usage() {
   fputs(
       "pjpg - lossless JPEG recompressor\n"
@@ -2166,6 +2188,13 @@ static int usage() {
       "        (IN may hold other bytes before the archive, such as a preview\n"
       "        image put in front of it: the archive is found after them)\n"
       "  pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress, compare (nothing written)\n"
+      "  pjpg p [-q] [-z] [-n ROUNDS] [-t N] [-r RAW] IN PRIORS.INC\n"
+      "        learn the trained start (prior.inc, which pjpg is built with) from\n"
+      "        the images of IN, an archive or any file that holds some (a tar), in\n"
+      "        ROUNDS (default 16) rounds, each from the one before it, the first\n"
+      "        from this pjpg's own start, or with -z from none (after a change of\n"
+      "        the model's contexts); PRIORS.INC is written after each round.\n"
+      "        A pjpg built with another start reads its own archives alone\n"
       "  IN - is standard input (OUT - is not supported: OUT is a file)\n"
       "  -t N: the threads pjpg runs at most (default: one per CPU, 8 at most;\n"
       "        the archive is the same for any N): the segments of an input of\n"
@@ -2195,12 +2224,52 @@ static int usage() {
   return 2;
 }
 
+// (p) in's archive from byte skip on (arc; else in itself) decompressed into
+// a file of no name, and prior.inc learnt from the images there (Trainer)
+static int train(const char* fn, InFile& in, bool arc, u64 skip, InFile* raw, const char* by, int nthr, bool quiet, bool tty,
+                 int rounds, bool plain, OutFile& of, const char* out) {
+  InFile un;
+  un.Init(fn);
+  if (arc) {
+    OutFile f;
+    if (!f.make_tmp("a temporary file", by)) {
+      say("pjpg: %s: no temporary file can be made for it\n", fn);
+      return 2;
+    }
+    OutPlace to;
+    to.Init(&f);
+    Dec d = {fn, false, nthr, raw ? &raw->s : nullptr, raw ? raw->name : "", by, {}};
+    d.st.Init(), d.st.rawm = raw != nullptr;
+    if (tty && !quiet) show_begin("decompressing", in.s.n - skip, 0);
+    const int rc = decompress(d, in.s, skip, to);
+    show_end();
+    if (rc) return 1;
+    if (!un.from(f.f, to.n)) in_die(f.fn);
+  } else if (raw) {
+    say("pjpg: %s: not an archive: it takes no RAW file\n", fn);
+    return 1;
+  }
+  Trainer& t = *(Trainer*)mem_alloc(sizeof(Trainer));
+  t.Init(fn, arc ? &un.s : &in.s, nthr, quiet, plain);
+  if (tty && !quiet) show_begin("reading", 0, 0), show_.bare = true;
+  int rc = t.go(rounds, of, out);
+  show_end();
+  if (!rc && in.changed()) {
+    say("pjpg: %s: it changed while it was read\n", fn);
+    rc = 1;
+  }
+  t.Quit(), mem_free(&t), un.Quit();
+  return rc;
+}
+
 static int main1(int argc, char** argv) {
   if (argc < 3) return usage();
   char mode = argv[1][0];
   if (argv[1][1]) return usage();
   int i = 2, nthr = Min(ncpu(), 8);
   bool verbose = false, whole = false, verify = false, quiet = false;
+  int rounds = 16;              // (p: -n, and -z)
+  bool plain = false;
   const char* rawfn = nullptr;  // (-r)
   ThumbOpt th = {};             // (-thumb)
   char thfn[4096];
@@ -2214,11 +2283,19 @@ static int main1(int argc, char** argv) {
       verbose = true;
     else if (!strcmp(argv[i], "-q"))
       quiet = true;
-    else if (!strcmp(argv[i], "-b") && mode != 'd')
+    else if (!strcmp(argv[i], "-z") && mode == 'p')
+      plain = true;
+    else if (argv[i][1] == 'n' && mode == 'p') {
+      const char* v = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
+      char* e;
+      const long k = strtol(v, &e, 10);
+      if (!*v || *e || k < 0 || k > 9999) return usage();
+      rounds = (int)k;
+    } else if (!strcmp(argv[i], "-b") && mode != 'd' && mode != 'p')
       pj_bands = true;
-    else if (!strcmp(argv[i], "-s"))
+    else if (!strcmp(argv[i], "-s") && mode != 'p')
       whole = true;
-    else if (!strcmp(argv[i], "-y") && mode != 'd' && mode != 't')
+    else if (!strcmp(argv[i], "-y") && mode != 'd' && mode != 't' && mode != 'p')
       verify = true;
     else if (argv[i][1] == 't') {
       const char* v = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
@@ -2235,7 +2312,7 @@ static int main1(int argc, char** argv) {
   if (mode == 'a') {
     if (argc - i != 2) return usage();
     fout = argv[i], fin = argv[i + 1], mode = 'c';
-  } else if (mode == 'c' || mode == 'd') {
+  } else if (mode == 'c' || mode == 'd' || mode == 'p') {
     if (argc - i != 2) return usage();
     fin = argv[i], fout = argv[i + 1];
   } else if (mode == 't') {
@@ -2250,7 +2327,7 @@ static int main1(int argc, char** argv) {
       say("pjpg: writing to standard output (-) is not supported\n");
       return 2;
     }
-  if (mode == 'd' && rawfn && std_name(rawfn) && std_name(fin)) {
+  if ((mode == 'd' || mode == 'p') && rawfn && std_name(rawfn) && std_name(fin)) {
     say("pjpg: IN and RAW cannot both be standard input (-)\n");
     return 2;
   }
@@ -2276,14 +2353,15 @@ static int main1(int argc, char** argv) {
     say("pjpg: cannot read %s\n", inn);
     return 2;
   }
-  if (rawfn && mode == 'd' && !raw.read(rawfn, by)) {
+  if (rawfn && (mode == 'd' || mode == 'p') && !raw.read(rawfn, by)) {
     say("pjpg: cannot read %s\n", raw.name);
     return 2;
   }
-  // (d: the archive after other bytes, arc_find())
+  // (d: the archive after other bytes, arc_find(); p's IN may be none)
   const u64 n = in.s.n;
   u64 skip = 0;
-  if (mode == 'd') {
+  bool arc = true;
+  if (mode == 'd' || mode == 'p') {
     u8 h[4];
     if (n < 4 || memcmp(in.s.view(0, 4, h), kMagic, 4)) {
       u64 bad = ~(u64)0;
@@ -2292,6 +2370,7 @@ static int main1(int argc, char** argv) {
         say("pjpg: %s: corrupt stream: the first bytes of the archive at byte %" PRIu64 " damaged\n", inn, bad);
         return 1;
       }
+      arc = skip != 0;
     }
   }
   for (int k = 0; k < 2; k++) {
@@ -2307,6 +2386,7 @@ static int main1(int argc, char** argv) {
 #else
   const bool tty = isatty(2) != 0;
 #endif
+  if (mode == 'p') return train(inn, in, arc, skip, rawfn ? &raw : nullptr, by, nthr, quiet, tty, rounds, plain, of, fout);
   if (tty && !quiet)
     show_begin(mode == 'd' ? "decompressing" : mode == 't' ? "testing" : "compressing", mode == 'd' ? n - skip : 0, mode == 'd' ? 0 : n);
   const u64 t0 = now_ms();

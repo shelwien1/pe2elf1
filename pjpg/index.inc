@@ -305,7 +305,8 @@ struct PjDupOf {
 };
 
 // The walk (PjIndex): lv, what it looks for (0 all, 1 after Ogg's headers
-// are taken out, 2 after SQLite's chains are moved too)
+// are taken out, 2 after SQLite's chains are moved too, 3 as 2, the images
+// of a short input too: ptrain.inc)
 template <class P>
 struct PjWalk {
   static constexpr u64 kSlab = (u64)1 << 26;
@@ -351,7 +352,7 @@ struct PjWalk {
   void Init(PjIndex* x, const PjSrc& s, P p0, int lv, bool whole, int nt, const char* name) {
     memset((void*)this, 0, sizeof *this);
     ix = x, in = &s, p = pc = p0, n = s.n, nthr = nt, fn = name;
-    ogg = !lv, sql = lv < 2, seg = !whole && n >= 2 * kSegFine;
+    ogg = !lv, sql = lv < 2, seg = !whole && (lv > 2 || n >= 2 * kSegFine);
     ix->has_crc = n > kSlab;
     if (ix->has_crc) crc.Init();
     if (ogg) oc.Init();

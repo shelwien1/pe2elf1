@@ -16,37 +16,6 @@
 #                             what each family codes, a directory of dumps per
 #                             file in DIR (built with -DPJPG_DUMP; fam.inc)
 #      ./mk.sh famtune        ./famtune against the tuning tables (IDX/famtune.cpp)
-#      ./mk.sh prior [+]ROUNDS FILE...
-#                             the trained start, in ROUNDS rounds: each file
-#                             compressed by a build that dumps its mixers' and
-#                             fits' weights and its APMs' rows as it ends
-#                             (-DPJ_PRIOR_DUMP), the first round from the plain
-#                             start, each after from the round before's; their
-#                             means written to prior.inc (IDX/prior.py: the
-#                             count families', the value families' and the
-#                             fits'; -t 1: the luma's and the chroma's model
-#                             states write their dumps in turn; as many files
-#                             at once as there are CPUs); +ROUNDS: every
-#                             round from the one before's, the first from
-#                             prior.inc as it is. Changes every archive: a new
-#                             archive version
-#      ./mk.sh kprior ROUNDS FILE...
-#                             after it, the value families' mixer rows of a plane
-#                             that takes a kept part's blocks (tm 1, version 78)
-#                             trained alone, in ROUNDS rounds, on FILE..., files
-#                             that take kept images (IDX/prior.py --kept: those
-#                             rows of prior.inc that moved, their means; a table
-#                             of before version 78 first given its rows of tm 1)
-#      ./mk.sh fprior ROUNDS FILE...
-#                             the fits' start alone, jp_fits of prior.inc: as
-#                             prior, each round from the one before's, the
-#                             rest of prior.inc as it is (IDX/prior.py --fits)
-#      ./mk.sh lsprior ROUNDS FILE...
-#                             after them, the lossless family's (ls) mixers
-#                             trained alone, in ROUNDS rounds, each from
-#                             prior.inc as it is, on FILE..., lossless images
-#                             (version 108; test/mkll.py makes them; IDX/prior.py
-#                             --ls: that table of prior.inc, their means)
 #      ./mk.sh tables         rebuild tools/gentab with the host compiler and
 #                             rewrite tables.inc (only when a table's
 #                             definition changes)
@@ -135,19 +104,6 @@ build() {
     -o "$out" pjpg.cpp -pthread -nostdlib++ $LDFLAGS
 }
 
-# the trainers' dumps, $tmp/dNNNN.txt, of each file compressed by $tmp/pjpg
-# (built with -DPJ_PRIOR_DUMP), as many at once as the machine has CPUs
-prior_dumps() {
-  rm -f "$tmp"/d*.txt
-  n=0
-  for s in "$@"; do
-    case $s in /*) ;; *) s=$orig/$s ;; esac
-    printf 'd%04d\n%s\n' $n "$s"
-    n=$((n + 1))
-  done | xargs -d '\n' -n 2 -P "$(nproc)" sh -c \
-    'PJ_PRIOR_DUMP=$0/$1.txt "$0/pjpg" c -t 1 "$2" "$0/$1.c" 2>/dev/null || true; rm -f "$0/$1.c"' "$tmp"
-}
-
 case "${1:-}" in
   fsm)
     fsm
@@ -225,78 +181,11 @@ case "${1:-}" in
     done
     echo "mk.sh: dumps of $n files in $dir"
     ;;
-  prior)
-    rounds=${2:-}
-    first=1
-    case $rounds in +*) rounds=${rounds#+}; first=0 ;; esac
-    case $rounds in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) echo "usage: ./mk.sh prior [+]ROUNDS FILE..." >&2; exit 2 ;; esac
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh prior [+]ROUNDS FILE..." >&2; exit 2; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"; cleanup' EXIT
-    r=1
-    while [ $r -le "$rounds" ]; do
-      if [ $r = 1 ] && [ $first = 1 ]; then build "$tmp/pjpg" -DPJ_PRIOR_DUMP -DPJ_PRIOR_PLAIN; else build "$tmp/pjpg" -DPJ_PRIOR_DUMP; fi
-      prior_dumps "$@"
-      python3 IDX/prior.py prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc, round $r of $rounds"
-      r=$((r + 1))
-    done
-    ;;
-  kprior)
-    rounds=${2:-}
-    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh kprior ROUNDS FILE..." >&2; exit 2 ;; esac
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh kprior ROUNDS FILE..." >&2; exit 2; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"; cleanup' EXIT
-    python3 IDX/prior.py --kept prior.inc
-    r=1
-    while [ $r -le "$rounds" ]; do
-      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      prior_dumps "$@"
-      python3 IDX/prior.py --kept prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc's rows of tm 1, round $r of $rounds"
-      r=$((r + 1))
-    done
-    ;;
-  fprior)
-    rounds=${2:-}
-    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh fprior ROUNDS FILE..." >&2; exit 2 ;; esac
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh fprior ROUNDS FILE..." >&2; exit 2; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"; cleanup' EXIT
-    r=1
-    while [ $r -le "$rounds" ]; do
-      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      prior_dumps "$@"
-      python3 IDX/prior.py --fits prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc's jp_fits, round $r of $rounds"
-      r=$((r + 1))
-    done
-    ;;
-  lsprior)
-    rounds=${2:-}
-    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh lsprior ROUNDS FILE..." >&2; exit 2 ;; esac
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh lsprior ROUNDS FILE..." >&2; exit 2; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"; cleanup' EXIT
-    r=1
-    while [ $r -le "$rounds" ]; do
-      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      prior_dumps "$@"
-      python3 IDX/prior.py --ls prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc's ls, round $r of $rounds"
-      r=$((r + 1))
-    done
-    ;;
   famtune)
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; generate 0 1; cleanup' EXIT
     generate 1 0
-    $CXX $CXXFLAGS $PARCH -std=c++20 -fwrapv -fno-exceptions -fno-rtti -ILib3 -o ./famtune IDX/famtune.cpp
+    $CXX $CXXFLAGS $PARCH -std=c++20 -fwrapv -fno-exceptions -fno-rtti -ILib3 -o ./famtune IDX/famtune.cpp -pthread
     count_maps ./famtune "./famtune"
     ;;
   tables)
@@ -317,7 +206,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | famtune | tables | qtables | ref" >&2
     exit 2
     ;;
 esac

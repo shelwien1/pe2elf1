@@ -704,12 +704,11 @@ template <int f_DEC, class C> struct bm_fam {
     return b;
   }
   void dump_discard() { TC_DUMP(discard()); }
-  void prime(decltype(nullptr)) {}  // (no trained start: Model::start())
+  void prime(PriorRef<i32>) {}      // (no trained start: Model::start())
   void rates(bool) {}               // (nor rates of one)
   void rise(u64, bool) {}
-#ifdef PJ_PRIOR_DUMP
-  void prior_snap() {}
-#endif
+  static constexpr sz prior_n() { return 0; }
+  void learn(PriorTab *) {}
   //  (tc_fam's calls that a family of bytes never makes)
   int bitm(int, int) {
     err_raise("internal: bin has no mantissa");

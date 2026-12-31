@@ -1,22 +1,17 @@
-// pjpg's trained start (archive version 92: Model::start(); PLAN.md
-// section 16), written by IDX/prior.py from the dumps of 63 images
-// (./mk.sh prior [+]ROUNDS FILE...). Not to be edited: the archives depend on it.
-//   jp_FAM, a value family's of the main set: mixers 1-4, every row of 24
-//     weights (a context's 16 rows, by context), then the final mixer's rows
-//     of 8 (jv_fam::prime()); of the other set: none
-//     (version 78: by tm, the rows of a plane that takes a kept part's blocks,
-//     tm 1, from the dumps of 14 files that take kept images: ./mk.sh kprior)
+// pjpg's trained start (Model::start(); PLAN.md section 16), learnt over 63
+// photographs, 14 files of related images and 14 lossless images. pjpg p
+// writes this file. Not to be edited: the archives depend on it.
 //   jp_FAM, a count family's: mixers 1-3, every row of 24 weights (a
 //     context's ND rows, by context), then the final mixer's rows (node * 5
 //     + hs) of 4 (tc_fam::prime())
+//   jp_FAM, a value family's: mixers 1-4, every row of 24 weights (a
+//     context's 16 rows, by context), then the final mixer's rows of 8
+//     (jv_fam::prime()); ac's, ed's and dc's rows of tm 1, a plane that takes
+//     a kept part's blocks, from the planes that do
+//   ja_FAM, its three APMs, every row of 33 points (a0's and a1's contexts'
+//     16 rows, the third's 32 x 16, by context; jv_fam::prime_apm())
 //   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,
-//     Q16 (JModel::fits_prime(); version 121's inputs, a chroma ls or els
-//     fit's last and the chroma DC fit's last four, with weights 0)
-//   ja_FAM, a value family's of the main set (version 92): its three APMs,
-//     every row of 33 points (a0's and a1's contexts' 16 rows, the third's
-//     32 x 16, by context; jv_fam::prime_apm())
-//   (version 108) jp_ls, the lossless family's mixers: from the dumps of
-//     14 lossless images alone (./mk.sh lsprior); its APMs (ja_ls) none
+//     Q16 (JModel::fits_prime())
 // A family without them: nullptr.
 alignas(32) constexpr i32 jp_nz[84384] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1750, -1802, 3552, -72, 11461, -3400, 20498,

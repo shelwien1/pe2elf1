@@ -216,49 +216,6 @@ struct tc_dump {
   do {                                                                                                                 \
   } while(0)
 #endif
-#ifdef PJ_PRIOR_DUMP
-//  (the trainer's build, ./mk.sh prior: a model's mixer weights as it ends,
-//  appended to $PJ_PRIOR_DUMP, for IDX/prior.py.) rows of n weights; for
-//  each key (a row's index mod nk), the mean of the rows that moved from
-//  their start (init, or row r's that of ref's row r mod refnk): "kind
-//  family mixer key rows weight..."
-//  The dump file opened to append, fully buffered (64 MB), so that each
-//  model's dump is written whole at fclose: the threads' do not interleave.
-static FILE *pj_dopen(const char *fn) {
-  FILE *f = fopen(fn, "a");
-  if(f)
-    setvbuf(f, nullptr, _IOFBF, (size_t)1 << 26);
-  return f;
-}
-static void tc_prior_dump(char kind, const char *fam, int id, const i32 *w, sz rows, int n, int nk, i32 init,
-                          const i32 *ref, sz refnk) {
-  const char *fn = getenv("PJ_PRIOR_DUMP");
-  FILE *f = fn && w ? pj_dopen(fn) : nullptr;
-  if(!f)
-    return;
-  for(int key = 0; key < nk; key++) {
-    i64 acc[32] = {0}, cnt = 0;
-    for(sz r = (sz)key; r < rows; r += (sz)nk) {
-      const i32 *q = w + r * n;
-      bool mv = false;
-      for(int k = 0; k < n; k++)
-        mv |= q[k] != (ref ? ref[r % refnk * n + k] : init);
-      if(!mv)
-        continue;
-      cnt++;
-      for(int k = 0; k < n; k++)
-        acc[k] += q[k];
-    }
-    if(!cnt)
-      continue;
-    fprintf(f, "%c %s %d %d %lld", kind, fam, id, key, (long long)cnt);
-    for(int k = 0; k < n; k++)
-      fprintf(f, " %lld", (long long)(acc[k] / cnt));
-    fprintf(f, "\n");
-  }
-  fclose(f);
-}
-#endif
 
 //  A counter's probabilities stretched: looked up (cm_cnt2), or as the
 //  counter keeps them (cm_cnt2s)
@@ -415,33 +372,14 @@ template <int f_DEC, class C> struct tc_fam {
     for(int k = 0; k < NC; k++)
       cix[k] = nullptr, sb[k] = 0;
     six = fix = nullptr;
-#ifdef PJ_PRIOR_DUMP
-    for(int i = 0; i < 4; i++)
-      snap_[i] = nullptr;
-#endif
+    ptab = nullptr;
 #ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
   void Quit() {
-#ifdef PJ_PRIOR_DUMP
-    // (the trainer's build: each node's mean, 's', and each row's, 'q', of
-    // the rows that moved from their start, and the mixers' contexts, 'h')
-    if(ENC && C::NMIX > 1 && snap_[0]) {
-      i32 *const w[4] = {mx.w, mx2.w, mx3.w, mxf.w};
-      const sz rows[4] = {C::kM * ND, C::kW * ND, C::kS * ND, (sz)ND * 5};
-      for(int i = 0; i < 4; i++) {
-        tc_prior_dump('s', C::name(), i, w[i], rows[i], i < 3 ? NIN : 4, i < 3 ? ND : ND * 5, 0, snap_[i], rows[i]);
-        if(i < 3)
-          tc_prior_dump('q', C::name(), i, w[i], rows[i], NIN, (int)rows[i], 0, snap_[i], rows[i]);
-      }
-      if(FILE *f = pj_dopen(getenv("PJ_PRIOR_DUMP")))
-        fprintf(f, "h %s %d %d %d\n", C::name(), (int)C::kM, (int)C::kW, (int)C::kS), fclose(f);
-      mx.w = mx2.w = mx3.w = mxf.w = nullptr;  // (Quit() again: none)
-    }
-    for(int i = 0; i < 4; i++)
-      mem_free(snap_[i]), snap_[i] = nullptr;
-#endif
+    if(ENC && ptab)
+      told(true), ptab = nullptr;
     Z.Quit();
     ZM.Quit();
     unslot();
@@ -522,35 +460,42 @@ template <int f_DEC, class C> struct tc_fam {
   }
   //  The trained start (archive version 29 on; prior.inc): every row of
   //  mixers 1-3 its own weights, the final mixer's rows (node and hs)
-  //  theirs, and its rates. (A family without them: the rates.)
-  void prime(decltype(nullptr)) {
+  //  theirs, and its rates. (A family without them, null: the rates.)
+  void prime(PriorRef<i32> p) {
     TC_DUMP(rec('P'));
     rates(true);
-  }
-  template <sz N> void prime(const i32 (&p)[N]) {
-    static_assert(C::NMIX > 1, "prior.inc: start weights of a family of one mixer");
+    if(!p.p)
+      return;
     const sz rows[3] = {C::kM * ND, C::kW * ND, C::kS * ND};
-    if(N != (rows[0] + rows[1] + rows[2]) * NIN + (sz)ND * 5 * 4)
+    if(p.n != prior_n())
       err_raise("internal: %s's start weights in prior.inc are not its mixers'", C::name());
-    TC_DUMP(rec('P'));
     i32 *const w[3] = {mx.w, mx2.w, mx3.w};
-    const i32 *q = p;
+    const i32 *q = p.p;
     for(int i = 0; i < 3; i++)
       memcpy(w[i], q, sizeof(i32) * rows[i] * NIN), q += rows[i] * NIN;
     memcpy(mxf.w, q, sizeof(i32) * ND * 5 * 4);
-    rates(true);
   }
-#ifdef PJ_PRIOR_DUMP
-  i32 *snap_[4];  // (the trainer's build) the mixers' start (prior_snap())
-  void prior_snap() {
-    if(C::NMIX < 2)
-      return;
+  //  (its values, by the family's contexts; none: a family of one mixer)
+  static constexpr sz prior_n() {
+    return C::NMIX > 1 ? (C::kM + C::kW + C::kS) * ND * NIN + (sz)ND * 5 * 4 : 0;
+  }
+  //  (pjpg p, ptab.inc) those weights told to table t, as the model starts
+  //  and, by Quit(), as it ends
+  PriorTab *ptab;
+  void learn(PriorTab *t) {
+    if(C::NMIX > 1 && prior_train->learn)
+      ptab = t, told(false);
+  }
+  NOINLINE void told(bool end) {
+    const PriorSec s[4] = {{C::kM * ND, NIN, ND, false}, {C::kW * ND, NIN, ND, false}, {C::kS * ND, NIN, ND, false}, {(sz)ND * 5, 4, 0, false}};
     const i32 *const w[4] = {mx.w, mx2.w, mx3.w, mxf.w};
-    const sz n[4] = {C::kM * ND * NIN, C::kW * ND * NIN, C::kS * ND * NIN, (sz)ND * 5 * 4};
-    for(int i = 0; i < 4; i++)
-      snap_[i] = (i32 *)mem_alloc(sizeof(i32) * n[i]), memcpy(snap_[i], w[i], sizeof(i32) * n[i]);
+    prior_train->g.lock();
+    if(end)
+      ptab->add(w, prior_train->kept);
+    else
+      ptab->begin(s, w, 4);
+    prior_train->g.unlock();
   }
-#endif
   //  The coding calls of the model: make() a value's indices from its
   //  variables (C::make; a dump records them), select() the rows they
   //  pick, then code it (code(), codes(), bit(), sign())

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """mkll.py KODAK OUTDIR: the lossless images that ls's trained start is
-learnt from (archive version 108: ./mk.sh lsprior 8 OUTDIR/*), made from
+learnt from (archive version 108; pjpg p), made from
 the even Kodak images (KODAK/kodim02.png to kodim24.png): lossless JPEG
 (SOF3, mkcorpus.py's ljpeg()) and JPEG-LS images (CharLS, libcharls.so.2,
 through ctypes): grey and RGB, 8 to 16 bits, a Bayer mosaic of 12 and of

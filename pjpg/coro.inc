@@ -265,8 +265,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 78: the value families' (ac, ed, dc) mixers m0, m1 and m2 (and the final
 // one, by m0's context) by tm too, whether the plane takes a kept part's
 // blocks as context (their first field: twice the rows), the rows of tm 1
-// in prior.inc trained apart on files that take kept images (./mk.sh
-// kprior; the rest version 74's).
+// in prior.inc trained apart on files that take kept images (the rest
+// version 74's).
 // 79: -r RAW (kLevelRaw): the bytes no model of pjpg's own understands --
 // raw parts' (all of an input without images), a text's that are no image,
 // the payloads of APPn segments other than an ICC profile's and of COM
@@ -398,7 +398,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // scaled to 16 bits, an ultrasound image's palette) coded as its values'
 // places in a map of them, coded first (kCtlLlMap, JModel::ll_vmap()).
 // 108: the lossless family's (ls) mixers take a trained start (prior.inc's
-// jp_ls, learnt from lossless images alone: ./mk.sh lsprior).
+// jp_ls, learnt from lossless images alone).
 // 109: the byte model starts taught typical headers (hdr_prime(), version
 // 98) only where the input holds a JPEG's start, as bytes or text (a bit
 // after the size class: Model::size_class(), pj_has_jpeg()); else its

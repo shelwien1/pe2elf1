@@ -230,7 +230,6 @@ struct Model : tc_rc<f_DEC> {
   bool vhuge_;  // vhuge() done
   u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
-  bool rated_;   // its rates (the trainer's first round: them alone)
   bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
   MatchModel mb_;
@@ -270,7 +269,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false;
+    vhuge_ = false, vtook_ = 0, primed_ = rawm_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -347,31 +346,34 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VQUIT
     mb_.Quit();
   }
+  // the families' numbers, and what one's mixers start from: r (prior.inc's),
+  // or in pjpg p what it has learnt (ptab.inc)
+#define H_NUM(F) kFam_##F,
+  enum { PJ_FAMS(H_NUM) PJ_VFAMS(H_NUM) kFams };
+#undef H_NUM
+  static INLINE PriorRef<i32> start_of(int f, PriorRef<i32> r) { return ENC && prior_train ? prior_train->jp[f].ref() : r; }
   // the tables, mapped, as the run starts; primed, the mixers' and the
   // fits' trained weights (prior.inc) in place of their plain start, and
   // the mixers' rates of that start (prime(); else rates() of the plain one)
   void start(bool primed) {
-    primed_ = rated_ = primed;
-#ifdef PJ_PRIOR_PLAIN
-    primed_ = false;  // (the trainer's first round: from the plain start, at the primed rates)
-#endif
-#ifdef PJ_PRIOR_DUMP
-#define H_SNAP(F) F.prior_snap();  // (the trainer's build: the start, for its dump)
-#else
-#define H_SNAP(F)
-#endif
+    primed_ = primed;
 #define H_MAP(F)                                                                       \
   if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
   f_##F.wire(t_##F, rco_);                                                             \
-  if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                       \
-  H_SNAP(f_##F)
+  if (primed_) f_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                     \
+  else f_##F.rates(false);                                                             \
+  if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F);
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
-  if (primed_) v_##F.prime(jp_##F), v_##F.prime_apm(ja_##F);                         \
-  else v_##F.rates(rated_);                                                          \
-  H_SNAP(v_##F)
+  if (primed_) {                                                                     \
+    v_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                              \
+    if (ENC && prior_train) v_##F.prime_apm(prior_train->ja[kFam_##F].ref());        \
+    else v_##F.prime_apm(prior_ref(ja_##F));                                         \
+  } else                                                                             \
+    v_##F.rates(false);                                                              \
+  if (ENC && prior_train) v_##F.learn(prior_train->jp + kFam_##F, prior_train->ja + kFam_##F);
     PJ_VMAIN(H_VMAP)
   }
   // the other value sets' tables, mapped (once) as a plane first runs its

@@ -1731,12 +1731,14 @@ struct JModel : Model<f_DEC, LV> {
     for (int i = 0; i < 2; i++) dls[i].Init(i ? 25 : 17);
     fits_on = true;
     if (this->primed_) fits_prime();
+    if (ENC && prior_train && prior_train->learn) fits_told(false);
   }
   // the fits' trained start (prior.inc): each fit's inputs and weights, in
   // the order of ls, els, dls
   void fits_prime() {
-    const i32* p = jp_fits;
-    const i32* const pe = jp_fits + sizeof jp_fits / sizeof *jp_fits;
+    const PriorRef<i32> r = ENC && prior_train ? prior_train->fits.ref() : prior_ref(jp_fits);
+    if (!r.p) return;
+    const i32 *p = r.p, *const pe = p + r.n;
     // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
     auto put = [&](jols& f, i64 R) {
       if (p[0] != f.n || f.n > JF_MAX) err_raise("internal: the fits are not prior.inc's");
@@ -1749,23 +1751,33 @@ struct JModel : Model<f_DEC, LV> {
     for (int i = 0; i < 2; i++) put(dls[i], 1 << 10);
     if (p != pe) err_raise("internal: the fits are not prior.inc's");
   }
+  // (pjpg p, ptab.inc) the fits' weights, as they are after fits_init() and,
+  // end, as they end
+  NOINLINE void fits_told(bool end) {
+    constexpr int N = 2 * 49 + 2 * 2 * 8 + 2;
+    const jols* f[N];
+    PriorSec s[N];
+    const i32* w[N];
+    Buf<i32> v;
+    int m = 0;
+    sz n = 0;
+    for (const jols& x : ls) f[m++] = &x;
+    for (const jols& x : els) f[m++] = &x;
+    for (const jols& x : dls) f[m++] = &x;
+    for (int i = 0; i < N; i++) s[i] = {1, f[i]->n + 1, 0, false}, n += (sz)s[i].n;
+    v.Init(), v.reserve(n);
+    for (int i = 0; i < N; i++) {
+      w[i] = v.end(), v.push_back(f[i]->n);
+      for (int k = 0; k < f[i]->n; k++) v.push_back((i32)f[i]->w[k]);
+    }
+    prior_train->g.lock();
+    if (end) prior_train->fits.add(w, prior_train->kept);
+    else prior_train->fits.begin(s, w, N);
+    prior_train->g.unlock();
+    v.Quit();
+  }
   void Quit() {
-#if defined(PJ_PRIOR_DUMP) && !defined(PJ_REF_FLOAT)
-    // (the trainer's build: the fits' weights as they end, "f set fit n
-    // weight...", for IDX/prior.py)
-    if (const char* fn = f_DEC || !fits_on ? nullptr : getenv("PJ_PRIOR_DUMP"))
-      if (FILE* f = pj_dopen(fn)) {
-        const jols* sets[3] = {ls, els, dls};
-        const int cnt[3] = {2 * 49, 2 * 2 * 8, 2};
-        for (int s = 0; s < 3; s++)
-          for (int i = 0; i < cnt[s]; i++) {
-            fprintf(f, "f %d %d %d", s, i, sets[s][i].n);
-            for (int k = 0; k < sets[s][i].n; k++) fprintf(f, " %d", sets[s][i].w[k]);
-            fprintf(f, "\n");
-          }
-        fclose(f);
-      }
-#endif
+    if (ENC && fits_on && prior_train && prior_train->learn) fits_told(true);
     if (fits_on) {
       for (auto& f : ls) f.Quit();
       for (auto& f : els) f.Quit();
@@ -1844,7 +1856,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->pg_ = pg_;
-    cw_->start(this->rated_);
+    cw_->start(this->primed_);
     cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
@@ -1861,7 +1873,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->cw_is_ = true;
     cr_->tc_verbose = this->tc_verbose;
     cr_->pg_ = pg_;
-    cr_->start(this->rated_);
+    cr_->start(this->primed_);
     cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
@@ -6741,7 +6753,7 @@ struct JModel : Model<f_DEC, LV> {
     b->bw_is_ = true;
     b->tc_verbose = this->tc_verbose;
     b->pg_ = pg_;
-    b->start(this->rated_);
+    b->start(this->primed_);
     b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n;
     return b;
   }
@@ -7290,7 +7302,7 @@ struct JModel : Model<f_DEC, LV> {
   static constexpr int64_t kPpRing = (int64_t)1 << 22;
   static constexpr u64 kPpMin = 4096;  // a plane's blocks, at least
   bool pp_start(int c) {
-#if defined(PJPG_DUMP) || defined(PJ_PRIOR_DUMP)
+#ifdef PJPG_DUMP
     (void)c;
     return false;
 #else

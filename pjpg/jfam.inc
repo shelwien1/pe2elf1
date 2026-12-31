@@ -737,10 +737,7 @@ struct jv_fam {
     dry = meter = false, cost = 0;
     zon = false, zx = nullptr, zw = nullptr;
     rates(false), lrb = C::lrb;
-#ifdef PJ_PRIOR_DUMP
-    for (int i = 0; i < 5; i++) snap_[i] = nullptr;
-    for (int i = 0; i < 3; i++) asnap_[i] = nullptr;
-#endif
+    ptab = patab = nullptr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
@@ -757,38 +754,7 @@ struct jv_fam {
 #ifdef PJPG_DUMP
     dump_.Quit();
 #endif
-#ifdef PJ_PRIOR_DUMP
-    // (the trainer's build: each slot's mean, 'v', and each row's, 'r', of
-    // the rows that moved from their start, and the mixers' contexts, 'g';
-    // the APMs' rows that moved, 'a', and their shape and plain row, 'i')
-    // (version 151: the predictions' weights in their places)
-    zmode(true);
-    if (ENC && W[0] && snap_[0]) {
-      const sz r[5] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16, (sz)C::kM0 * 16};
-      for (int i = 0; i < 5; i++) {
-        const int n = i < 4 ? JV_NIN : 8;
-        const i32 in = i < 4 ? JV_WINIT : JV_WFINIT;
-        tc_prior_dump('v', C::name(), i, i < 4 ? W[i] : WF, r[i], n, 16, in, snap_[i], r[i]);
-        tc_prior_dump('r', C::name(), i, i < 4 ? W[i] : WF, r[i], n, (int)r[i], in, snap_[i], r[i]);
-      }
-      if (FILE* f = pj_dopen(getenv("PJ_PRIOR_DUMP"))) {
-        fprintf(f, "g %s %d %d %d\n", C::name(), C::kM0, C::kM1, C::kM2);
-        fprintf(f, "i %s %d %d", C::name(), C::kS0, C::kS1);
-        for (int j = 0; j < 33; j++) fprintf(f, " %u", (u32)jv_apm::plain(j));
-        fprintf(f, "\n");
-        for (int k = 0; k < 3; k++)
-          for (sz r = 0; r < apm_rows(k); r++) {
-            if (!memcmp(A[k].t + r * 33, asnap_[k] + r * 33, 33 * sizeof(u16))) continue;
-            fprintf(f, "a %s %d %d", C::name(), k, (int)r);
-            for (int j = 0; j < 33; j++) fprintf(f, " %u", (u32)A[k].t[r * 33 + j]);
-            fprintf(f, "\n");
-          }
-        fclose(f);
-      }
-    }
-    for (int i = 0; i < 5; i++) mem_free(snap_[i]), snap_[i] = nullptr;
-    for (int i = 0; i < 3; i++) mem_free(asnap_[i]), asnap_[i] = nullptr;
-#endif
+    if (ENC && ptab) told(true), ptab = patab = nullptr;
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
     mem_free(WF), WF = nullptr, mem_free(WH), WH = nullptr, mem_free(zw), zw = nullptr;
     for (int i = 0; i < 3; i++)
@@ -866,32 +832,31 @@ struct jv_fam {
   // each row its own weights (the main set's);
   // its rates, and half the boost. (A family without them, the other set's
   // too: the rates.)
-  void prime(decltype(nullptr)) {
+  void prime(PriorRef<i32> p) {
     TC_DUMP(rec('P'));
+    if (p.p) prime_w(p);
     rates(true);
-  }
-  template <sz N>
-  void prime(const i32 (&p)[N]) {
-    TC_DUMP(rec('P'));
-    prime_w(p);
   }
   // (version 92) the APMs' trained start (prior.inc's ja_FAM: every row of
   // the three in order, 33 points each), the main set's; a family without
   // it keeps the plain start
-  void prime_apm(decltype(nullptr)) {}
-  template <sz N>
-  void prime_apm(const u16 (&p)[N]) {
-    if (N != (apm_rows(0) + apm_rows(1) + apm_rows(2)) * 33)
-      err_raise("internal: %s's APM start in prior.inc is not its APMs'", C::name());
-    const u16* q = p;
-    for (int k = 0; k < 3; k++) memcpy(A[k].t, q, apm_rows(k) * 33 * sizeof(u16)), q += apm_rows(k) * 33;
+  static constexpr sz prior_an() { return (apm_rows(0) + apm_rows(1) + apm_rows(2)) * 33; }
+  template <class T>
+  void prime_apm(PriorRef<T> p) {
+    if (!p.p) return;
+    if (p.n != prior_an()) err_raise("internal: %s's APM start in prior.inc is not its APMs'", C::name());
+    const T* q = p.p;
+    for (int k = 0; k < 3; q += apm_rows(k++) * 33)
+      for (sz i = 0; i < apm_rows(k) * 33; i++) A[k].t[i] = (u16)q[i];
   }
-  template <sz N>
-  void prime_w(const i32 (&p)[N]) {
+  static constexpr sz prior_n() {
+    return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16 * JV_NIN + (sz)C::kM0 * 16 * 8;
+  }
+  void prime_w(PriorRef<i32> p) {
     const sz r[5] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16, (sz)C::kM0};
-    if (N != (r[0] + r[1] + r[2] + r[3]) * 16 * JV_NIN + r[4] * 16 * 8)
+    if (p.n != prior_n())
       err_raise("internal: %s's start weights in prior.inc are not its mixers'", C::name());
-    const i32* q = p;
+    const i32* q = p.p;
     for (int i = 0; i < 5; i++) {
       i32* w = i < 4 ? W[i] : WF;
       const sz n = r[i] * 16 * (sz)(i < 4 ? JV_NIN : 8);  // (each context's 16 rows)
@@ -904,7 +869,7 @@ struct jv_fam {
       for (sz k = 0; k < r[i] * 16; k++, z += 4) memcpy(z, W[i] + k * JV_NIN + JV_NX, 4 * sizeof(i32));
     hzero();
     whsnap();
-    rates(true), lrb = C::lrb / 2;
+    lrb = C::lrb / 2;
   }
   // the rates: a primed start's (C::lrp, lrfp), or the plain one's (C::lr,
   // lrf: rise()'s aim)
@@ -913,22 +878,26 @@ struct jv_fam {
     lrf1 = primed ? C::lrfp : C::lrf;
     rpr = primed;
   }
-#ifdef PJ_PRIOR_DUMP
-  i32* snap_[5];  // (the trainer's build) the mixers' start (prior_snap())
-  u16* asnap_[3];  // and the APMs'
-  void prior_snap() {
-    zmode(true);  // (version 151: the predictions' weights in their places)
-    for (int k = 0; k < 3; k++) {
-      const sz b = apm_rows(k) * 33 * sizeof(u16);
-      asnap_[k] = (u16*)mem_alloc(b), memcpy(asnap_[k], A[k].t, b);
-    }
-    const sz r[5] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16, (sz)C::kM0 * 16};
-    for (int i = 0; i < 5; i++) {
-      const sz b = r[i] * (i < 4 ? JV_NIN : 8) * sizeof(i32);
-      snap_[i] = (i32*)mem_alloc(b), memcpy(snap_[i], i < 4 ? W[i] : WF, b);
-    }
+  // (pjpg p, ptab.inc) the start's values, of the mixers told to table m, of
+  // the APMs to table a, as the model starts and, by Quit(), as it ends (the
+  // predictions' weights in their places: zmode())
+  PriorTab *ptab, *patab;
+  void learn(PriorTab* m, PriorTab* a) {
+    if (prior_train->learn) ptab = m, patab = a, told(false);
   }
-#endif
+  NOINLINE void told(bool end) {
+    constexpr bool TM = jv_full<typename C::V>::tm;
+    const PriorSec s[5] = {{(sz)C::kM0 * 16, JV_NIN, 16, TM}, {(sz)C::kM1 * 16, JV_NIN, 16, TM}, {(sz)C::kM2 * 16, JV_NIN, 16, TM}, {16 * 16, JV_NIN, 16, false}, {(sz)C::kM0 * 16, 8, 16, TM}};
+    const PriorSec as[3] = {{apm_rows(0), 33, 0, false}, {apm_rows(1), 33, 0, false}, {apm_rows(2), 33, 0, false}};
+    const i32* const w[5] = {W[0], W[1], W[2], W[3], WF};
+    const u16* const aw[3] = {A[0].t, A[1].t, A[2].t};
+    zmode(true);
+    prior_train->g.lock();
+    if (end) ptab->add(w, prior_train->kept), patab->add(aw, prior_train->kept);
+    else ptab->begin(s, w, 5), patab->begin(as, aw, 3);
+    prior_train->g.unlock();
+    zmode(false);
+  }
   // the first mixers' rate: lr, and lrb more at the start, falling to none
   // over the first 4000 blocks; a primed start's rates rising halfway to
   // the plain one's, or all the way in a part that takes the one before as
@@ -1033,11 +1002,7 @@ struct jv_fam {
   template <int K, int Z = 0>
   INLINE u32 bit(int n, u32 b) {
     const int LK = K == 0 ? C::lkz : K == 1 ? C::lks : K == 2 ? C::lke : C::lkm;
-#ifdef PJ_PRIOR_DUMP
-    const int FK = 16;  // (the trainer's build: the final mixer learnt at its rate, which a class's 0 would leave as it starts)
-#else
     const int FK = K == 0 ? C::fkz : K == 1 ? C::fks : K == 2 ? C::fke : C::fkm;
-#endif
     const int AR = K == 0 ? C::arz : K == 1 ? C::ars : K == 2 ? C::are : C::arm;
     const int B0 = K == 0 ? C::bz0 : K == 1 ? C::bs0 : K == 2 ? C::be0 : C::bm0;
     const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
@@ -1051,7 +1016,7 @@ struct jv_fam {
     // are read as they run: a trial of rates beyond that would code nonsense)
 #ifndef PJ_TUNING
     static_assert(4 * ((((C::lr > C::lrp ? C::lr : C::lrp) + C::lrb) * LK) >> 4) < 32768 &&
-                      4 * (((C::lrf > C::lrfp ? C::lrf : C::lrfp) * FK) >> 4) < 32768,
+                      4 * (((C::lrf > C::lrfp ? C::lrf : C::lrfp) * (FK > 16 ? FK : 16)) >> 4) < 32768,
                   "jv_fam: a mixer's step beyond 16 bits");
 #endif
     // the three APMs' cells of slot n (33 of 2 bytes, two or three lines),
@@ -1175,7 +1140,9 @@ struct jv_fam {
 #endif
     // (a class's 0 leaves the final mixer as it is: its weights within
     // the bounds, an update of step 0 changes none)
-    if (FK) jv_train<8>(wf, y, df, b, (lrf1 * FK) >> 4);
+    // (pjpg p: learnt at its rate, where a class's 0 leaves it as it starts)
+    const int fk = ENC && prior_train && prior_train->learn ? 16 : FK;
+    if (fk) jv_train<8>(wf, y, df, b, (lrf1 * fk) >> 4);
 #ifdef PJPG_AVX2
     {
       // (the two cells' values in lanes 0 to 2 and 4 to 6, their weights)
