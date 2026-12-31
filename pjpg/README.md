@@ -281,6 +281,16 @@ that take the match model are 0.007 % to 0.04 % smaller (2,842 bytes fewer), the
 bytes, as are mma.jpg and its crops; within 1 % as fast to decompress. An archive of version
 148 decompresses as before.
 
+Version 151 (150 moved the trials' choices: below) makes a value's expected distribution's inputs
+by closed forms rather than from tables of its tails and divisions, and gives an edge value's and
+a DC's eight predictions a distribution each beside their blend's, in four inputs of the mixers
+that photographs left unused; the edges' and the DC's start is learnt with them. Nine large
+photographs take 3,658,626 bytes instead of 3,665,031 (−0.17 %), the 19 validation photographs
+605,142 instead of 606,250 (−0.18 %), komla-jpeg's 36 test images 2,134,957 instead of 2,139,547
+(−0.21 %), the 478 files of the round-trip sets 133,071,537 instead of 133,149,353 (−0.058 %),
+mma.jpg 1,195,689 instead of 1,196,056 (−0.03 %); decompressing takes 2.5 to 4 % less time on one
+core for photographs. An archive of version 150 or older decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -1797,7 +1807,8 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh lsprior ROUNDS FILE...` | after them, train apart the lossless family's mixers (`IDX/prior.py --ls`), from lossless images (version 108's: `./mk.sh lsprior 8` on the 14 of `test/mkll.py`) |
 | `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
 | `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits120`, the means over the files of the fits' weights after each), each round from the one before (the first from `jp_fits` with the new inputs' weights 0) (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
-| `./mk.sh eprior ROUNDS FILE...` | rewrite `ed`'s trained start alone (`prior.inc`'s `jp_ed130` and `ja_ed130`, version 130's alone, which version 131 reads: an edge's places coded one by one), each round from the one before (the first from `jp_ed` and `ja_ed` where `prior.inc` has no `jp_ed130`), then `PRIOR_FAMS=ed ./mk.sh kprior` for its rows of `tm` 1 alone (version 130's: 32 rounds on the 63 photographs of `./mk.sh prior`, then `PRIOR_FAMS=ed ./mk.sh kprior 16` on its 14 files) |
+| `./mk.sh zprior ROUNDS FILE...` | rewrite the mixers' trained start of `ed` and `dc` alone (`prior.inc`'s `jp_ed` and `jp_dc`: with a value's predictions as inputs, version 151; `jp_ed150` and `jp_dc150`, older archives', and the APMs' rows stay), each round from the one before, then `PRIOR_FAMS="ed dc" ./mk.sh kprior` for their rows of `tm` 1 (version 151's: `./mk.sh zprior 32` on the 63 photographs of `./mk.sh prior`, then `kprior 8` on its 14 files) |
+| `./mk.sh eprior ROUNDS FILE...` | (version 130's sources) rewrite `ed`'s trained start alone (`prior.inc`'s `jp_ed130` and `ja_ed130`, version 130's alone, which later versions read: an edge's places coded one by one), each round from the one before (the first from `jp_ed` and `ja_ed` where `prior.inc` has no `jp_ed130`), then `PRIOR_FAMS=ed ./mk.sh kprior` for its rows of `tm` 1 alone (version 130's: 32 rounds on the 63 photographs of `./mk.sh prior`, then `PRIOR_FAMS=ed ./mk.sh kprior 16` on its 14 files) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -2291,7 +2302,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x96 0x03                       magic, format version 150, level 3 (0x43 with -r;
+"PJPG" 0x97 0x03                       magic, format version 151, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the archive ends with the trials' choices:
                                        below; version 117)
@@ -2645,11 +2656,11 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        them, 4 to 6 whether each family's other set
                                        codes after it in that state
 
-"PJPG" 0x96 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x97 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x96 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x97 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes, 4 MB at least (since the release after
                                        version 149 64 MB at most), each cut at the first
@@ -2674,7 +2685,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x96 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x97 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2686,7 +2697,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x96 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x97 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2704,7 +2715,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x96 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x97 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2733,7 +2744,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x96 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x97 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2758,7 +2769,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of versions 100 to 150 (version 101's archive made without `-b` is
+`pjpg d` reads archives of versions 100 to 151 (version 101's archive made without `-b` is
 version 100's but for its version byte, version 104's without copies version 103's, version 105's, 106's, 107's
 and 108's without lossless images version 104's, 105's, 106's and 107's, version 110's without
 earlier images' parts version 109's, version 111's without segments version 110's, version
@@ -2770,8 +2781,9 @@ chains version 114's, version 116's of an input with no Ogg page's header taken 
 115's, version 117's with no trial version 116's, and version 127's in which no cut image nor
 one with gaps takes an earlier image version 126's, and version 128's in which no image that
 takes the kept image's blocks moved is split version 127's, and version 150's with no trial
-version 149's) and no older: it names an older archive's version and stops; version 149's pjpg
-(commit 87a4744) reads versions 100 to 149, version 127's (commit 60f9aa3) versions 100 to 127,
+version 149's) and no older: it names an older archive's version and stops; version 150's pjpg
+(commit 07209c6) reads versions 100 to 150, version 149's (commit 87a4744) versions 100 to 149,
+version 127's (commit 60f9aa3) versions 100 to 127,
 version 126's pjpg (commit cca61b3) reads versions 100 to 126, version
 116's pjpg (commit 6c649b5) reads versions 100 to 116,
 version 115's pjpg (commit 92c14f2) reads versions 100 to 115, version 114's pjpg (commit

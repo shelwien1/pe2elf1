@@ -1674,6 +1674,33 @@ struct JModel : Model<f_DEC, LV> {
     i32 hpc, mcv;  // a DC's prediction (jv_fam's hpc); the match's candidate value
     u32 hbin, pad_;  // what it adds (jh_add(), jh_addb())
   } pq_;
+  // (version 151) an edge value's and a DC's eight predictions (value()'s
+  // zx), where the plane's values take them (zon_, code_plane()): each its
+  // own distribution, in the value mixers beside the blend's. Before, the
+  // mixers saw the blend alone, whose weights are by the errors around
+  // whatever the value turns out to be. (Nine large photographs, the 19
+  // validation photographs and komla-jpeg's test images together 0.19 %
+  // smaller with the closed forms, 2 to 4 % faster to decompress: less a
+  // decision's tail masses, two table reads and a division a bound, than
+  // eight forms more in one vector.)
+  bool zon_;
+  jzx zq_;
+  // their scales, from their errors e (av: -1 a prediction, 0 none) scaled
+  // as the blend's error was by the block's so far (to over from)
+  INLINE void zx_set(const i32* e, const i32* av, i32 to, i32 from, int psn) {
+    const i32 f = to == from ? 256 : (i32)(q_min<i64>((i64)to * 256, (i64)1 << 30) / (from > 0 ? from : 1));
+    const i32 g = q_min<i32>(f, 4096) * psn;
+#ifdef PJPG_AVX2
+    const __m256i v = _mm256_min_epi32(_mm256_loadu_si256((const __m256i*)e), _mm256_set1_epi32(32767));
+    const __m256i s = _mm256_max_epi32(_mm256_min_epi32(_mm256_srli_epi32(_mm256_mullo_epi32(v, _mm256_set1_epi32(g)), 14), _mm256_set1_epi32(4095)), _mm256_set1_epi32(2));
+    alignas(32) i32 k[8];
+    _mm256_store_si256((__m256i*)k, s);
+    const __m256i t = _mm256_setr_epi32((i32)jlt.t[k[0]], (i32)jlt.t[k[1]], (i32)jlt.t[k[2]], (i32)jlt.t[k[3]], (i32)jlt.t[k[4]], (i32)jlt.t[k[5]], (i32)jlt.t[k[6]], (i32)jlt.t[k[7]]);
+    _mm256_store_si256((__m256i*)zq_.t, _mm256_and_si256(t, _mm256_loadu_si256((const __m256i*)av)));
+#else
+    for (int j = 0; j < 8; j++) zq_.t[j] = av[j] ? jlt.t[q_clamp<i32>((i32)(((u32)q_min<i32>(e[j], 32767) * (u32)g) >> 14), 2, 4095)] : 0;
+#endif
+  }
 
   void Init() {
     M::Init();
@@ -1877,7 +1904,7 @@ struct JModel : Model<f_DEC, LV> {
 #endif
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
-    cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
+    cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_, cw_->zx_v151_ = this->zx_v151_;  // (its start by them)
     cw_->pg_ = pg_;
     cw_->start(this->rated_);
     cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->px_v143_ = px_v143_, cw_->px_v144_ = px_v144_, cw_->px_v145_ = px_v145_, cw_->px_v146_ = px_v146_, cw_->px_v147_ = px_v147_, cw_->px_v148_ = px_v148_, cw_->px_v149_ = px_v149_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
@@ -1895,7 +1922,7 @@ struct JModel : Model<f_DEC, LV> {
 #endif
     cr_->cw_is_ = true;
     cr_->tc_verbose = this->tc_verbose;
-    cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
+    cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_, cr_->zx_v151_ = this->zx_v151_;  // (its start by them)
     cr_->pg_ = pg_;
     cr_->start(this->rated_);
     cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->px_v143_ = px_v143_, cr_->px_v144_ = px_v144_, cr_->px_v145_ = px_v145_, cr_->px_v146_ = px_v146_, cr_->px_v147_ = px_v147_, cr_->px_v148_ = px_v148_, cr_->px_v149_ = px_v149_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
@@ -5933,6 +5960,14 @@ struct JModel : Model<f_DEC, LV> {
     if (vt_) this->valt_map();
     for (int k = 0; k < 3; k++)
       if (vs_[k] || sq) this->vtake(k), vc_use(k);
+    // (version 151) the values by closed forms; and, where no histogram,
+    // match model or prefix counters (which only a plane with a match model
+    // has) take the mixers' last four inputs, the edge values and the DCs
+    // with their predictions in them
+    zon_ = this->zx_v151_ && !vhon_ && !mth_;
+    this->v_ac.forms(this->zx_v151_, false), this->v_ah.forms(this->zx_v151_, false);
+    this->v_ed.forms(this->zx_v151_, zon_), this->v_eh.forms(this->zx_v151_, zon_);
+    this->v_dc.forms(this->zx_v151_, zon_), this->v_dh.forms(this->zx_v151_, zon_);
     this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
     this->v_ah.dry = (vt_ & 1) && !vs_[0], this->v_eh.dry = (vt_ & 2) && !vs_[1], this->v_dh.dry = (vt_ & 4) && !vs_[2];
     if (sq) vmeter(true);
@@ -6780,7 +6815,7 @@ struct JModel : Model<f_DEC, LV> {
     b->Init();
     b->bw_is_ = true;
     b->tc_verbose = this->tc_verbose;
-    b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_;  // (its start by them)
+    b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_, b->zx_v151_ = this->zx_v151_;  // (its start by them)
     b->pg_ = pg_;
     b->start(this->rated_);
     b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->px_v143_ = px_v143_, b->px_v144_ = px_v144_, b->px_v145_ = px_v145_, b->px_v146_ = px_v146_, b->px_v147_ = px_v147_, b->px_v148_ = px_v148_, b->px_v149_ = px_v149_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
@@ -7319,7 +7354,8 @@ struct JModel : Model<f_DEC, LV> {
   enum { PX_HF = 1, PX_ADD = 2, PX_ADDB = 4, PX_MT = 8, PX_MON = 16 };
   // (a value's: sel's bit 0 vs_[k], bit 1 the trial's (two jvx after it,
   // else one), bit 2 whether it may be zero, bit 3 whether it takes the
-  // prefix counters, whose hash (px_hash()) pxa | pxb << 16)
+  // prefix counters, whose hash (px_hash()) pxa | pxb << 16; bit 6 whether
+  // its predictions (jzx) follow the rest)
   struct PpHead {
     u32 len;
     u8 t, sel;  // kind; the sets
@@ -7409,10 +7445,11 @@ struct JModel : Model<f_DEC, LV> {
   template <class FA, class FH, class V>
   INLINE void pp_value(const FA& a, const FH& h, int k, int t, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
     const int nx = (vt_ >> k & 1) ? 2 : 1;
-    const u32 xo = (u32)(sizeof(PpHead) + nx * sizeof(jvx)), n = (u32)(xo + (pq_xf_ ? sizeof(PpExt) : 0) + 7) & ~7u;
+    const bool zz = zon_ && k;  // (the predictions, after the extras)
+    const u32 xo = (u32)(sizeof(PpHead) + nx * sizeof(jvx)), zo = xo + (pq_xf_ ? (u32)sizeof(PpExt) : 0), n = (u32)(zo + (zz ? sizeof(jzx) : 0) + 7) & ~7u;
     u8* p = pp_put(n);
     PpHead e = {};
-    e.len = n, e.t = (u8)t, e.sel = (u8)(vs_[k] | (vt_ >> k & 1) << 1 | (u32)mz << 2);
+    e.len = n, e.t = (u8)t, e.sel = (u8)(vs_[k] | (vt_ >> k & 1) << 1 | (u32)mz << 2 | (u32)zz << 6);
     e.v = v, e.p8 = p8, e.s8 = s8, e.mu8 = mu8, e.err = err;
     e.xf = pq_xf_, e.mb = pq_mb_;
     if (pxt_ && k < 2) {
@@ -7428,6 +7465,7 @@ struct JModel : Model<f_DEC, LV> {
       memcpy(p + sizeof e, Y, nx * sizeof(jvx));
     }
     if (pq_xf_) memcpy(p + xo, &pq_, sizeof pq_), pq_xf_ = 0;
+    if (zz) memcpy(p + zo, &zq_, sizeof zq_);
   }
   // (a value code_block() does not code: its block copied) its symbol
   // counted (the -v counts, at st) and the value added to its histogram
@@ -7508,6 +7546,8 @@ struct JModel : Model<f_DEC, LV> {
     memcpy(X, x, nx * sizeof(jvx));
     PpExt q = {};
     if (e.xf) memcpy(&q, x + nx * sizeof(jvx), sizeof q), pp_xon(a, h, e, q, dc);
+    jzx z;
+    if (e.sel & 64) memcpy(&z, x + nx * sizeof(jvx) + (e.xf ? sizeof q : 0), sizeof z), a.zx = h.zx = &z;
     this->stage(st), pp_vcode(a, h, e, X), this->rco_->tc_syms[st]++;
     pp_xadd(e, q);
   }
@@ -8069,6 +8109,7 @@ struct JModel : Model<f_DEC, LV> {
       i32 em[8][8];  // version 40: the blocks around's errors (j_loc_mean8())
       jblend bl[8];
       i32 eav[8];
+      i32 er[8][8];  // (version 151) the errors they are blended by
       bool avail[8];
       u32 npred, spred;
     } eb[2];
@@ -8118,8 +8159,11 @@ struct JModel : Model<f_DEC, LV> {
           memcpy(g, eg, 8 * sizeof *g);
           loc8([edge, i](const JLocErr& b) { return b.ed[edge][i - 1]; }, g, em[i], e);
           bl[i] = j_blend4(pr[i], avail, e, 8);
-        } else
+          if (zon_) memcpy(eb[edge].er[i], e, sizeof e);
+        } else {
           bl[i] = j_blend(pr[i], avail, eg, 8);
+          if (zon_) memcpy(eb[edge].er[i], eg, 8 * sizeof *eg);
+        }
         npred += q_abs(bl[i].p) >= 4;
         spred += q_abs(bl[i].p) >> 3;
         PJ_TR("E %d %d %d %d\n", edge, i, pls, bl[i].p);
@@ -8274,6 +8318,11 @@ struct JModel : Model<f_DEC, LV> {
         // the two's difference (as the coder's scale 12/64 of that sum
         // rather than 15/64)
         const i32 mu = (p6 + 3 * pbl) / 4, ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
+        if (zon_) {
+          memcpy(zq_.mu, pr[i], sizeof zq_.mu);
+          zx_set(eb[edge].er[i], eav, econf, bl[i].e, this->v_ed.psn());
+          if (!(ENC && pp_on_)) this->v_ed.zx = this->v_eh.zx = &zq_;  // (else the coding thread's)
+        }
         const bool pq = ENC && pp_on_;
         if (vhon_ && !pq) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
         i32 mcv = 0;
@@ -8556,6 +8605,13 @@ struct JModel : Model<f_DEC, LV> {
       i32 p8 = pdc - 8 * pred_dc;
       // (version 43: the centre the fit's prediction, where there is one)
       const i32 mu = dav[5] ? dp[5] - 8 * pred_dc : p8;
+      if (zon_) {
+        i32 av[8] = {};
+        for (int j = 0; j < 8; j++) zq_.mu[j] = q_clamp<i32>(dp[j] - 8 * pred_dc, -(1 << 24), 1 << 24);
+        for (int j = 0; j < ndp; j++) av[j] = -dav[j];
+        zx_set(dce, av, econf, pe.e, this->v_dc.psn());
+        if (!(ENC && pp_on_)) this->v_dc.zx = this->v_dh.zx = &zq_;  // (else the coding thread's)
+      }
       const bool pq = ENC && pp_on_;
       if (vhon_ && !pq) {
         this->v_dc.hf = this->v_dh.hf = vd(ci);

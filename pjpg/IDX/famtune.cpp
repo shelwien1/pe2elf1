@@ -34,6 +34,7 @@
 #include <immintrin.h>
 #endif
 
+#define PJ_TUNING  // (the families' parameters are no constants here)
 // (the coder's bytes go through a coroutine's output, rcio.inc)
 #include "../Lib3/common.inc"
 #include "../Lib3/coro3b.inc"
@@ -191,6 +192,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
   F* f = nullptr;
   typename C::T* t = nullptr;
   typename C::V D;
+  jzx z{};  // (version 151: a value's predictions)
   Buf<char> d;
   d.Init();
   for (int i = 0; i < n; i++) {
@@ -206,6 +208,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
         f = (F*)tc_map(sizeof(F), "a family");
         f->Init();
         f->wire(t, &rc);
+        f->zx = &z;
         continue;
       }
       if (!f) err_raise("a dump that does not start with a stream");
@@ -228,6 +231,18 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior)
           int* v = reinterpret_cast<int*>(&D);
           for (size_t k = 0; k < sizeof D / sizeof(int); k++) v[k] = (int)tc_dump_get(p, e);
           f->make_select(D);
+          break;
+        }
+        case 'F': {  // (version 151: a plane's forms, and a value's predictions)
+          const bool c = tc_dump_get(p, e) != 0;
+          f->forms(c, tc_dump_get(p, e) != 0);
+          break;
+        }
+        case 'X': {
+          const i64 j = tc_dump_get(p, e);
+          if (j < 0 || j > 7) err_raise("prediction %" PRId64 " of a value in a dump", j);
+          z.mu[j] = (i32)tc_dump_get(p, e);
+          z.t[j] = (u32)tc_dump_get(p, e);
           break;
         }
         case 'V': {

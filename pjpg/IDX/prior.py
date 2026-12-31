@@ -52,23 +52,32 @@
 # (their trained rows, 0.47 MB, gained a tenth of what the mixers' did:
 # PLAN.md section 16).
 #
-# From version 130 an edge's places are coded one by one (each value with
-# its zero decision, no count first), and ed's mixers and APMs start from
-# tables of their own, jp_ed130 and ja_ed130: the dumps' ed is version
-# 130's, so prior.py writes it there, and jp_ed, ja_ed (older archives')
-# and jp_ne (the count's, coded now only where a candidate block gives it)
-# as OUT has them. prior.py --ed130 OUT [DUMP...] (./mk.sh eprior ROUNDS
-# FILE...) rewrites jp_ed130 and ja_ed130 alone, the rest of OUT as it is;
-# with no dumps, it gives OUT a jp_ed130 and ja_ed130 that are jp_ed's and
-# ja_ed's where it has none. Their rows of tm 1 come from ./mk.sh kprior
-# after either (prior.py --kept writes ed's into jp_ed130; with PRIOR_FAMS=ed,
-# ed's alone, as version 130's were).
+# Version 130 alone codes an edge's places one by one in every plane (each
+# value with its zero decision, no count first), its ed's mixers and APMs
+# started from tables of their own, jp_ed130 and ja_ed130: prior.py --ed130
+# OUT [DUMP...] (version 130's ./mk.sh eprior ROUNDS FILE...) rewrites those
+# alone from version 130's dumps, the rest of OUT as it is; with no dumps, it
+# gives OUT a jp_ed130 and ja_ed130 that are jp_ed's and ja_ed's where it has
+# none. (Later versions' ed is jp_ed's.)
 #
 # From version 134 the 7x7 count's tree starts with a question whether the
 # count is 2^k or more (JModel::etree(), nodes 64 to 68), and its other nodes
 # are reached otherwise: the dumps' nz is version 134's, and jp_nz133 (older
 # archives') stays as OUT has it. PRIOR_FAMS=nz ./mk.sh prior +ROUNDS FILE...
 # rewrites jp_nz alone (as version 134's was), the rest of OUT as it is.
+#
+# From version 151 the mixers of ed and dc (ZX) take a value's eight
+# predictions in their last four inputs (jv_fam::forms()); jp_ed150 and
+# jp_dc150 are older archives'. prior.py --zx OUT [DUMP...] (./mk.sh zprior
+# ROUNDS FILE...) rewrites jp_ed and jp_dc alone, each row a dump moved its
+# mean, the others and the rest of OUT (the two families' APMs too) as they
+# are; with no dumps, it gives OUT, where it has none, a jp_ed150 and jp_dc150
+# that are its jp_ed and jp_dc, whose last four inputs' weights are then 0.
+# Their rows of tm 1 come from PRIOR_FAMS="ed dc" ./mk.sh kprior after it.
+#
+# The tables of older archives' that OUT has (jp_FAM and ja_FAM with a
+# version after the name, and jp_ne, older archives' too) stay as they are,
+# whatever is rewritten.
 import re, sys, os
 
 NIN = 24          # a mixer's inputs (jfam.inc's JV_NIN, fam.inc's TC_MIXN)
@@ -99,16 +108,19 @@ def main():
     lsm = bool(args) and args[0] == "--ls"
     fit = bool(args) and args[0] == "--fits"
     e130 = bool(args) and args[0] == "--ed130"
-    if kept or lsm or fit or e130:
+    zxm = bool(args) and args[0] == "--zx"
+    if kept or lsm or fit or e130 or zxm:
         args = args[1:]
-    if len(args) < (1 if kept or fit or e130 else 2):
+    if len(args) < (1 if kept or fit or e130 or zxm else 2):
         sys.exit("usage: prior.py OUT DUMP... | prior.py --kept OUT [DUMP...] | prior.py --ls OUT DUMP... | "
-                 "prior.py --fits OUT [DUMP...] | prior.py --ed130 OUT [DUMP...]")
+                 "prior.py --fits OUT [DUMP...] | prior.py --ed130 OUT [DUMP...] | prior.py --zx OUT [DUMP...]")
     outfn, dumps = args[0], args[1:]
     if fit:
         return fits_main(outfn, dumps)
     if e130 and not dumps:
         return ed130_copy(outfn)
+    if zxm and not dumps:
+        return zx_copy(outfn)
     here = os.path.dirname(os.path.abspath(__file__))
     fv = open(os.path.join(here, "..", "famvars.inc")).read()
     fams = re.search(r"#define PJ_FAMS\(X\) (.*)", fv).group(1)
@@ -174,8 +186,10 @@ def main():
 
     kmix = {f: kept_mixers(here, f) for f in vmain if f in vfams and
             os.path.exists(os.path.join(here, "l3v", f + ".idx"))}
+    if zxm:
+        return zx_main(outfn, len(dumps), acc, geo, mean)
     if kept:
-        if only:  # (PRIOR_FAMS=ed: version 130's jp_ed130 alone, the others' rows as they are)
+        if only:  # (PRIOR_FAMS: the families named alone, the others' rows as they are)
             kmix = {f: v for f, v in kmix.items() if f in only.split()}
         return kept_main(here, outfn, dumps, acc, geo, kmix, mean, kept_rows)
 
@@ -195,6 +209,7 @@ def main():
     out.append(FITS_HEAD.rstrip("\n"))
     out.append(ED130_HEAD.rstrip("\n"))
     out.append(NZ134_HEAD.rstrip("\n"))
+    out.append(ZX_HEAD.rstrip("\n"))
     out.append("//   ja_FAM, a value family's of the main set (version 92): its three APMs,")
     out.append("//     every row of 33 points (a0's and a1's contexts' 16 rows, the third's")
     out.append("//     32 x 16, by context; jv_fam::prime_apm())")
@@ -335,30 +350,24 @@ def main():
         open(outfn, "w", newline="\n").write(src)
         print("prior.py: %s's %s from %d dumps" % (outfn, only, len(dumps)))
         return
-    # (version 130: the dumps' ed into jp_ed130 and ja_ed130; jp_ed, ja_ed
-    # and jp_ne OUT's; version 134: jp_nz133 OUT's, after the dumps' jp_nz)
-    o = tab_find(src, "jp_nz133")
-    if not o:
-        sys.exit("prior.py: %s has no jp_nz133" % outfn)
-    m = tab_find(new, "jp_nz")
-    new = new[:m.end()] + "\n" + o.group(0) + new[m.end():]
-    for name in ED130 + ("jp_ne",):
-        m, o = tab_find(new, name), tab_find(src, name)
+    # (older archives' tables OUT's: each after the dumps' of its family; the
+    # edges' counts' jp_ne, coded now only where a candidate block gives it)
+    for name in OLDER:
+        m, o = tab_find(new, name.rstrip("0123456789")), tab_find(src, name)
         if not o:
             sys.exit("prior.py: %s has no %s" % (outfn, name))
         if name == "jp_ne":
             new = new[:m.start()] + o.group(0) + new[m.end():]
-            continue
-        if "nullptr" in m.group(0):
-            sys.exit("prior.py: no dump moved %s" % name)
-        new = new[:m.start()] + o.group(0) + "\n" + tab_named(m.group(0), name + "130") + new[m.end():]
+        else:
+            new = new[:m.end()] + "\n" + o.group(0) + new[m.end():]
     open(outfn, "w", newline="\n").write(new)
     print("prior.py: %s from %d dumps" % (outfn, len(dumps)))
 
+OLDER = ("jp_nz133", "jp_ne", "jp_ed130", "ja_ed130", "jp_ed150", "jp_dc150")
 ED130 = ("jp_ed", "ja_ed")
 ED130_HEAD = ("//   (version 130) jp_ed130, ja_ed130: ed's, learnt for an edge's places\n"
-              "//     coded one by one (./mk.sh eprior: them alone); jp_ed and ja_ed older\n"
-              "//     archives'\n")
+              "//     coded one by one in every plane, as version 130 alone does\n"
+              "//     (./mk.sh eprior)\n")
 
 def tab_find(src, name):
     """NAME's table (or nullptr) in src, a match, or None."""
@@ -390,6 +399,84 @@ def ed130_copy(outfn):
 NZ134_HEAD = ("//   (version 134) jp_nz, the 7x7 count's, learnt with its first questions\n"
               "//     whether it is 2^k or more (JModel::etree(), nodes 64 to 68); jp_nz133\n"
               "//     older archives' (version 133's, its rows of nodes 64 to 71 node 1's)\n")
+
+ZX = ("ed", "dc")
+ZX_HEAD = ("//   (version 151) jp_ed, jp_dc: learnt with a value's predictions as the\n"
+           "//     mixers' last four inputs (./mk.sh zprior: them alone); jp_ed150 and\n"
+           "//     jp_dc150 older archives'\n")
+
+def tab_vals(outfn, src, name):
+    """NAME's table in src: its match and its weights."""
+    m = tab_find(src, name)
+    if not m or "nullptr" in m.group(0):
+        sys.exit("prior.py: %s has no %s" % (outfn, name))
+    return m, [int(x) for x in m.group(0).split("{")[1].split("}")[0].split(",") if x.strip()]
+
+def tab_text(name, vals):
+    """A table of weights, as prior.inc has it."""
+    body, line = [], " "
+    for x in vals:
+        s = " %d," % x
+        if len(line) + len(s) > 118:
+            body.append(line)
+            line = " "
+        line += s
+    body.append(line)
+    return "alignas(32) constexpr i32 %s[%d] = {\n%s\n};" % (name, len(vals), "\n".join(body))
+
+def zx_copy(outfn):
+    """OUT given jp_ed150 and jp_dc150 where it has none, jp_ed's and jp_dc's,
+    whose last four inputs' weights are then 0."""
+    src = open(outfn).read()
+    for f in ZX:
+        name = "jp_" + f
+        if tab_find(src, name + "150"):
+            continue
+        m, vals = tab_vals(outfn, src, name)
+        # (the final mixer's rows of 8 as many as mixer 1's contexts': the
+        # rows of NIN before them by the family's contexts)
+        n = len(vals) - idx_contexts(os.path.dirname(os.path.abspath(__file__)), f)[0] * 16 * 8
+        if n % NIN:
+            sys.exit("prior.py: %s's table in %s is not its mixers'" % (f, outfn))
+        for o in range(0, n, NIN):
+            vals[o + NIN - 4:o + NIN] = [0] * 4
+        src = src[:m.start()] + tab_text(name, vals) + "\n" + tab_named(m.group(0), name + "150") + src[m.end():]
+    if ZX_HEAD not in src:
+        a = src.find("//   ja_FAM, a value family's of the main set (version 92)")
+        if a < 0:
+            sys.exit("prior.py: %s's header is not prior.py's" % outfn)
+        src = src[:a] + ZX_HEAD + src[a:]
+    open(outfn, "w", newline="\n").write(src)
+    print("prior.py: %s's jp_ed150 and jp_dc150 as they are" % outfn)
+
+def zx_main(outfn, ndumps, acc, geo, mean):
+    """OUT's jp_ed and jp_dc: each row a dump moved its mean."""
+    src = open(outfn).read()
+    for f in ZX:
+        name = "jp_" + f
+        if not tab_find(src, name + "150"):
+            sys.exit("prior.py: %s has no %s150 (prior.py --zx OUT gives it one)" % (outfn, name))
+        m, vals = tab_vals(outfn, src, name)
+        if f not in geo:
+            sys.exit("prior.py: no contexts of %s's mixers" % f)
+        g = geo[f]
+        o, moved = 0, 0
+        for i, c in enumerate((g[0], g[1], g[2], 16, g[0])):
+            n = NIN if i < 4 else 8
+            for r in range(c * 16):
+                k = ("r", f, i, r)
+                if k in acc:
+                    w = mean(k)
+                    if len(w) != n:
+                        sys.exit("prior.py: %s's mixer %d: row %d of %d weights" % (f, i, r, len(w)))
+                    vals[o:o + n] = w
+                    moved += 1
+                o += n
+        if o != len(vals):
+            sys.exit("prior.py: %s's table in %s: %d weights, not its mixers'" % (f, outfn, len(vals)))
+        src = src[:m.start()] + tab_text(name, vals) + src[m.end():]
+        print("prior.py: %s's %s from %d dumps: %d rows moved" % (outfn, name, ndumps, moved))
+    open(outfn, "w", newline="\n").write(src)
 
 LS_HEAD = ("//   (version 108) jp_ls, the lossless family's mixers: from the dumps of\n"
            "//     %d lossless images alone (./mk.sh lsprior); its APMs (ja_ls) none\n")
@@ -463,15 +550,7 @@ def fits_main(outfn, dumps):
                 p += 1 + n
         if p != len(old):
             sys.exit("prior.py: %s's jp_fits is not 98, 32 and 2 fits" % outfn)
-    body, line = [], " "
-    for x in vals:
-        s = " %d," % x
-        if len(line) + len(s) > 118:
-            body.append(line)
-            line = " "
-        line += s
-    body.append(line)
-    tab = "alignas(32) constexpr i32 jp_fits120[%d] = {\n%s\n};" % (len(vals), "\n".join(body))
+    tab = tab_text("jp_fits120", vals)
     m = re.search(FITS_PAT % "jp_fits120", src, re.S)
     if m:
         src = src[:m.start()] + tab + src[m.end():]
@@ -503,8 +582,7 @@ def kept_main(here, outfn, dumps, acc, geo, kmix, mean, kept_rows):
     for f in sorted(kmix):
         if not kmix[f]:
             continue
-        # (version 130: ed's own table where OUT has it)
-        tn = "jp_%s130" % f if "jp_%s130[" % f in src else "jp_" + f
+        tn = "jp_" + f
         m = re.search(r"alignas\(32\) constexpr i32 %s\[(\d+)\] = \{(.*?)\};" % tn, src, re.S)
         if not m:
             sys.exit("prior.py: no table of %s in %s" % (f, outfn))
@@ -542,16 +620,7 @@ def kept_main(here, outfn, dumps, acc, geo, kmix, mean, kept_rows):
                     parts[i][r * n:(r + 1) * n] = w
                     moved += 1
         vals = sum(parts, [])
-        body, line = [], " "
-        for x in vals:
-            s = " %d," % x
-            if len(line) + len(s) > 118:
-                body.append(line)
-                line = " "
-            line += s
-        body.append(line)
-        src = src[:m.start()] + "alignas(32) constexpr i32 %s[%d] = {\n%s\n};" % (
-            tn, len(vals), "\n".join(body)) + src[m.end():]
+        src = src[:m.start()] + tab_text(tn, vals) + src[m.end():]
         print("prior.py: %s's rows of tm 1: %d moved%s" % (f, moved, ", halves given" if half else ""))
     if "//     (version 78: by tm," not in src:  # (a table of before version 78)
         a = src.find("of the other set: none\n")

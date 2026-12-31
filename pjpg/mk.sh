@@ -25,7 +25,8 @@
 #                             means written to prior.inc (IDX/prior.py: the
 #                             count families', the value families' and the
 #                             fits'; -t 1: the luma's and the chroma's model
-#                             states write their dumps in turn); +ROUNDS: every
+#                             states write their dumps in turn; as many files
+#                             at once as there are CPUs); +ROUNDS: every
 #                             round from the one before's, the first from
 #                             prior.inc as it is. Changes every archive: a new
 #                             archive version
@@ -43,13 +44,21 @@
 #                             directional prediction's weights 0), the rest of
 #                             prior.inc as it is (IDX/prior.py --fits)
 #      ./mk.sh eprior ROUNDS FILE...
-#                             (version 130) ed's start alone, jp_ed130 and
-#                             ja_ed130 of prior.inc: as prior, each round from
-#                             the one before's (the first from jp_ed and ja_ed
-#                             where prior.inc has no jp_ed130), the rest of
-#                             prior.inc as it is (IDX/prior.py --ed130); its
-#                             rows of tm 1 then from PRIOR_FAMS=ed kprior (ed's
-#                             alone, the other tables as they are)
+#                             (version 130's sources) version 130's start of
+#                             ed alone, jp_ed130 and ja_ed130 of prior.inc: as
+#                             prior, each round from the one before's (the
+#                             first from jp_ed and ja_ed where prior.inc has no
+#                             jp_ed130), the rest of prior.inc as it is
+#                             (IDX/prior.py --ed130)
+#      ./mk.sh zprior ROUNDS FILE...
+#                             (version 151) the mixers' start of ed and dc
+#                             alone, jp_ed and jp_dc of prior.inc: as prior,
+#                             each round from the one before's (the first from
+#                             theirs before version 151, jp_ed150 and jp_dc150,
+#                             the predictions' weights 0), the rest of
+#                             prior.inc as it is (IDX/prior.py --zx); their
+#                             rows of tm 1 then from PRIOR_FAMS="ed dc" kprior
+#                             (those two's alone)
 #      ./mk.sh lsprior ROUNDS FILE...
 #                             after them, the lossless family's (ls) mixers
 #                             trained alone, in ROUNDS rounds, each from
@@ -144,6 +153,19 @@ build() {
     -o "$out" pjpg.cpp -pthread -nostdlib++ $LDFLAGS
 }
 
+# the trainers' dumps, $tmp/dNNNN.txt, of each file compressed by $tmp/pjpg
+# (built with -DPJ_PRIOR_DUMP), as many at once as the machine has CPUs
+prior_dumps() {
+  rm -f "$tmp"/d*.txt
+  n=0
+  for s in "$@"; do
+    case $s in /*) ;; *) s=$orig/$s ;; esac
+    printf 'd%04d\n%s\n' $n "$s"
+    n=$((n + 1))
+  done | xargs -d '\n' -n 2 -P "$(nproc)" sh -c \
+    'PJ_PRIOR_DUMP=$0/$1.txt "$0/pjpg" c -t 1 "$2" "$0/$1.c" 2>/dev/null || true; rm -f "$0/$1.c"' "$tmp"
+}
+
 case "${1:-}" in
   fsm)
     fsm
@@ -151,7 +173,7 @@ case "${1:-}" in
   tuning)
     trap 'generate 0 1; cleanup' EXIT
     generate 1 0
-    build ./pjpg-tune
+    build ./pjpg-tune -DPJ_TUNING
     count_maps ./pjpg-tune "tuning build"
     ;;
   release)
@@ -179,7 +201,7 @@ case "${1:-}" in
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; generate 0 1; cleanup' EXIT
     generate 1 0
-    build "$tmp/tuning"
+    build "$tmp/tuning" -DPJ_TUNING
     generate 0 1
     build "$tmp/release"
     p=$PARCH
@@ -233,13 +255,7 @@ case "${1:-}" in
     r=1
     while [ $r -le "$rounds" ]; do
       if [ $r = 1 ] && [ $first = 1 ]; then build "$tmp/pjpg" -DPJ_PRIOR_DUMP -DPJ_PRIOR_PLAIN; else build "$tmp/pjpg" -DPJ_PRIOR_DUMP; fi
-      rm -f "$tmp"/d*.txt
-      n=0
-      for s in "$@"; do
-        case $s in /*) ;; *) s=$orig/$s ;; esac
-        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
-        n=$((n + 1))
-      done
+      prior_dumps "$@"
       python3 IDX/prior.py prior.inc "$tmp"/d*.txt
       echo "mk.sh: prior.inc, round $r of $rounds"
       r=$((r + 1))
@@ -256,13 +272,7 @@ case "${1:-}" in
     r=1
     while [ $r -le "$rounds" ]; do
       build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      rm -f "$tmp"/d*.txt
-      n=0
-      for s in "$@"; do
-        case $s in /*) ;; *) s=$orig/$s ;; esac
-        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
-        n=$((n + 1))
-      done
+      prior_dumps "$@"
       python3 IDX/prior.py --kept prior.inc "$tmp"/d*.txt
       echo "mk.sh: prior.inc's rows of tm 1, round $r of $rounds"
       r=$((r + 1))
@@ -279,13 +289,7 @@ case "${1:-}" in
     r=1
     while [ $r -le "$rounds" ]; do
       build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      rm -f "$tmp"/d*.txt
-      n=0
-      for s in "$@"; do
-        case $s in /*) ;; *) s=$orig/$s ;; esac
-        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
-        n=$((n + 1))
-      done
+      prior_dumps "$@"
       python3 IDX/prior.py --fits prior.inc "$tmp"/d*.txt
       echo "mk.sh: prior.inc's jp_fits120, round $r of $rounds"
       r=$((r + 1))
@@ -302,15 +306,26 @@ case "${1:-}" in
     r=1
     while [ $r -le "$rounds" ]; do
       build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      rm -f "$tmp"/d*.txt
-      n=0
-      for s in "$@"; do
-        case $s in /*) ;; *) s=$orig/$s ;; esac
-        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
-        n=$((n + 1))
-      done
+      prior_dumps "$@"
       python3 IDX/prior.py --ed130 prior.inc "$tmp"/d*.txt
       echo "mk.sh: prior.inc's jp_ed130 and ja_ed130, round $r of $rounds"
+      r=$((r + 1))
+    done
+    ;;
+  zprior)
+    rounds=${2:-}
+    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh zprior ROUNDS FILE..." >&2; exit 2 ;; esac
+    shift 2
+    [ $# -gt 0 ] || { echo "usage: ./mk.sh zprior ROUNDS FILE..." >&2; exit 2; }
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"; cleanup' EXIT
+    python3 IDX/prior.py --zx prior.inc
+    r=1
+    while [ $r -le "$rounds" ]; do
+      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
+      prior_dumps "$@"
+      python3 IDX/prior.py --zx prior.inc "$tmp"/d*.txt
+      echo "mk.sh: prior.inc's jp_ed and jp_dc, round $r of $rounds"
       r=$((r + 1))
     done
     ;;
@@ -324,13 +339,7 @@ case "${1:-}" in
     r=1
     while [ $r -le "$rounds" ]; do
       build "$tmp/pjpg" -DPJ_PRIOR_DUMP
-      rm -f "$tmp"/d*.txt
-      n=0
-      for s in "$@"; do
-        case $s in /*) ;; *) s=$orig/$s ;; esac
-        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
-        n=$((n + 1))
-      done
+      prior_dumps "$@"
       python3 IDX/prior.py --ls prior.inc "$tmp"/d*.txt
       echo "mk.sh: prior.inc's ls, round $r of $rounds"
       r=$((r + 1))
@@ -361,7 +370,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | eprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | eprior ROUNDS FILE... | zprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
     exit 2
     ;;
 esac

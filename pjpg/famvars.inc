@@ -155,14 +155,22 @@ typedef H_dc_v H_dh_v;
 template <class V>
 struct jv_full {
   static constexpr int m = 16, s = 0, par = 1, dc = 0;
+  static constexpr bool zx = false;
 };
 template <>
 struct jv_full<H_ls_v> {
   static constexpr int m = 2, s = LL_START, par = LL_PARAM, dc = 0;
+  static constexpr bool zx = false;
 };
 template <>
 struct jv_full<H_dc_v> {
   static constexpr int m = 16, s = 0, par = 1, dc = 1;
+  static constexpr bool zx = true;
+};
+template <>
+struct jv_full<H_ed_v> {
+  static constexpr int m = 16, s = 0, par = 1, dc = 0;
+  static constexpr bool zx = true;
 };
 
 // a family's variables as the locals of its index builder (family.inc)

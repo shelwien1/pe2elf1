@@ -234,6 +234,7 @@ struct Model : tc_rc<f_DEC> {
   bool lsp_;     // (version 108) ls's trained start (an older archive: its plain start)
   bool eb_v130_;  // (version 130 alone, not 131) edges coded place by place: ed's start jp_ed130, ja_ed130
   bool ct_v134_;  // (version 134) the 7x7 count's first question whether it is 2^k or more (JModel::etree()): nz's start jp_nz, older archives' jp_nz133
+  bool zx_v151_;  // (version 151) the values' closed forms, and edge values and DCs by each of their predictions (JModel::code_plane()): ed's and dc's start jp_ed, jp_dc, older archives' jp_ed150, jp_dc150
   bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
   MatchModel mb_;
@@ -278,7 +279,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false, lsp_ = true, eb_v130_ = false, ct_v134_ = true;
+    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false, lsp_ = true, eb_v130_ = false, ct_v134_ = true, zx_v151_ = true;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -361,8 +362,8 @@ struct Model : tc_rc<f_DEC> {
   // fits' trained weights (prior.inc) in place of their plain start, and
   // the mixers' rates of that start (prime(); else rates() of the plain one)
   // (version 130) ed's trained start, an archive of version 130's alone:
-  // learnt for edges coded place by place (JModel::code_block()), jp_ed and
-  // ja_ed other archives'
+  // learnt for edges coded place by place (JModel::code_block()), jp_ed (or
+  // jp_ed150) and ja_ed other archives'
   template <class V>
   static void vprime130(V&) {}
   void vprime130(decltype(v_ed)& v) {
@@ -375,6 +376,13 @@ struct Model : tc_rc<f_DEC> {
   template <class F, class T>
   static const T& fprime134(F&, const T& t) { return t; }
   const decltype(jp_nz)& fprime134(decltype(f_nz)&, const decltype(jp_nz)& t) const { return ct_v134_ ? t : jp_nz133; }
+  // (version 151) ed's and dc's mixers, learnt with their predictions as
+  // the last four inputs (jv_fam::forms()); jp_ed150 and jp_dc150 older
+  // archives' (versions 100 to 150's), the APMs' start both's
+  template <class F, class T>
+  static const T& vprime151(F&, const T& t) { return t; }
+  const decltype(jp_ed)& vprime151(decltype(v_ed)&, const decltype(jp_ed)& t) const { return zx_v151_ ? t : jp_ed150; }
+  const decltype(jp_dc)& vprime151(decltype(v_dc)&, const decltype(jp_dc)& t) const { return zx_v151_ ? t : jp_dc150; }
   void start(bool primed) {
     primed_ = rated_ = primed;
 #ifdef PJ_PRIOR_PLAIN
@@ -394,7 +402,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
-  if (primed_) v_##F.prime(jp_##F), v_##F.prime_apm(ja_##F), vprime130(v_##F);      \
+  if (primed_) v_##F.prime(vprime151(v_##F, jp_##F)), v_##F.prime_apm(ja_##F), vprime130(v_##F); \
   else v_##F.rates(rated_);                                                          \
   H_SNAP(v_##F)
     PJ_VMAIN(H_VMAP)
