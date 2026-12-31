@@ -235,7 +235,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-l N` | lanes of the default: up to N, of 2 KB or more (default 1312: an RTX 3090 gets 16 lanes on each of its 82 SMs in every segment of 2.7 MB or more). 0: 256, up to 1024 of 4 KB in segments over 1 MB (the default before) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
-| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; 1 on a CPU device). Without a device, the host prepares N (auto: all, up to 128 MB of input) and trains them at once (*Threads*, under the network). The archive does not depend on it |
+| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; a CPU's device 16 lanes per compute unit). Without a device, the host prepares N (auto: all, up to 128 MB of input) and trains them at once (*Threads*, under the network). The archive does not depend on it |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
@@ -353,13 +353,44 @@ waited for that another one, or the host, can do without.
   what another one still works on.
 - **The bank pass** runs on all, but for those known to be more than 1.5
   times as slow as the best, and the first to end stops the others.
-- **The training** cannot be divided within a network. In the first batch all
+- **The training.** A network's numbers depend on who trains it, so it has one
+  trainer from its first window to the last. In the first batch all
   trainers start on all networks, each with its own copies. When two of them
   have been timed for half a second (2 s if they are close), each network goes
   to one of them: all to the fastest, or some to each if the batch is done 10%
   earlier that way. The others drop it. What the winner had done by then
   counts, so the race costs the host only the processors that a device takes
   from it for that time. Later batches are divided from their start.
+- **A CPU's device and the host train a network together**, if -1 is in the
+  list. The host is the trainer: it has the weights, their updates and the
+  quantizer. Of the four lane groups of a step (16 lanes each, a window of 32
+  bytes) the device does none to all: it gets the quantized weights and the
+  groups' states, and gives back their gradients, states and losses. It keeps
+  nothing from one step to the next, so every step can be divided anew. All
+  shares are tried for a few steps each, several times in turn; the fastest
+  stays, and it and its neighbours are tried again after 1, 2, 4 and then
+  every 5 s. The device joins once its kernels are built. If it fails, the
+  host does those groups of that step itself. Several networks are first
+  divided as above, and the device helps with those that the host still has
+  when its own are done. Both sides use the same memory (OpenCL 2.0's
+  fine-grained buffers); with transfers instead (`GSTT2_CL_SVM=0`, or an older
+  runtime) a step takes about 0.7 ms more on Intel's runtime: each is a
+  command of 0.1 to 0.2 ms, whatever its size.
+
+  book1 with 2 threads on each side (4-vCPU Xeon with AVX-512, 2.8 GHz,
+  Intel's OpenCL runtime 2026.3 held to 2 threads by `DPCPP_CPU_NUM_CUS=2`;
+  default options, two runs):
+
+  | | training, s | whole file, s | bytes |
+  |---|---|---|---|
+  | `-t 2 -d -1`, the host | 87.7, 87.0 | 112.5, 112.5 | 192,877 |
+  | `-t 2 -d 0`, the device (the host searches) | 88.4, 91.2 | 115.3, 117.1 | 193,154 |
+  | `-t 2 -d -1,0`, both | 55.7, 48.9 | 84.2, 74.2 | 192,865, 193,042 |
+
+  A lane group's window is one job, so a host with four threads or more does
+  a step in the time of one window, and no device can shorten that for a
+  network alone; it still can for several. The search and the bank pass stay
+  the host's.
 - **Failures.** A device that fails is opened again and starts its part over;
   what it had finished before stays. After two failures the others do that
   segment's part, or the host if there are none, and the device has to show its
@@ -371,10 +402,7 @@ waited for that another one, or the host, can do without.
   million: the trainers' sums run in different orders, and the clock decides
   who trains a network. With one device, or the host alone, it is the same
   every time. Any gstt2 decodes any of them.
-- **One device alone** (`-d 0`) does all that it can, however slow it is. A
-  CPU's device trained book1 in 27 s more than the host's own code on the same
-  processors (43 s against 16 for the whole file): `-d -1,0` finds that out in
-  the first second.
+- **One device alone** (`-d 0`) does all that it can, however slow it is.
 
 ### The decoder alone
 
@@ -1417,8 +1445,9 @@ the epochs that are printed or may stop the training:
   yet waits for the next batch if a network of this one may become that
   start (one of 1 MiB or more trained from scratch). By default a batch
   fills the device (32 segments on a 3090: *Lanes a work-group*), and the
-  segments left are split evenly (40: two batches of 20); a CPU device
-  takes one at a time. `-j N` sets it. With `-v` one segment's lines come
+  segments left are split evenly (40: two batches of 20); a CPU's device
+  takes 16 lanes a compute unit (one segment for 4, four for 16). `-j N`
+  sets it. With `-v` one segment's lines come
   as it goes; the others' wait for their turn.
 - **Lanes a work-group (LB) and their groups (LP).** One segment's 64
   lanes a step fill a GPU only as one lane a work-group, and then every
@@ -1428,7 +1457,7 @@ the epochs that are printed or may stop the training:
   517 s overall). So a GPU gets 1 lane a work-group while there are fewer
   than two work-groups a compute unit, otherwise 2, 4 or 8, in 2 groups,
   and a batch takes up to 32 segments (as many as one launch's arguments
-  take); a CPU always 4 in 1. `GSTT2_CL_LB=N` (1 to 16) sets LB,
+  take); a CPU has kernels of its own (below). `GSTT2_CL_LB=N` (1 to 16) sets LB,
   `GSTT2_CL_LP=N` the groups (at most 256 work-items: NVIDIA's driver runs
   no more of this kernel, and fewer if it says so for the built kernel),
   `GSTT2_CL_UNR=N` the unrolling (0: fully), `GSTT2_CL_FBREGS=N` (NVIDIA)
@@ -1443,6 +1472,18 @@ the epochs that are printed or may stop the training:
   spills and gains nothing. A lane's sums run in the same order for any LB and LP: those all
   gave the same archive, as did LB 1, 2 and 4 with BV 1 and 4 on Intel's
   OpenCL. `-v` prints the batch's LB and LP.
+- **On a CPU's device (`net_cpu.inc`)** the kernels above are slow: a
+  work-item a row of the matrices, with a barrier after every product. There
+  `net_cwin` does the forward and backward pass instead, a work-item for each
+  lane group, its 16 lanes a `float16`, with packed weights and with products
+  by blocks of rows that fit the registers (8 rows, 4x4 for the gradients with
+  AVX-512; 6 and 2x3 else: by the device's native vector width), and
+  `net_csum` adds the groups' gradients. book1 on Intel's runtime with two
+  threads: 11.4 s an epoch before, 2.2 s now, 2.2 s for the host's code on two
+  threads. The losses are the host's but for the rounding, and the archives as
+  large. One program does steps of any number of lanes, so it is built during
+  the search (4 to 7 s on Intel's runtime; `-K` keeps it).
+  `GSTT2_CL_CPUK=0` runs the GPUs' kernels there.
 - **Determinism.** Each segment's sums run in a fixed order whatever else
   is in its batch, so a device gives the same model on every run and for
   any `-j` or LB. That model is not bit-identical to the host's: the summation
@@ -1626,6 +1667,7 @@ one's number to it and says so.
 | `train.inc` | the network's trainer on the host |
 | `starts.inc` | the built-in starts (`tools/mkstarts.py`) |
 | `net_cl.inc` | the trainer on an OpenCL device |
+| `net_cpu.inc` | its forward and backward passes for a CPU's device |
 | `many_cl.inc` | decoding several segments in one launch on a GPU, a work-item a lane (`bm_code`) |
 | `mem_cl.inc` | the memory timings of `gstt2 l -v` |
 | `ocl.inc` | OpenCL loader, device list, buffers and launches |

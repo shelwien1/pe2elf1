@@ -68,7 +68,7 @@ static void* OclSym(void* h, const char* n) { return dlsym(h, n); }
   F(clReleaseProgram) F(clReleaseKernel) F(clReleaseMemObject)               \
   F(clReleaseCommandQueue) F(clReleaseContext)
 #define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue) F(clSetEventCallback) \
-  F(clGetProgramInfo) F(clCreateProgramWithBinary)
+  F(clGetProgramInfo) F(clCreateProgramWithBinary) F(clSVMAlloc) F(clSVMFree) F(clSetKernelArgSVMPointer)
 
 #define OCL_PTR(n) static decltype(&::n) p_##n = 0;
 OCL_EACH(OCL_PTR)
@@ -198,6 +198,7 @@ struct OclDev {
   cl_command_queue q = 0;
   size_t maxwg = 0;
   cl_uint cu = 0;                               // compute units
+  cl_uint vf = 0;                               // floats of a vector register
   bool nvopt = false;                           // NVIDIA's compiler options (the register cap)
   cl_ulong maxbuf = 0, gmem = 0;
   size_t maxparam = 1024;                       // bytes of a launch's arguments
@@ -294,6 +295,7 @@ struct OclDev {
     nvopt = OclDevStr(dev, CL_DEVICE_EXTENSIONS).find("cl_nv_compiler_options")!=std::string::npos;
     p_clGetDeviceInfo(dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(gmem), &gmem, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_PARAMETER_SIZE, sizeof(maxparam), &maxparam, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_NATIVE_VECTOR_WIDTH_FLOAT, sizeof(vf), &vf, 0);
     open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
            OclPlatStr(plat, CL_PLATFORM_NAME)+")";
@@ -664,21 +666,33 @@ struct OclDev {
     if( e!=CL_SUCCESS ) { Fail("clCreateBuffer", e); return 0; }
     return m;
   }
-  int Write(cl_mem m, const void* p, size_t n, size_t at = 0) {
+  // memory that kernels and the host both use where it is, with no transfers:
+  // what one of them wrote the other one sees after Wait, or with the next
+  // launch; 0: not on this device (OpenCL 2.0's fine-grained buffers)
+  void* Shared(size_t n) {
+    cl_device_svm_capabilities c = 0;
+    if( !ok || !p_clSVMAlloc || !p_clSVMFree || !p_clSetKernelArgSVMPointer ) return 0;
+    if( const char* e = getenv("GSTT2_CL_SVM") ) if( !atoi(e) ) return 0;   // (a test)
+    if( p_clGetDeviceInfo(dev, CL_DEVICE_SVM_CAPABILITIES, sizeof(c), &c, 0)!=CL_SUCCESS || !(c&CL_DEVICE_SVM_FINE_GRAIN_BUFFER) ) return 0;
+    return p_clSVMAlloc(ctx, CL_MEM_READ_WRITE|CL_MEM_SVM_FINE_GRAIN_BUFFER, n, 64);
+  }
+  void Unshare(void* p) { if( p ) p_clSVMFree(ctx, p); }
+  // wait false: p is in use until a later transfer that waits, or Finish
+  int Write(cl_mem m, const void* p, size_t n, size_t at = 0, bool wait = true) {
     if( !ok ) return 0;
     if( !n ) return 1;
-    cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, at, n, p, 0, 0, 0);
+    cl_int e = p_clEnqueueWriteBuffer(q, m, wait ? CL_TRUE : CL_FALSE, at, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueWriteBuffer", e);
-    since = 0;
+    if( wait ) since = 0;
     up += double(n); nup++;
     return 1;
   }
-  int Read(cl_mem m, void* p, size_t n, size_t at = 0) {
+  int Read(cl_mem m, void* p, size_t n, size_t at = 0, bool wait = true) {
     if( !ok ) return 0;
     if( !n ) return 1;
-    cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, at, n, p, 0, 0, 0);
+    cl_int e = p_clEnqueueReadBuffer(q, m, wait ? CL_TRUE : CL_FALSE, at, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueReadBuffer", e);
-    since = 0;
+    if( wait ) since = 0;
     down += double(n); ndown++;
     return 1;
   }
@@ -698,6 +712,8 @@ struct OclDev {
     since = 0;
     return 1;
   }
+  // after a failure: until nothing of what was queued is under way
+  void Drain() { if( q ) p_clFinish(q); }
   // -v: adds up the times of the launches so far, waiting for them
   void Times() {
     for( auto& x : evs ) {
@@ -725,6 +741,7 @@ struct OclDev {
     Arg(const uint& v) : p(&v), n(sizeof(uint)) {}
     Arg(const float& v) : p(&v), n(sizeof(float)) {}
     Arg(const void* v, size_t k) : p(v), n(k) {}           // a struct
+    static Arg Shared(const void* v) { return Arg(v, ~size_t(0)); }   // of Shared()'s memory
   };
   // mark: the progress line's units once this launch has run (0: none)
   int Run(cl_kernel k, const char* kname, size_t global, size_t local, std::initializer_list<Arg> args, qword mark = 0) {
@@ -749,7 +766,8 @@ struct OclDev {
   int Args(cl_kernel k, const char* kname, cl_uint i, std::initializer_list<Arg> args) {
     if( !ok ) return 0;
     for( auto& a : args ) {
-      cl_int e = p_clSetKernelArg(k, i++, a.n, a.p);
+      cl_int e = a.n==~size_t(0) ? p_clSetKernelArgSVMPointer(k, i, a.p) : p_clSetKernelArg(k, i, a.n, a.p);
+      i++;
       if( e!=CL_SUCCESS ) return Fail(kname, e);
     }
     return 1;

@@ -19,9 +19,8 @@
 //                call of the search while the time of one of them is not known
 // A device that is out of the search builds the trainer's kernels meanwhile.
 //
-// A network's training cannot be divided, and its numbers depend on who does
-// it (the sums' order), so a network has one trainer from its first window to
-// the last (TrainShare).  In the first batch all of them train all networks,
+// A network's numbers depend on who trains it (the sums' order), so it has one
+// trainer from its first window to the last (TrainShare).  In the first batch all of them train all networks,
 // each its own copies.  When two have been timed, for half a second each,
 // every network goes to one of them: all to the fastest, or, if the batch is
 // done earlier that way, some to each.  The others drop it, and nothing of
@@ -29,6 +28,12 @@
 // the start.  Which trainer a network gets depends on the clock, and so may
 // the archive's size by a few hundred bytes in a million; any gstt2 decodes
 // it.
+//
+// A CPU's device also helps the host with the networks that the host trains:
+// a network alone, or those that are left when it has done its own.  The host
+// stays the trainer, and the device does the windows of some of a step's lane
+// groups (TrainAide).  A GPU does not: its launches take as long for one
+// group as for all.
 //
 // Who trains: the host if -1 is in the list, and all devices.  Who runs the
 // bank: the devices that can (GPUs), and the host if -1 or a CPU's device is
@@ -38,8 +43,9 @@
 struct TrainShare : std::enable_shared_from_this<TrainShare> {
   struct Side {
     std::string name;
-    double known = 0;                            // its speed by earlier batches (0: none): the host's lane groups
-                                                 // a second and thread, a device's launches a second
+    bool groups = true;                          // its time goes with the lane groups (a CPU), or with the launches (a GPU)
+    double known = 0;                            // its speed by earlier batches (0: none): lane groups a second (the
+                                                 // host: and thread), or launches a second
     double now = 0, t1 = 0, u1 = 0, tm = 0;      // by this one: measured since t1, for the time tm
     double tl = 0, w = 0;                        // the last look; the threads' time since t1
     bool failed = false;                         // it could not train what it had
@@ -64,8 +70,15 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
   bool open = true;
   int in = 0, coming = 0;                        // devices that use the segments' data; that are not through
   double looked = 0;
+  // CPU devices help the host with a network's steps: where the host finds a
+  // network's aide; whether it has or had one, and is through
+  std::vector<std::atomic<TrainAide*>> aide;
+  std::vector<std::shared_ptr<NetClAide>> aides;
+  std::vector<char> aided, over;
+  std::atomic<bool> helped{false};
 
-  TrainShare(const std::vector<NetTrainer*>& t, int nd, int th, int v) : Ts(t), N(int(t.size())), threads(th), verbose(v), side(nd+1), win(t.size(), -1), kept(t.size()) {
+  TrainShare(const std::vector<NetTrainer*>& t, int nd, int th, int v) : Ts(t), N(int(t.size())), threads(th), verbose(v), side(nd+1), win(t.size(), -1), kept(t.size()), aide(t.size()), aided(t.size(), 0), over(t.size(), 0) {
+    for( auto& a : aide ) a = nullptr;
     for( Side& s : side ) {
       s.has.assign(N, 0); s.T.resize(N); s.log.resize(N);
       s.it.reset(new std::atomic<long>[N]);
@@ -81,8 +94,11 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
   }
   bool Has(int s, int k) const { return open && side[s].has[k] && win[k]<0; }
 
+  // two networks can share a device's launches
+  bool Alike(int a, int b) const { return Ts[a]->nb==Ts[b]->nb && Ts[a]->o.epochs==Ts[b]->o.epochs; }
   // the time from now that side s needs for the networks a: the host's
-  // threads take the groups of all of them; a device has rounds of `slots`,
+  // threads take the groups of all of them; a CPU's device has as much work;
+  // a GPU has rounds of up to `slots` that are alike (as Round makes them),
   // and a launch may take as long for one as for all
   double Time(int s, const std::vector<int>& a) const {
     const Side& x = side[s];
@@ -97,9 +113,17 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
     }
     if( r.empty() ) return 0;
     if( !s ) return std::max(sum/std::min(par, threads), most)/x.Speed();
-    std::sort(r.rbegin(), r.rend());
+    if( x.groups ) return sum/x.Speed();
+    std::vector<int> o(a.size());
+    for( size_t k = 0; k<o.size(); k++ ) o[k] = int(k);
+    std::sort(o.begin(), o.end(), [&](int p, int q) { return r[p]>r[q]; });
     double t = 0;
-    for( size_t k = 0; k<r.size(); k += size_t(x.slots) ) t += r[k];
+    while( !o.empty() ) {
+      const int f = a[o[0]];
+      int n = 0;
+      t += r[o[0]];
+      o.erase(std::remove_if(o.begin(), o.end(), [&](int k) { return n<x.slots && Alike(a[k], f) && ++n; }), o.end());
+    }
     return t/x.Speed();
   }
   double Span(const std::vector<int>& m, const std::vector<int>& who) const {
@@ -157,7 +181,7 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
         int c = 0;
         for( int k = 0; k<N; k++ ) c += best[k]==s;
         char b[200];
-        snprintf(b, sizeof(b), "%s%s (%.0f %s/s) %d", l.empty() ? "" : ", ", side[s].name.c_str(), side[s].Speed()*(s ? 1 : threads), s ? "steps" : "lane groups", c);
+        snprintf(b, sizeof(b), "%s%s (%.0f %s/s) %d", l.empty() ? "" : ", ", side[s].name.c_str(), side[s].Speed()*(s ? 1 : threads), side[s].groups ? "lane groups" : "steps", c);
         l += b;
       }
       say("  %d network(s): %s; %.1fs to go\n", N, l.c_str(), tb);
@@ -195,6 +219,25 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
     }
     cv.notify_all();
   }
+  // the host's queue is through with its network j (or a device trained it)
+  void Through(int j) {
+    const int k = at0[j];
+    std::lock_guard<std::mutex> l(mx);
+    over[k] = 1;
+    if( TrainAide* a = aide[k].exchange(nullptr) ) a->Quit();
+  }
+  // the host's network for another aide: the one with the most left; -1: none
+  int Helps() {
+    std::lock_guard<std::mutex> l(mx);
+    int b = -1;
+    long most = 0;
+    for( int k = 0; k<N; k++ ) if( Has(0, k) && !aided[k] && !over[k] ) {
+      const long l = Steps(k)-side[0].it[k].load(std::memory_order_relaxed);
+      if( l>most ) { most = l; b = k; }
+    }
+    if( b>=0 ) aided[b] = 1;
+    return b;
+  }
   // a device is through with a round; the networks that it still had are not
   // trained: it failed.  Who else has them goes on; if nobody has, the host
   // trains them in the end (Team::Train)
@@ -211,8 +254,8 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
     std::stable_sort(w.begin(), w.end(), [&](int a, int b) { return Steps(a)>Steps(b); });
     std::vector<NetTrainer*> t;
     for( int k : w ) {
-      const NetTrainer &a = *Ts[w[0]], &b = *Ts[k];
-      if( b.nb!=a.nb || b.o.epochs!=a.o.epochs ) continue;
+      const NetTrainer& a = *Ts[w[0]];
+      if( !Alike(k, w[0]) ) continue;
       side[s].slots = std::max(1, NetClSlots(a.o.h, a.nb*16, want));
       if( int(v.size())>=side[s].slots ) break;
       t.push_back(Ts[k]);
@@ -246,7 +289,10 @@ struct ShareWatch : TrainWatch {
   }
   void Tick(long launches) override {
     std::lock_guard<std::mutex> l(S.mx);
-    if( first ) S.Measure(s, double(launches), 1, wall());
+    double u = 0;
+    if( S.side[s].groups ) for( int k : v ) u += double(S.side[s].it[k].load(std::memory_order_relaxed))*S.Ts[k]->nb;
+    else u = double(launches);
+    if( first ) S.Measure(s, u, 1, wall());
     S.Decide();
   }
   bool At(int k, long it) override {
@@ -255,6 +301,24 @@ struct ShareWatch : TrainWatch {
     return S.Has(s, v[k]);
   }
   void Won(int k) override { S.Won(s, v[k]); }
+};
+
+// while an aide copies the segment's data
+struct AideWatch : TrainWatch {
+  TrainShare& S;
+  bool inside = false;
+  explicit AideWatch(TrainShare& x) : S(x) {}
+  bool Enter() override { std::lock_guard<std::mutex> l(S.mx); if( !S.open ) return false; S.in++; return inside = true; }
+  void Exit() override {
+    if( !inside ) return;
+    inside = false;
+    std::lock_guard<std::mutex> l(S.mx);
+    S.in--;
+    S.cv.notify_all();
+  }
+  void Tick(long) override {}
+  bool At(int, long) override { return true; }
+  void Won(int) override {}
 };
 
 // a call for the bank: configurations of the same lanes to cost, or one pass
@@ -336,12 +400,13 @@ struct Team {
     OclDev D;
     std::atomic<int> state{OPENS}, waiting{0};   // waiting: work that it has not begun
     bool busy = false, warm = false;
+    bool aids = false;                           // it can help the host with a network: a CPU's (set before LIVE)
     std::mutex mx;
     std::condition_variable cv;
     std::deque<std::function<void()>> q;
     Speed bank;                                  // under Team::mx
-    double net = 0;                              // the trainer's launches a second
-    std::atomic<long> costed{0}, passes{0}, nets{0};
+    double net = 0;                              // the trainer's speed (TrainShare::Side)
+    std::atomic<long> costed{0}, passes{0}, nets{0}, helps{0};
   };
   std::vector<std::unique_ptr<Dev>> dev;
   const bool host, trains;                       // the host runs the bank beside the devices; it trains
@@ -379,6 +444,7 @@ struct Team {
     const bool ok = e.D.Open(e.n, verbose)!=0;
     if( ok && verbose ) say("opencl device %d: %s\n", e.n, e.D.name.c_str());
     if( ok ) g_ocl = &e.D;
+    e.aids = ok && NetClAides();
 #if GSTT_OPENCL
     if( ok && e.D.type&CL_DEVICE_TYPE_GPU ) Urgent();
 #endif
@@ -409,7 +475,7 @@ struct Team {
   }
   void Report(FILE* f) const {
     if( host || costed || passes || nets ) fprintf(f, "  the host: %ld of the search's candidates, %ld bank pass(es), %ld network(s)\n", costed, passes, nets);
-    for( auto& e : dev ) fprintf(f, "  device %d: %ld of the search's candidates, %ld bank pass(es), %ld network(s)%s\n", e->n, long(e->costed), long(e->passes), long(e->nets), e->state==DEAD ? "; it did not open" : "");
+    for( auto& e : dev ) fprintf(f, "  device %d: %ld of the search's candidates, %ld bank pass(es), %ld network(s)%s%s\n", e->n, long(e->costed), long(e->passes), long(e->nets), e->helps ? (", "+std::to_string(long(e->helps))+" together with the host").c_str() : "", e->state==DEAD ? "; it did not open" : "");
   }
 
   // the trainer's kernels ahead of the training, by a device that has nothing
@@ -614,6 +680,7 @@ struct Team {
   }
   void SearchEnd() { for( auto& e : dev ) if( Bank(*e) ) Post(*e, [] { if( g_bankcl ) g_bankcl->SrchEnd(); }); }
 
+  static bool Aids(const Dev& e) { return e.state==LIVE && e.aids; }
   // a device's share of a batch
   void DevTrain(Dev& e, TrainShare& S, int seg) {
     if( g_seg!=seg ) NewSegment(seg);
@@ -626,6 +693,26 @@ struct Team {
       for( int k : w.v ) v.push_back(S.side[e.side].T[k].get());
       NetClTrainBatch(v, &w);
       S.After(e.side, w.v);
+    }
+    // a CPU's device: then the host's networks, together with it
+    for( int k = -1; trains && Aids(e) && ClReopen(DEV_TRAIN) && NetClOn() && (k>=0 || (k = S.Helps())>=0); ) {
+      std::shared_ptr<NetClAide> a(new NetClAide);
+      AideWatch x(S);
+      bool ok = a->Setup(S.side[e.side].T[k].get(), &x, &S.aide[k]);
+      if( ok ) {
+        {
+          std::lock_guard<std::mutex> l(S.mx);
+          if( S.over[k] || !S.open ) ok = false;
+          else { S.aides.push_back(a); S.helped = true; S.aide[k].store(a.get(), std::memory_order_release); }
+        }
+        if( !ok ) { a->C.reset(); k = -1; continue; }
+        ok = a->Serve();
+        e.helps++;
+      }
+      a->C.reset();                              // (its buffers; the host may still read the rest)
+      if( ok ) k = -1;
+      else if( NetClOn() ) break;                // (not a failure: it cannot)
+      else g_fails[DEV_TRAIN]++;                 // opened again, it goes on with the same one
     }
     std::lock_guard<std::mutex> l(S.mx);
     S.coming--;
@@ -641,8 +728,9 @@ struct Team {
     if( trains ) S->side[0].has.assign(S->N, 1);
     for( auto& e : dev ) {
       TrainShare::Side& s = S->side[e->side];
-      s.name = "device "+std::to_string(e->n); s.known = e->net;
-      if( e->state!=DEAD ) s.has.assign(S->N, 1);
+      s.name = "device "+std::to_string(e->n); s.known = e->net; s.groups = Aids(*e);
+      // (a CPU's device and the host train a network alone together)
+      if( e->state!=DEAD && !(trains && S->N==1 && Aids(*e)) ) s.has.assign(S->N, 1);
       s.slots = std::max(1, slots);
     }
     std::vector<NetTrainer*> h;
@@ -651,8 +739,9 @@ struct Team {
       S->Decide();
       for( auto& e : dev ) {
         TrainShare::Side& s = S->side[e->side];
-        if( !std::count(s.has.begin(), s.has.end(), 1) ) continue;
-        for( int k = 0; k<S->N; k++ ) if( s.has[k] ) { s.T[k].reset(new NetTrainer(*Ts[k])); s.T[k]->log = &s.log[k]; }
+        const bool help = trains && Aids(*e);
+        if( !help && !std::count(s.has.begin(), s.has.end(), 1) ) continue;
+        for( int k = 0; k<S->N; k++ ) if( help || s.has[k] ) { s.T[k].reset(new NetTrainer(*Ts[k])); s.T[k]->log = &s.log[k]; }
         S->coming++;
         Dev* x = e.get();
         const int seg = g_seg;
@@ -683,7 +772,7 @@ struct Team {
       } else nets++;
       Ts[k]->by = S->side[s].name;
     }
-    if( S->side[0].tm>=0.5 ) net = S->side[0].now;
+    if( S->side[0].tm>=0.5 && !S->helped ) net = S->side[0].now;
     {
       // (one that failed has to show its speed again)
       std::lock_guard<std::mutex> l(S->mx);

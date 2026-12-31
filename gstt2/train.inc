@@ -174,6 +174,71 @@ static const int kStepGrp[][4] = {{NT_E, -1}, {NT_ZX, NT_ZH, NT_ZB, -1}, {NT_RX,
                                   {NT_CX, NT_CH, NT_CB, -1}, {NT_O, -1}, {NT_V, NT_VB, -1}, {NT_G, NT_GB, -1}};
 enum { NT_GRPS = 7 };
 
+// waits for f() without sleeping, for about 0.15 ms, or (far) 2 ms more, in
+// which other threads may have the processor; false: it did not come.  A
+// thread that sleeps is 0.1 ms late, 3% of a step
+template <class F> static bool SpinFor(F f, bool far) {
+  for( int i = 0; i<4000; i++ ) {
+    if( f() ) return true;
+#if defined(__SSE2__)
+    _mm_pause();
+#endif
+  }
+  if( far ) for( const double t = wall(); wall()-t<0.002; std::this_thread::yield() ) if( f() ) return true;
+  return false;
+}
+
+struct NetTrainer;
+// a device that does a part of a network's steps for the host (net_cl.inc):
+// the windows of some of a step's lane groups.  It keeps nothing from one
+// step to the next, so that any step can be divided in any way, or not at all
+struct TrainAide {
+  virtual ~TrainAide() {}
+  virtual void Go(NetTrainer& T, int w, int g0, int n) = 0;    // begins window w of the groups g0 to g0+n-1 (w<0: the evaluation of all)
+  virtual bool Wait(NetTrainer& T) = 0;                        // their gradients, states and losses are in T; false: it failed
+  virtual void Quit() = 0;                                     // the network is trained
+};
+// how many of a step's nb lane groups the aide does: by what the steps take.
+// A trial takes the shares in turn, a few steps of each, and goes round
+// several times: other programs slow the steps of some moments, and that is
+// not the share's.  The first trial has all of 0 to nb (without those that are
+// far behind after a round), later ones the best and its neighbours; one that
+// begins with all again is due when the host's products change (Again)
+struct AideSplit {
+  enum { ROUNDS = 6, STEPS = 4 };                // the first of the STEPS does not count: what it needs is elsewhere in the caches
+  int nb = 0, n = 0, best = 0;                   // the share of the next step; the best one
+  std::vector<int> c;                            // on trial; none: the best is in use
+  std::vector<std::vector<double>> s;            // their steps' times
+  int round = 0, k = 0, i = 0;
+  double next = 0, gap = 1;                      // the next trial's time
+  long all = 0, own = 0;                         // the groups of its steps, and of these the aide's
+  static double Low(std::vector<double> v) { const size_t q = v.size()/3; std::nth_element(v.begin(), v.begin()+q, v.end()); return v[q]; }
+  void Try(int a, int b) {
+    c.clear();
+    for( int x = std::max(0, a); x<=std::min(nb, b); x++ ) c.push_back(x);
+    s.assign(c.size(), {});
+    round = k = i = 0; n = c[0];
+  }
+  void Start(int b) { *this = AideSplit(); nb = b; Try(0, nb); }
+  void Again() { if( nb ) { gap = 1; Try(0, nb); } }
+  // a step took dt, up to the time t
+  void Took(double dt, double t) {
+    if( c.empty() ) { if( t>=next ) Try(best-1, best+1); return; }
+    if( i ) s[k].push_back(dt);
+    if( ++i<STEPS ) return;
+    i = 0;
+    if( ++k<int(c.size()) ) { n = c[k]; return; }
+    k = 0; round++;
+    std::vector<double> m;
+    for( const auto& v : s ) m.push_back(Low(v));
+    const double lo = *std::min_element(m.begin(), m.end());
+    best = c[std::min_element(m.begin(), m.end())-m.begin()];
+    if( round==ROUNDS ) { c.clear(); n = best; next = t+gap; gap = std::min(gap*2, 5.0); return; }
+    for( int x = int(c.size()); x--; ) if( m[x]>lo*1.5 ) { c.erase(c.begin()+x); s.erase(s.begin()+x); }
+    n = c[0];
+  }
+};
+
 struct NetTrainer {
   struct Ten {
     int r = 0, c = 0;
@@ -988,7 +1053,10 @@ struct NetTrainer {
     for( int m = 0; mem[m]>=0; m++ ) {
       const size_t N = P[mem[m]].w.size();
       gv[m].assign(N, 0.f);
-      for( int gi = g0; gi<g1; gi++ ) { const float* s = P[mem[m]].g[gi%nb].data(); for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i]; }
+      for( int gi = g0; gi<g1; gi++ ) {
+        const float *x = gi<hr.x0 ? 0 : hr.xg[gi-hr.x0], *s = x ? x+hr.xoff[mem[m]] : P[mem[m]].g[gi%nb].data();
+        for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i];
+      }
       gp[m] = gv[m].data();
     }
     Ten& L = P[mem[0]];
@@ -1069,10 +1137,38 @@ struct NetTrainer {
     bool upd = true, avg = false;               // in the updates; averaging the weights
     int ev = 0;                                 // 1, 2: evaluating the last weights, their average; 3: done
     double t0 = 0;
+    int j0 = 0;                                 // the first group of the host's jobs
+    // the step's groups from x0 on are the aide's: their gradients, and where
+    // a tensor is in them.  slot: where an aide appears (TrainShare)
+    int x0 = 1<<30;
+    TrainAide* x = 0;
+    std::atomic<TrainAide*>* slot = 0;
+    std::vector<const float*> xg;
+    const int* xoff = 0;
+    AideSplit split;
+    double ts = 0;                              // the step's begin
   } hr;
+  // -v: what a device did of the host's steps
+  std::string Shared() const {
+    if( !hr.split.own ) return "";
+    char b[80];
+    snprintf(b, sizeof(b), ", a device did %.0f%% of its lane groups", 100.0*double(hr.split.own)/double(std::max(1L, long(hr.tot)*nb)));
+    return b;
+  }
+  // the windows of the groups up to g1 are through; false: but not the
+  // aide's, which failed (the host does them, from hr.j0 on)
+  bool AideIn(int g1) {
+    if( hr.x0>=g1 || hr.x->Wait(*this) ) return true;
+    hr.j0 = hr.x0; hr.x0 = 1<<30; hr.x = 0;
+    return false;
+  }
   int HostNext() {
     if( hr.ev ) return EvalNext();
-    if( !hr.upd ) { hr.upd = true; return NT_GRPS; }
+    if( !hr.upd ) {
+      if( !AideIn(hr.g1) ) return hr.g1-hr.j0;
+      hr.upd = true;
+      return NT_GRPS;
+    }
     if( !hr.tot ) { Host(true); hr.tot = long(o.epochs)*nw*ns; Quantize(); }
     else { hr.it++; g_prog.Add(1); }
     const long per = long(nw)*ns, q = hr.it%per;
@@ -1080,29 +1176,52 @@ struct NetTrainer {
     if( hr.it && !q && EpochEnd(int(hr.it/per)-1, TakeLoss(), hr.t0) ) return 0;
     if( hr.it==hr.tot ) return EvalNext();
     const double fr = double(hr.it)/hr.tot;
-    if( !qon && fr>=o.qf ) { StartQuant(); Quantize(); }
+    if( !qon && fr>=o.qf ) { StartQuant(); Quantize(); hr.split.Again(); }
     Schedule(fr);
+    TrainAide* const x = hr.slot ? hr.slot->load(std::memory_order_acquire) : 0;
+    if( x ) {
+      const double t = wall();
+      if( x!=hr.x ) hr.split.Start(nb);
+      else if( hr.g1-hr.g0==nb ) hr.split.Took(t-hr.ts, t);
+      hr.ts = t;
+    }
+    hr.x = x;
     hr.w = int(q/ns); hr.g0 = int(q%ns)*nb; hr.g1 = std::min(ng, hr.g0+nb);
     hr.lr = o.lr*LrScale(hr.it, fr); hr.avg = o.ema>0 && fr>0.8;
     hr.upd = false;
-    return hr.g1-hr.g0;
+    hr.j0 = hr.g0; hr.x0 = 1<<30;
+    const int m = hr.g1-hr.g0, n = x ? (hr.split.n*m+nb/2)/nb : 0;
+    if( x ) { hr.split.all += m; hr.split.own += n; }
+    if( !n ) return m;
+    hr.x0 = hr.g1-n;
+    x->Go(*this, hr.w, hr.x0, n);
+    return n<m ? m-n : HostNext();              // (all of them: on to the updates)
   }
   // after the training, the data's cost of the last weights and of their
   // average for Finish, as jobs of a group's windows each (Eval's sums, in
   // the same order): with the other networks' jobs, not one network after
   // another with all threads (enwik8 on 16 threads: 0.7 s each, 17 s in all)
   int EvalNext() {
-    if( hr.ev==0 ) { if( !qon ) StartQuant(); Quantize(); TakeLoss(); hr.ev = 1; return ng; }
+    // an aide has the share of the groups that it had of a step's
+    auto jobs = [&]() {
+      TrainAide* const x = hr.slot ? hr.slot->load(std::memory_order_acquire) : 0;
+      const int n = x && x==hr.x ? std::min(ng-1, ng*hr.split.best/nb) : 0;
+      hr.j0 = 0; hr.x0 = ng-n;
+      if( n ) x->Go(*this, -1, hr.x0, n);
+      return ng-n;
+    };
+    if( hr.ev==0 ) { if( !qon ) StartQuant(); Quantize(); TakeLoss(); hr.ev = 1; return jobs(); }
+    if( hr.ev<3 && !AideIn(ng) ) return ng-hr.j0;
     if( hr.ev==1 ) {
       dev_eval[0] = TakeLoss();
-      if( o.ema>0 && !P[0].avg.empty() ) { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); hr.ev = 2; return ng; }
+      if( o.ema>0 && !P[0].avg.empty() ) { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); hr.ev = 2; return jobs(); }
     } else if( hr.ev==2 ) { dev_eval[1] = TakeLoss(); for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }
     hr.ev = 3;
     return 0;
   }
   void HostJob(int k) {
-    if( hr.ev ) { for( int w = 0; w<nw; w++ ) Window(k, w, false); return; }
-    if( !hr.upd ) { Window(hr.g0+k, hr.w, true); return; }
+    if( hr.ev ) { for( int w = 0; w<nw; w++ ) Window(hr.j0+k, w, false); return; }
+    if( !hr.upd ) { Window(hr.j0+k, hr.w, true); return; }
     Update(k, hr.it, hr.lr, hr.g0, hr.g1);
     for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
       Ten& t = P[kStepGrp[k][m]];

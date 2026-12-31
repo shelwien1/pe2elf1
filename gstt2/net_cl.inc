@@ -69,6 +69,8 @@ typedef struct { uint w[MS], lo[MS]; int on[MS], qon[MS], ema[MS]; float alpha[M
 // a variable is copied to private memory, and AMD's compiler (AMD-APP 1214.3)
 // leaves it out of the size it declares: the waves' copies overlap.
 // With constant indices alone, and no private array beside it, there is no copy
+// (nor with Intel's on a CPU, where one for each work-item made the update
+// four times slower)
 #ifdef __NV_CL_C_VERSION
 #define SPI(f) sp.f[sl]
 #define SPF(f) sp.f[sl]
@@ -163,6 +165,7 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
   }
 }
 
+#ifndef MR                              // (a CPU has net_cpu.inc's instead)
 // forward and backward through a slot's window w of its lanes from lo.
 // Work-item r: row r of every product for the work-group's LB lanes, each
 // weight loaded once for all of them (a lane's sums run in the same order
@@ -706,6 +709,8 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
   }
 }
 
+#endif
+
 // the rate term and Adam, per weight; the weight average.  GSE: each
 // weight's part of its group's step gradient
 __kernel void net_update(__global float* W, __global const float* Q, __global float* M, __global float* V,
@@ -787,6 +792,13 @@ struct NetClBatch {
   };
   std::vector<Slot> sl;
   cl_kernel kq = 0, kst = 0, kfb = 0, kwg = 0, kgm = 0, kup = 0, kstep = 0, kev = 0, kmk = 0;
+  const bool cpu;                                // net_cpu.inc's kernels: kcw, kcs, and their buffers
+  cl_kernel kcw = 0, kcs = 0;
+  cl_mem GG = 0, SCR = 0;
+  // for the host's aide: Q, HS, GG and LOSS in memory shared with the host
+  bool share = false;
+  float *hQ = 0, *hGG = 0, *hLOSS = 0;
+  v16f* hHS = 0;
   std::vector<cl_mem> bufs;
   cl_mem W = 0, Q = 0, QF = 0, QB = 0, M = 0, V = 0, AVG = 0, G = 0, GSE = 0, LSX = 0, STAT = 0, LAY = 0;
   cl_mem Dd = 0, ST = 0, IDX = 0, TID = 0, SYM = 0;
@@ -795,7 +807,20 @@ struct NetClBatch {
   cl_mem PRF = 0;                                // GSTT2_CL_FBPROF: fwdbwd's clocks by phase
   static bool FbProf() { static const bool on = getenv("GSTT2_CL_FBPROF") && atoi(getenv("GSTT2_CL_FBPROF"))>0; return on; }
 
-  NetClBatch(const std::vector<NetTrainer*>& t, OclDev& d) : Ts(t), D(d) {}
+  NetClBatch(const std::vector<NetTrainer*>& t, OclDev& d) : Ts(t), D(d), cpu(Cpu(d)) {}
+  // a CPU's device (GSTT2_CL_CPUK=0: with the GPUs' kernels, as a test)
+  static bool Cpu(const OclDev& D) { const char* e = getenv("GSTT2_CL_CPUK"); return !(D.type&CL_DEVICE_TYPE_GPU) && !(e && !atoi(e)); }
+  // net_cpu.inc's blocks for the device's registers: rows of a product at
+  // once, rows and columns of a gradient tile
+  static void Blocks(const OclDev& D, int& mr, int& op, int& oq) { if( D.vf>=16 ) { mr = 8; op = oq = 4; } else { mr = 6; op = 2; oq = 3; } }
+  // its SCN: the vectors of a work-item's scratch memory
+  static size_t Scratch(const OclDev& D, size_t h, size_t e, size_t T) {
+    int mr, op, oq;
+    Blocks(D, mr, op, oq);
+    auto up = [](size_t n, size_t k) { return (n+k-1)/k*k; };
+    const size_t hr = up(h, mr), er = up(e, mr);
+    return up(4*hr*e+6*hr*h+4*er*h, 16)/16+(up(e, oq)+2*up(h, oq)+3*up(h, op)+up(e, op))*T+up(h, oq);
+  }
   ~NetClBatch() {
     if( PRF && D.ok ) {
       qword pf[14] = {0};
@@ -806,8 +831,9 @@ struct NetClBatch {
         say("\n");
       }
     }
-    for( cl_kernel k : {kq, kst, kfb, kwg, kgm, kup, kstep, kev, kmk} ) if( k ) p_clReleaseKernel(k);
+    for( cl_kernel k : {kq, kst, kfb, kwg, kgm, kup, kstep, kev, kmk, kcw, kcs} ) if( k ) p_clReleaseKernel(k);
     for( cl_mem m : bufs ) if( m ) p_clReleaseMemObject(m);
+    for( void* p : {(void*)hQ, (void*)hGG, (void*)hLOSS, (void*)hHS} ) D.Unshare(p);
   }
   cl_mem Buf(size_t bytes) { cl_mem m = D.Buf(CL_MEM_READ_WRITE, bytes); bufs.push_back(m); return m; }
   cl_mem Zeros(size_t bytes) {
@@ -839,7 +865,7 @@ struct NetClBatch {
   // units: 1 lane a work-group for one segment, up to 8 once there are two
   // work-groups a compute unit, in 2 groups (a V100: enwik8's 29 segments at
   // once, 8 in 2: fwdbwd 1624 us a launch; 4 in 1: 2409; 4 in 2: 1639; 8 in
-  // 4: 1857; 16 in 4: 2276).  A CPU: 4 in 1.  GSTT2_CL_LB=N (1 to 16) and
+  // 4: 1857; 16 in 4: 2276).  Not on a CPU (net_cpu.inc).  GSTT2_CL_LB=N (1 to 16) and
   // GSTT2_CL_LP=N set them; NVIDIA's driver runs this kernel's work-groups up
   // to 256 (h64: 4 groups)
   static int DefaultLB(const OclDev& D, int h, int slots, int nlp) {
@@ -872,7 +898,20 @@ struct NetClBatch {
            " -DQLIM="+std::to_string(int(NET_QLIM))+" -DBV="+((D.type&CL_DEVICE_TYPE_GPU) || getenv("GSTT2_CL_BV") ? "4" : "1")+
            " -DUNR="+std::to_string(getenv("GSTT2_CL_UNR") ? atoi(getenv("GSTT2_CL_UNR")) : LP>1 ? 8 : LB>1 ? 4 : 0);
   }
-  // the device bytes of a batch
+  // a CPU's, for steps of any size
+  static cl_program CpuProgram(OclDev& D, int h, int e, int T) {
+    int mr, op, oq;
+    Blocks(D, mr, op, oq);
+    return D.Program(std::string(kNetClSrc)+kNetCpuSrc, Options(D, h, e, T, 1, 16, MaxSlots(D), MaxWeights(h, e))+
+                     " -DMR="+std::to_string(mr)+" -DOP="+std::to_string(op)+" -DOQ="+std::to_string(oq), false, "net-cpu");
+  }
+  // the segments trained at once by default: a CPU's compute unit takes a lane
+  // group, a GPU's some work-groups
+  static int Fill(const OclDev& D, int lanes) {
+    const int l = std::max(16, lanes);
+    return std::max(1, Cpu(D) ? int(D.cu)*16/l : (D.type&CL_DEVICE_TYPE_GPU) ? int(D.cu)*16*4/l : 1);
+  }
+  // the device bytes of a batch (a CPU's: less)
   static double Bytes(const std::vector<NetTrainer*>& t) {
     if( t.empty() ) return 0;
     const NetTrainer& a = *t[0];
@@ -900,6 +939,11 @@ struct NetClBatch {
     const std::string xo = (nv && (stcs || FbProf()) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "")+
                            (D.nvopt ? " -cl-nv-verbose" : "");
     cl_program pr = 0;
+    if( cpu ) {
+      pr = CpuProgram(D, h, e, o.T);
+      if( pr && o.verbose && !Ts.empty() ) say("opencl: %d segment(s) trained at once, %d lane groups of 16 a step\n", S, nb);
+      return pr;
+    }
     for( ;; ) {
       pr = D.Program(kNetClSrc, Options(D, h, e, o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
       if( !pr || LP==1 ) break;
@@ -931,9 +975,13 @@ struct NetClBatch {
     const int h = T0.o.h, e = T0.o.e;
     cl_program pr = Build(T0.o, T0.nb);
     if( !pr ) return false;
-    kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
-    kwg = D.Kernel(pr, "net_wgrad", 0); kmk = D.Kernel(pr, "net_mask", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
-    kev = D.Kernel(pr, "net_eval", size_t(h));
+    kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
+    if( cpu ) { kcw = D.Kernel(pr, "net_cwin", 1); kcs = D.Kernel(pr, "net_csum", 1); }
+    else {
+      kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
+      kwg = D.Kernel(pr, "net_wgrad", 0); kmk = D.Kernel(pr, "net_mask", 0); kgm = D.Kernel(pr, "net_wgemm", 256);
+      kev = D.Kernel(pr, "net_eval", size_t(h));
+    }
     if( !D.ok || (watch && !watch->Enter()) ) return false;
     const size_t F = sizeof(float), nps = size_t(NPS), Sz = size_t(S);
     sl.assign(S, Slot());
@@ -986,7 +1034,16 @@ struct NetClBatch {
       D.Write(TID, T.tree.id, 256*sizeof(short), size_t(k)*256*sizeof(short));
     }
     const size_t L = size_t(NLP), Tw = size_t(T0.o.T), hh = size_t(h), ee = size_t(e);
-    HS = Zeros(nh*hh*F); LOSS = Zeros(nh*F);
+    if( share ) {
+      hQ = (float*)D.Shared(Sz*nps*F); hGG = (float*)D.Shared(Sz*(L/16)*nps*F); hHS = (v16f*)D.Shared(nh*hh*F); hLOSS = (float*)D.Shared(nh*F);
+      share = hQ && hGG && hHS && hLOSS;
+    }
+    if( !share ) { HS = Zeros(nh*hh*F); LOSS = Zeros(nh*F); }
+    if( cpu ) {
+      if( !share ) GG = Zeros(Sz*(L/16)*nps*F);
+      SCR = Buf(Sz*(L/16)*Scratch(D, hh, ee, Tw)*64);
+      return D.ok;
+    }
     SYM = Zeros(Sz*Tw*L*sizeof(int)); AH = Zeros(Sz*(Tw+1)*L*hh*F);
     for( cl_mem* m : {&AZ, &AR, &AC, &ARH, &ADZ, &ADR, &ADC} ) *m = Zeros(Sz*Tw*L*hh*F);
     AMK = Zeros(Sz*Tw*L*hh);
@@ -1018,6 +1075,12 @@ struct NetClBatch {
     return D.Write(LSX, lsx, sizeof(lsx), size_t(k)*sizeof(lsx));
   }
 
+  // net_cwin for the slots' next groups (all of a step, or so many)
+  int Windows(const SP& sp, int train, const char* name, int groups = 0) {
+    const std::vector<byte> spk = PackSP(sp);
+    auto a = [&](const cl_mem& m, const void* h) { return share ? OclDev::Arg::Shared(h) : OclDev::Arg(m); };
+    return D.Run3(kcw, name, size_t(groups ? groups : NLP/16), size_t(S), 1, 1, 1, 1, {a(Q, hQ), Dd, ST, IDX, TID, a(HS, hHS), a(GG, hGG), SCR, a(LOSS, hLOSS), LAY, OclDev::Arg(spk.data(), spk.size()), train, NLP/16});
+  }
   // slot k's data cost in bytes at the weights in buffer src (W or AVG), on
   // its grids (the quantizer is on): Q from it, then every window over all
   // the slot's lanes; -1: the device failed
@@ -1033,7 +1096,11 @@ struct NetClBatch {
       const OclDev::Arg PA(spk.data(), spk.size());
       D.Run3(kq, "quant", size_t(NPS), Sz, 1, 0, 1, 1, {src, Q, QF, QB, LSX, LAY, PA});
     }
-    for( int w = 0; w<T.nw && D.ok; w++ ) {
+    for( int g = 0; cpu && g<s.nla/NLP && D.ok; g++ ) {        // (all windows at once)
+      sp.lo[k] = uint(g*NLP);
+      Windows(sp, 0, "eval");
+    }
+    for( int w = 0; !cpu && w<T.nw && D.ok; w++ ) {
       sp.w[k] = uint(w);
       const std::vector<byte> spk = PackSP(sp);
       const OclDev::Arg PA(spk.data(), spk.size());
@@ -1089,12 +1156,17 @@ struct NetClBatch {
         if( !PRF ) PRF = Zeros(14*8);
         D.Args(kfb, "fwdbwd", 27, {PRF});
       }
-      D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
-             {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
-              EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
-      D.Run3(kmk, "mask", size_t(NLP), Sz, 1, 0, 1, 1, {Dd, TID, SYM, MSK, LAY, PA});
-      D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
-      D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
+      if( cpu ) {
+        Windows(sp, 1, "windows");
+        D.Run3(kcs, "csum", (np+4095)/4096, Sz, 1, 1, 1, 1, {GG, G, LAY, PA, NLP/16});
+      } else {
+        D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
+               {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
+                EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
+        D.Run3(kmk, "mask", size_t(NLP), Sz, 1, 0, 1, 1, {Dd, TID, SYM, MSK, LAY, PA});
+        D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
+        D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
+      }
       const float ema = o0.ema, wd = o0.wd;
       units += qword(on);
       D.Run3(kup, "update", np, Sz, 1, 0, 1, 1, {W, Q, M, V, AVG, G, GSE, LSX, STAT, LAY, PA, ema, wd}, bs%8==7 ? units : 0);
@@ -1195,18 +1267,115 @@ static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts, TrainWatch* watc
   for( NetTrainer* T : Ts ) T->on_device = ok;
   return ok;
 }
-// the segments the device trains at once: enough steps of `lanes` lanes to
-// fill it (a GPU's compute units 16 work-groups of 4 lanes each), as many as
-// one launch's arguments take; want: -j's.  Without a device, -j's (the host
-// trains them one after another) or 0
+// A CPU's device as the host's aide with one network (TrainAide).  The host
+// gives it the weights and the groups' states with each step (112 KB and 4 KB
+// a group for h64 e32), and gets back the states and each group's gradients.
+// Go and Wait are the host's; the device's thread is in Serve
+struct NetClAide : TrainAide {
+  std::unique_ptr<NetClBatch> C;                 // the device's thread's
+  std::atomic<TrainAide*>* slot = 0;             // where the host finds it
+  // the weights, the gradients of the groups asked for, the losses by lane,
+  // the states: the device's own memory, or (no SVM) these vectors
+  float *q = 0, *gr = 0, *ls = 0;
+  v16f* st = 0;
+  std::vector<float> vq, vg, vl;
+  std::vector<v16f> vs;
+  int off[NT_N] = {}, w = 0, g0 = 0, n = 0;      // a tensor's place in q and in a group's gradients; what is asked for
+  size_t nps = 0, h = 0;                         // from one group's gradients to the next one's
+  float alpha = 0;
+  bool ok = true;
+  std::atomic<uint> asked{0}, done{0};
+  std::atomic<bool> quit{false};
+  std::mutex mx;
+  std::condition_variable cv;
+
+  // the other side answers within a step, mostly at once
+  template <class F> void Until(F f) {
+    if( SpinFor(f, true) ) return;
+    std::unique_lock<std::mutex> l(mx);
+    cv.wait(l, f);
+  }
+  template <class F> void Tell(F f) { { std::lock_guard<std::mutex> l(mx); f(); } cv.notify_all(); }
+  // T: a trainer of the segment that nobody else uses; x: tells when the
+  // segment's data is on the device
+  bool Setup(NetTrainer* T, TrainWatch* x, std::atomic<TrainAide*>* at) {
+    C.reset(new NetClBatch({T}, *g_ocl));
+    C->watch = x; C->share = true;
+    const bool r = C->Setup();
+    x->Exit();
+    if( !r ) return false;
+    slot = at; nps = size_t(C->NPS); h = size_t(T->o.h);
+    memcpy(off, C->sl[0].off, sizeof(off));
+    if( C->share ) { q = C->hQ; gr = C->hGG; ls = C->hLOSS; st = C->hHS; return true; }
+    vq.resize(C->sl[0].np); vg.resize(nps*T->nb); vl.resize(size_t(T->ng)*16); vs.resize(h*T->ng);
+    q = vq.data(); gr = vg.data(); ls = vl.data(); st = vs.data();
+    return true;
+  }
+  void Go(NetTrainer& T, int w_, int g, int k) override {
+    w = w_; g0 = g; n = k; alpha = T.alpha;
+    for( int t = 0; t<NT_N; t++ ) memcpy(&q[off[t]], T.P[t].q.data(), T.P[t].q.size()*sizeof(float));
+    for( int i = 0; w>=0 && i<n; i++ ) std::copy(T.G[g0+i].h.begin(), T.G[g0+i].h.end(), st+(g0+i)*h);
+    Tell([&] { asked++; });
+  }
+  bool Wait(NetTrainer& T) override {
+    Until([&] { return done==asked; });
+    if( !ok ) return false;
+    for( int i = 0; i<n; i++ ) T.G[g0+i].loss += ls[(g0+i)*16];
+    if( w<0 ) return true;
+    T.hr.xg.resize(n); T.hr.xoff = off;
+    for( int i = 0; i<n; i++ ) {
+      std::copy(st+(g0+i)*h, st+(g0+i+1)*h, T.G[g0+i].h.begin());
+      T.hr.xg[i] = &gr[nps*i];
+    }
+    return true;
+  }
+  void Quit() override { Tell([&] { quit = true; }); }
+  bool Step() {
+    OclDev& D = C->D;
+    NetClBatch::SP sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.on[0] = 1; sp.w[0] = uint(std::max(0, w)); sp.lo[0] = uint(g0*16); sp.alpha[0] = alpha;
+    const size_t F = sizeof(float), hb = h*sizeof(v16f), k = size_t(n);
+    const bool sh = C->share;
+    const size_t np = size_t(C->sl[0].np), at = size_t(g0);
+    if( !sh ) D.Write(C->Q, q, np*F, 0, false);
+    if( w<0 ) for( int i = 0, m = C->NLP/16; i<n; i += m ) { sp.lo[0] = uint((g0+i)*16); C->Windows(sp, 0, "eval", std::min(m, n-i)); }
+    else {
+      if( !sh ) D.Write(C->HS, st+at*h, k*hb, at*hb, false);
+      C->Windows(sp, 2, "windows", n);
+      if( !sh ) D.Read(C->GG, gr, ((k-1)*nps+np)*F, 0, false);
+      if( !sh ) D.Read(C->HS, st+at*h, k*hb, at*hb, false);
+    }
+    if( sh ) D.Finish();
+    else D.Read(C->LOSS, ls+at*16, k*16*F, at*16*F);
+    if( !D.ok ) D.Drain();
+    return D.ok;
+  }
+  // to the network's end; false: the device failed
+  bool Serve() {
+    for( uint k = 0; ; ) {
+      Until([&] { return asked!=k || quit; });
+      if( asked==k ) return true;
+      k = asked;
+      const bool r = Step();
+      if( !r ) slot->store(0);                   // (before the host looks for it again)
+      Tell([&] { ok = r; done = k; });
+      if( !r ) return false;
+    }
+  }
+};
 // the device trains the networks (or tries to)
 static bool NetClOn() { return g_ocl && g_ocl->ok; }
+// the device is one that helps the host with a network's steps
+static bool NetClAides() { return NetClOn() && NetClBatch::Cpu(*g_ocl); }
+// the segments the device trains at once: enough steps of `lanes` lanes to
+// fill it (NetClBatch::Fill), as many as one launch's arguments take; want:
+// -j's.  Without a device, -j's (the host trains them one after another) or 0
 static int NetClSlots(int h, int lanes, int want) {
   (void)h;
   OclDev* D = g_ocl && g_ocl->ok ? g_ocl : 0;
   if( !D ) return want;
-  const int fill = want ? want : (D->type&CL_DEVICE_TYPE_GPU) ? int(D->cu)*16*4/std::max(16, lanes) : 1;
-  return std::max(1, std::min(fill, NetClBatch::MaxSlots(*D)));
+  return std::max(1, std::min(want ? want : NetClBatch::Fill(*D, lanes), NetClBatch::MaxSlots(*D)));
 }
 // the trainer's program for the networks to come, of about ns segments
 // (want: -j's), built ahead
@@ -1230,14 +1399,17 @@ static bool NetClFits(const std::vector<NetTrainer*>& Ts) {
 // network, and what each gets of the device
 static void NetClListKernels(OclDev* D, FILE* f) {
   const int h = 64, e = 32, ms = NetClBatch::MaxSlots(*D);
-  const int fill = (D->type&CL_DEVICE_TYPE_GPU) ? std::max(1, std::min(int(D->cu)*16*4/64, ms)) : 1;
+  const int fill = std::min(NetClBatch::Fill(*D, 64), ms);
+  const bool cpu = NetClBatch::Cpu(*D);
   const int lb1 = NetClBatch::DefaultLB(*D, h, 1, 64), lb = NetClBatch::DefaultLB(*D, h, fill, 64), lp = NetClBatch::DefaultLP(*D, h, lb);
-  cl_program pr = D->Program(kNetClSrc, NetClBatch::Options(*D, h, e, 32, lb, 64, ms, NetClBatch::MaxWeights(h, e), lp), false, "net");
+  cl_program pr = cpu ? NetClBatch::CpuProgram(*D, h, e, 32) : D->Program(kNetClSrc, NetClBatch::Options(*D, h, e, 32, lb, 64, ms, NetClBatch::MaxWeights(h, e), lp), false, "net");
   if( !pr ) { fprintf(f, "        trainer kernels    do not build here\n"); return; }
-  fprintf(f, "        trainer (h%d e%d, 64 lanes a step; segments at once: %d by default, up to %d; lanes a work-group:"
-          " %d for one segment, %d in %d group(s) for %d):\n", h, e, fill, ms, lb1, lb, lp, fill);
-  static const char* names[] = {"net_quant", "net_stats", "net_fwdbwd", "net_eval", "net_wgrad", "net_wgemm", "net_update", "net_step"};
-  for( const char* nm : names ) {
+  fprintf(f, "        trainer (h%d e%d, 64 lanes a step; segments at once: %d by default, up to %d; lanes a work-", h, e, fill, ms);
+  if( cpu ) fprintf(f, "item: 16):\n");
+  else fprintf(f, "group: %d for one segment, %d in %d group(s) for %d):\n", lb1, lb, lp, fill);
+  static const std::vector<const char*> gn = {"net_quant", "net_stats", "net_fwdbwd", "net_eval", "net_wgrad", "net_wgemm", "net_update", "net_step"},
+                                        cn = {"net_quant", "net_stats", "net_cwin", "net_csum", "net_update", "net_step"};
+  for( const char* nm : cpu ? cn : gn ) {
     cl_int er = CL_SUCCESS;
     cl_kernel k = p_clCreateKernel(pr, nm, &er);
     if( er!=CL_SUCCESS ) { fprintf(f, "          %-11s %s\n", nm, OclErr(er)); continue; }
@@ -1261,5 +1433,14 @@ static bool NetClOn() { return false; }
 static int NetClSlots(int, int, int want) { return want; }
 static bool NetClFits(const std::vector<NetTrainer*>&) { return true; }
 static void NetClListKernels(OclDev*, FILE*) {}
+static bool NetClAides() { return false; }
+struct NetClAide : TrainAide {
+  std::unique_ptr<int> C;
+  bool Setup(NetTrainer*, TrainWatch*, std::atomic<TrainAide*>*) { return false; }
+  bool Serve() { return false; }
+  void Go(NetTrainer&, int, int, int) override {}
+  bool Wait(NetTrainer&) override { return false; }
+  void Quit() override {}
+};
 
 #endif

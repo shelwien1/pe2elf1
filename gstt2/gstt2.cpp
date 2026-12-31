@@ -18,6 +18,7 @@
 #include "train.inc"
 #include "seg.inc"
 #include "x86.inc"
+#include "net_cpu.inc"
 #include "net_cl.inc"
 #include "mem_cl.inc"
 #include "multi.inc"
@@ -856,7 +857,7 @@ struct TrainQueue {
     // (a network that a device trains instead ends here)
     const bool go = !share || share->HostAt(k, r.T->hr.it);
     const int n = go ? r.T->HostNext() : 0;
-    if( !n ) { r.T->Release(); if( share && go ) share->Won(0, k); }
+    if( !n ) { r.T->Release(); if( share ) { share->Through(k); if( go ) share->Won(0, k); } }
     l.lock();
     r.next = 0; r.end = r.left = n;
     ready += n;
@@ -871,13 +872,10 @@ struct TrainQueue {
       if( started<int(R.size()) ) { Advance(started++, l); continue; }
       const int k = Pick(last);
       if( k<0 ) {
-        spinning++;
+        // (while a device does a part of the steps, the last thread waits for it)
+        const bool far = ++spinning<=4 && share && share->helped;
         l.unlock();
-        for( int i = 0; i<4000 && !ready && live; i++ ) {
-#if defined(__SSE2__)
-          _mm_pause();
-#endif
-        }
+        SpinFor([&] { return ready || !live; }, far);
         l.lock();
         spinning--;
         if( !ready && live ) { asleep++; cv.wait(l, [&] { return ready || !live; }); asleep--; }
@@ -897,7 +895,12 @@ struct TrainQueue {
 static void HostTrainBatch(const std::vector<NetTrainer*>& Ts, Pool& pool, double t0, TrainShare* share = 0) {
   TrainQueue Q;
   Q.share = share;
-  for( NetTrainer* T : Ts ) { T->hr = NetTrainer::HostRun(); T->hr.t0 = t0; Q.R.push_back({T}); }
+  for( size_t k = 0; k<Ts.size(); k++ ) {
+    NetTrainer* T = Ts[k];
+    T->hr = NetTrainer::HostRun(); T->hr.t0 = t0;
+    if( share ) T->hr.slot = &share->aide[share->at0[k]];
+    Q.R.push_back({T});
+  }
   Q.live = int(Ts.size());
   pool.Run(pool.n_threads, [&](int, int) { Q.Work(); });
 }
@@ -956,7 +959,7 @@ static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& poo
     const double est = j.est;
     const uint csize = j.cfg.csize;
     if( O.verbose && T.gave_up ) j.Say("  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
-    else if( O.verbose ) j.Say("  network trained in %.1fs%s: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.by.empty() ? "" : (" by "+T.by).c_str(), T.mbytes, T.dbytes);
+    else if( O.verbose ) j.Say("  network trained in %.1fs%s: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.by.empty() ? "" : (" by "+T.by+T.Shared()).c_str(), T.mbytes, T.dbytes);
     const double t2 = wall();
     size_t s1 = 0;
     if( O.net==1 || nest<est ) {
@@ -1501,7 +1504,8 @@ static void Usage() {
     "  -N file     write the last network trained in full (not from a start of the\n"
     "              archive) to a file, as a start for -w\n"
     "  -j N        segments trained at once on the device (auto: a GPU up to 32,\n"
-    "              16 work-groups of 4 lanes for each compute unit; a CPU 1), or\n"
+    "              16 work-groups of 4 lanes for each compute unit; a CPU's 16\n"
+    "              lanes for each), or\n"
     "              on the host (auto: one a thread; a team of threads each when\n"
     "              fewer).  The archive is the same for any N\n"
     "  -g N        lanes of a training step (64)\n"
