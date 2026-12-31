@@ -1181,7 +1181,7 @@ static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts, TrainWatch* watc
     if( again ) {
       reset();
       say("gstt2: opencl: the training starts again\n");
-      g_prog.Restart();
+      if( !watch ) g_prog.Restart();             // (else others are at it)
     }
     NetClBatch C(Ts, *d);
     C.watch = watch;

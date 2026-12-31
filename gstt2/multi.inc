@@ -429,17 +429,16 @@ struct Schedule {
     }
     return 0;
   }
-  // a segment that another backend decodes (alone or with others in one run),
-  // if this one ends it earlier
+  // a segment that others decode (alone or with more in one run), if this
+  // backend ends it earlier than all of them: a fast device may open last
   DecJob* Twin(int m, double now) {
     DecJob* t = 0;
     double most = 0;
     for( DecJob* j : jobs ) {
-      if( j->state!=DecJob::RUNS || (j->bad>>m&1) || (j->on&(j->on-1)) ) continue;
-      size_t k = 0;
-      while( k<be.size() && j->on!=1u<<k ) k++;
-      if( k==be.size() || int(k)==m ) continue;
-      const double gain = be[k]->Left(now)-(be[m]->Cost(*j)*1.1+0.005);
+      if( j->state!=DecJob::RUNS || ((j->bad|j->on)>>m&1) || !j->on ) continue;
+      double left = 1e300;
+      for( size_t k = 0; k<be.size(); k++ ) if( j->on>>k&1 ) left = std::min(left, be[k]->Left(now));
+      const double gain = left-(be[m]->Cost(*j)*1.1+0.005);
       if( gain>most ) { most = gain; t = j; }
     }
     return t;
@@ -479,12 +478,12 @@ struct Schedule {
       // (what others need changes with time: look again)
       if( !j ) { cv.wait_for(l, std::chrono::milliseconds(b.spare ? 200 : 5)); continue; }
       const std::vector<DecJob*> v = j->state==DecJob::WAIT ? With(b, j, bit) : std::vector<DecJob*>(1, j);
+      int nd = 0;
+      for( Backend* x : be ) nd += x->dev && x->state!=Backend::DEAD;
+      b.Beside(nd, jobs.size());                 // (its Model counts the threads)
       b.t0 = wall(); b.est = 0; b.model = 0; b.all = 0; b.at = 0; b.began = 0; b.other = 0; b.ran = 0; b.job = j;
       for( DecJob* x : v ) { x->state = DecJob::RUNS; x->on |= bit; b.est += b.Cost(*x); b.model += b.Model(*x); b.all += x->n; }
       if( !first ) first = b.t0;
-      int nd = 0;
-      for( Backend* x : be ) nd += x->dev && x->state!=Backend::DEAD;
-      b.Beside(nd, jobs.size());
       l.unlock();
       std::vector<std::vector<byte>> d(v.size());
       for( size_t k = 0; k<v.size(); k++ ) d[k].resize(v[k]->n);

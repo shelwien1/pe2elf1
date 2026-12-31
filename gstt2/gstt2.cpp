@@ -167,7 +167,10 @@ static size_t DevCostAll(const std::vector<BankCfg>& c, const byte* d, uint n, c
   z.assign(c.size(), 0);
   if( DevCosts(c, d, n, tr, steps, z) ) return c.size();
   size_t k = 0;
-  while( k<c.size() && DevCost(c[k], d, n, tr, steps, z[k]) ) k++;
+  for( ; k<c.size(); k++ ) {
+    g_went.from = double(k)/c.size(); g_went.of = 1.0/c.size();
+    if( !DevCost(c[k], d, n, tr, steps, z[k]) ) break;
+  }
   return k;
 }
 // The decoder's time grows with the contexts and with the mixer's width
@@ -1374,7 +1377,7 @@ static void Decompress(const char* inp, const char* outp, int multi, const Opt& 
   for( DecJob& j : segs ) if( !Trivial(j) ) jobs.push_back(&j);
   const int nd = int(devs.size());
   pool.Init(O.threads);
-  if( nd && O.verbose ) say("threads: %d for the host's decoding%s, of %d\n", HostThreads(O.threads, nd, jobs.size()), host ? "" : " (of what the devices cannot)", O.threads);
+  if( nd && O.verbose ) say("threads: %d for the host's decoding%s beside %d device%s, of %d\n", HostThreads(O.threads, nd, jobs.size()), host ? "" : " (of what the devices cannot)", nd, nd>1 ? "s" : "", O.threads);
   pool.Run(int(jobs.size()), [&](int k, int) { ParseNet(*jobs[k]); });
   g_st.parse_s = wall()-ts;
   qword tot = 0;

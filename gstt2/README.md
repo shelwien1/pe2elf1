@@ -309,8 +309,10 @@ backend takes whole segments, so an archive of one segment gains nothing.
   decodes a segment again that another is expected to end later, or of whose
   speed nothing is known, and the first to end stops the other. So a device
   that still builds its kernels, or a host that another program slows down,
-  does not hold up the end. A run that may be stopped waits for its queue
-  every 20 to 60 ms, so a stop takes no longer.
+  does not hold up the end. Any number may do so with a segment: of the
+  devices that open one after another the last may be the fastest. A run that
+  may be stopped waits for its queue every 20 to 60 ms, so a stop takes no
+  longer.
 - **Failures.** A failed device's segment goes to another backend, and the
   others go on while it is opened again. After two failures no device gets
   that segment. If a device decoded something wrong (the checksum), the host
@@ -326,22 +328,24 @@ host at 2.6 MB/s, which is what a 12900KF's 16 threads did. A GPU opens in
 
 | | seconds | the best of them alone |
 |---|---|---|
-| host and GPU | 3.31 | 3.52 |
-| the GPU builds its kernels first (2.3 s) | 5.49 | 5.82 |
-| the host's speed taken for 3 times what it is | 3.32 | 3.52 |
-| the GPU's for a tenth of what it is | 3.32 | 3.52 |
-| a host of 6 MB/s | 3.04 | 3.52 |
+| host and GPU | 3.30 | 3.52 |
+| the GPU builds its kernels first (2.3 s) | 5.45 | 5.82 |
+| the host's speed taken for 3 times what it is | 3.30 | 3.52 |
+| the GPU's for a tenth of what it is | 3.30 | 3.52 |
+| a host of 6 MB/s | 2.98 | 3.52 |
 | two GPUs | 1.95 | 3.52 |
-| two GPUs and the host | 1.94 | 3.52 |
+| two GPUs and the host | 1.93 | 3.52 |
 | a device of 1 MB/s taken for 30, 4 s of builds | 28.2 | 37.2 (the host) |
-| one of 0.15 MB/s taken for 9 (an HD 7950's times) | 37.3 | 37.2 (the host) |
+| one of 0.15 MB/s taken for 9 (an HD 7950's times) | 37.2 | 37.2 (the host) |
 | that one, a single segment of 0.77 MB | 0.57 | 0.55 (the host) |
+| the same segment, with a GPU that opens 0.13 s after a device of 0.9 MB/s | 0.18 | 0.18 (the GPU) |
 
 **Compression** by a list (`team.inc`) works towards the same: no device is
 waited for that another one, or the host, can do without.
 
-- **The context search.** The bank gives the same numbers everywhere, so a
-  call's candidates can be divided. In the first call all run all of them, and
+- **The context search.** The bank gives the same numbers everywhere (the
+  costs are the same to about 0.03 bytes, a device's rounding), so a call's
+  candidates can be divided. In the first call all run all of them, and
   the first to end stops the others; how far those were gives their times.
   From then on each gets as many as let all end together. A device needs a
   time for the call itself, whatever is in it (its launches), and one for each
@@ -356,6 +360,10 @@ waited for that another one, or the host, can do without.
   earlier that way. The others drop it. What the winner had done by then
   counts, so the race costs the host only the processors that a device takes
   from it for that time. Later batches are divided from their start.
+- **Failures.** A device that fails is opened again and starts its part over;
+  what it had finished before stays. After two failures the others do that
+  segment's part, or the host if there are none, and the device has to show its
+  speed again before it gets a share.
 - **Who takes part.** All devices train, and the host if -1 is in the list. The
   devices that can run the bank do, and the host if -1 or a CPU's device is in
   the list; without either it does what no device could.
