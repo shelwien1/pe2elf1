@@ -45,12 +45,12 @@ constexpr CFloat ix_age( int ix ) {                              // the age an e
 // the step limit: lim*(1 + boost/(1 + age*rate)); above 1 it acts as 1 (quot)
 constexpr AgeTab age_tab( CFloat lim, CFloat boost, CFloat rate ) {
   AgeTab t{};
-  for( int i=0; i<AGES; i++ ) t.a[i] = i32( fx<24>( min( lim*(CFloat(1) + boost/(CFloat(1) + ix_age( i )*rate)), CFloat(1) ) ).v );
+  for( int i=0; i<AGES; i++ ) t.a[i] = narrow( fx<24>( min( lim*(CFloat(1) + boost/(CFloat(1) + ix_age( i )*rate)), CFloat(1) ) ).v );
   return t;
 }
 constexpr AgeTab damp_tab( int c ) {                             // a coupler's damping: 1/(1 + age*c/256)
   AgeTab t{};
-  for( int i=0; i<AGES; i++ ) t.a[i] = i32( fx<24>( CFloat(256)/(CFloat(256) + ix_age( i )*CFloat(c)) ).v );
+  for( int i=0; i<AGES; i++ ) t.a[i] = narrow( fx<24>( CFloat(256)/(CFloat(256) + ix_age( i )*CFloat(c)) ).v );
   return t;
 }
 
@@ -98,7 +98,7 @@ template<> struct MwK<EXTERN> {
   template<class CP> void Init() { x.Init( CP::SEEDX ); }
 };
 
-// the tables of the tuning build: zeroed, untouched memory
+// allocated tables (the tuning build's, the rows of SSE2): zeroed, untouched memory
 static inline void* zeroed( size_t n ) {
   void* p = calloc( 1, n );
   if( p==0 ) { fprintf( stderr, "coder0i: out of memory\n" ); exit( 6 ); }
@@ -252,11 +252,12 @@ template<class CP> struct Counter {
     u.val = Fx<24>::raw( rshift<1>( a.v + b.v ) ); v.val = Fx<24>::raw( rshift<1>( a.v - b.v ) );
   }
 
-  // one extended Kalman step on (x, y): J = dz/d(x, y), h = p(1-p), P the covariance
-  INLINE void KalmanStep( const Fx<24> Jx, const Fx<24> Jy, const Fx<24> ee, const Fx<30> h ) {
+  // one extended Kalman step on (x, y): J = dz/d(x, y), own = p(1-p), P the covariance
+  INLINE void KalmanStep( const Fx<24> Jx, const Fx<24> Jy, const Fx<24> ee, const Fx<30> own ) {
     const Fx<28> pxx = min( Fx<28>( k.pxx ) + CP::QX, CP::P0X ), pxy = k.pxy, pyy = min( Fx<28>( k.pyy ) + CP::QY, CP::P0Y );
     const Fx<24> qx = mul<24>( pxx, Jx ) + mul<24>( pxy, Jy ), qy = mul<24>( pxy, Jx ) + mul<24>( pyy, Jy );
-    const Fx<24> s = clamp( mul<24>( Jx, qx ) + mul<24>( Jy, qy ), Fx<24>::zero(), Fx<24>::num( 256 ) );
+    const Fx<24> s = max( mul<24>( Jx, qx ) + mul<24>( Jy, qy ), Fx<24>::zero() );        // <= 2*32*128
+    const Fx<30> h = limit_info( own, s );
     const Fx<30> gain = inv<30>( Fx<24>::one() + mul<24>( h, s ) ), hk = mul<30>( h, gain );
     const Fx<24> e = clip( mul<24>( mul<24>( CP::GAIN, ee ), gain ), 32 );
     k.x.val = clamp( Fx<24>( k.x.val ) + mul<24>( qx, e ), CP::XLO, CP::XHI );

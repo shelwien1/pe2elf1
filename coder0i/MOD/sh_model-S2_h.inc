@@ -6,12 +6,10 @@ struct S2_T {
 #define USE_NEW 0
 
 
-  SSE2::Row S2_tbl[S2_Cx_Volume];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
    * Const mode has already folded every count. */
-  static constexpr unsigned long long S2_Size = 0
-                              + (unsigned long long)sizeof(SSE2::Row) * (unsigned long long)(S2_Cx_Volume);
+  static constexpr unsigned long long S2_Size = 0;
   void S2_Init( void ) {
   
   }

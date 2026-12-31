@@ -4,7 +4,7 @@
 //   #define CP_NAME  CP_C0     // the bundle to define
 //   #define CP_PFX   C0_       // prefix of its IDX constants (C0_wr, ...)
 //   #define CP_LEARN NEWTON    // who learns mw and K: NEWTON (C0), KALMAN (C1),
-//                              // EXTERN: K belongs to the S0 filter (S0)
+//                              // EXTERN: K belongs to a KnotFilter (S0, S2)
 //   #define CP_SSE  1          // also the knobs of an SSE of one input (S0), or 2 (S2)
 //   #include "config.hpp"
 //

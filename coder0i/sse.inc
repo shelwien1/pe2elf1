@@ -9,7 +9,9 @@
 // RHO 11') over the rows and none between knots.  coder0/sh_SSE.inc and
 // sh_s0grp.inc have the reasons.
 //
-// Bounds: P <= P0 <= 1/16, |J| <= ZMAX = 11.1 on two entries, so |P*J| < 1.4.
+// Bounds: P <= P0 <= 1/16, |J| <= ZMAX = 11.1 on two entries, so |P*J| < 1.4; |e| <= 1
+// here, <= 16 in sse2.inc, so the gain times e can reach 256: clipped to 64, a step
+// of ln K is below 90 and fits Q24 next to a |ln K| <= 16.7.
 // -------------------------------------------------------------
 
 // The filter of the ln K of ROWS rows of CP::NB knots
@@ -21,7 +23,7 @@ template<class CP, int ROWS> struct KnotFilter {
   void Init() {
     memset( this, 0, sizeof(*this) );
     const int nb = CP::NB;
-    const i32 p0 = i32( CP::P0K.v ), r = i32( mul<30>( CP::P0K, fx<30>( CP::RHOK ) ).v );
+    const i32 p0 = narrow( CP::P0K.v ), r = narrow( mul<30>( CP::P0K, fx<30>( CP::RHOK ) ).v );
     for( int j=0; j<nb; j++ ) for( int a=0; a<ROWS; a++ ) {
       lnK[a*nb + j] = CP::SEEDY;
       for( int c=a; c<ROWS; c++ ) P[ a*nb + j ][ c*nb + j ] = c==a ? p0 : r;
@@ -30,12 +32,16 @@ template<class CP, int ROWS> struct KnotFilter {
 
   // product of a and b in 32 bits, shifted right by S with rounding.  The low 32
   // bits of the result are the same with a logical shift, which AVX2 has
-  template<int S> static INLINE inline i32 mulr( i32 a, i32 b ) { return i32( u32( u64( i64( a )*b + (i64(1) << (S-1)) ) >> S ) ); }
+  template<int S> static INLINE inline i32 mulr( i32 a, i32 b ) {
+    const i64 x = i64( a )*b + (i64(1) << (S-1));
+    FXCHECK( x >> S == i32( x >> S ) );
+    return i32( u32( u64( x ) >> S ) );
+  }
 
   // the event: nz entries c[], J[] = dz/dlnK in Q26, the descent error e, h = pf(1-pf)
   INLINE inline void Update( const int row, const int nz, const int* c, const i32* J, const Fx<24> e, const Fx<30> h ) {
     const int nb = CP::NB, m = (ROWS*nb + 7) & ~7;
-    const i32 p0 = i32( CP::P0K.v ), dq = i32( CP::QK.v );
+    const i32 p0 = narrow( CP::P0K.v ), dq = narrow( CP::QK.v );
     for( int i=row*nb; i<row*nb+nb; i++ ) P[i][i] = P[i][i] + dq < p0 ? P[i][i] + dq : p0;
     if( nz == 0 ) return;
     alignas(32) i32 q[W];              // P*J, Q30: two terms of at most ZMAX*P0 = 0.7
@@ -51,8 +57,8 @@ template<class CP, int ROWS> struct KnotFilter {
     for( int k=0; k<nz; k++ ) s += i64( J[k] )*q[ c[k] ];                 // Q56
     const Fx<24> s24 = max( Fx<24>::raw( rshift<32>( s ) ), Fx<24>::zero() );
     const Fx<30> k = inv<30>( Fx<24>::one() + mul<24>( h, s24 ) );
-    const i32 hk = i32( mul<30>( h, k ).v ), g = i32( mul<24>( mul<24>( CP::GAINK, e ), k ).v );
-    const i32 lo = i32( CP::YLO.v ), hi = i32( CP::YHI.v );
+    const i32 hk = narrow( mul<30>( h, k ).v ), g = narrow( clip( mul<24>( mul<24>( CP::GAINK, e ), k ), 64 ).v );
+    const i32 lo = narrow( CP::YLO.v ), hi = narrow( CP::YHI.v );
     for( int i=0; i<m; i++ ) {
       const i32 x = lnK[i].v + mulr<30>( q[i], g );
       lnK[i].v = x < lo ? lo : x > hi ? hi : x;
@@ -103,8 +109,8 @@ struct SSE {
     c[r.j  ].Update( bit, r.k0, r.p, Part{ max( one - r.wt, CP::GMIN ) }, r.free0 ? e : zero );
     c[r.j+1].Update( bit, r.k1, r.p, Part{ max( r.wt,       CP::GMIN ) }, r.free1 ? e : zero );
     int ix[2], nz = 0; i32 J[2];
-    if( r.free0 && r.wt < one )        { ix[nz] = row*CP::NB + r.j;     J[nz++] = i32( mul<26>( one - r.wt, r.k0.z ).v ); }
-    if( r.free1 && r.wt > Fx<30>::zero() ) { ix[nz] = row*CP::NB + r.j + 1; J[nz++] = i32( mul<26>( r.wt, r.k1.z ).v ); }
+    if( r.free0 && r.wt < one )        { ix[nz] = row*CP::NB + r.j;     J[nz++] = narrow( mul<26>( one - r.wt, r.k0.z ).v ); }
+    if( r.free1 && r.wt > Fx<30>::zero() ) { ix[nz] = row*CP::NB + r.j + 1; J[nz++] = narrow( mul<26>( r.wt, r.k1.z ).v ); }
     g.Update( row, nz, ix, J, -e, h );
   }
 };

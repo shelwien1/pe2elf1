@@ -1,10 +1,9 @@
 // -------------------------------------------------------------
-// bundles.inc -- the four parameter bundles CP_C0, CP_C1, CP_S0 and CP_M0, from
-// the IDX integers through CFloat.  (fixtest.cpp compiles this file a second
+// bundles.inc -- the parameter bundles CP_C0, CP_C1, CP_S0, CP_M0 and, for SSE2,
+// CP_S2, from the IDX integers through CFloat.  (fixtest.cpp compiles this file a second
 // time with a long double in place of CFloat.)
 // -------------------------------------------------------------
 
-#define KNOB(x) CFloat( int( x ) )
 constexpr int sbit0( int x ) { return x & 1 ? -(x >> 1) : x >> 1; }   // a knob with its sign in bit 0
 
 // an input of an SSE: nb knots, uniform over [-lim, lim]
@@ -32,7 +31,7 @@ template<int KMAX> struct Seeds {
     const CFloat x = clamp( z/K, CFloat( -20 ), CFloat( 20 ) );
     const CFloat pm = CFloat( 1 )/(CFloat( 1 ) + exp( -x ));
     const CFloat q0 = clamp( (pm - p0*mw)/max( CFloat( 1 ) - mw, CFloat( 1,-12 ) ), CFloat( 1,-12 ), CFloat( 1 ) - CFloat( 1,-12 ) );
-    a[j] = i32( fx<16>( q0*T0 ).v ); b[j] = i32( fx<16>( (CFloat( 1 ) - q0)*T0 ).v );
+    a[j] = narrow( fx<16>( q0*T0 ).v ); b[j] = narrow( fx<16>( (CFloat( 1 ) - q0)*T0 ).v );
   }
 };
 constexpr Seeds<NB_MAX> knot_seeds( int nb, CFloat lim, CFloat K, CFloat mw, CFloat p0, CFloat T0 ) {

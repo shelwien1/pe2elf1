@@ -13,7 +13,7 @@ Index Cx
  c1: c1, &00000000    # last byte: not used
  cx: cxt, b&00000000  # node of the bit tree
 
-# NBa x NBb knots, 2 + pattern, at most 8 each: a = C0, b = C1.  They size the rows, so
+# NBa x NBb knots, 2 + pattern, 2 to 8 each: a = C0, b = C1.  They size the rows, so
 # they are folded in the tuning build too
 Number NBa,     1,2!011
 Number NBb,     1,2!011

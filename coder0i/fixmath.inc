@@ -8,7 +8,8 @@
 // product in format R, rounded to nearest (ties up).  + - and comparisons take
 // one format only.  Nothing checks for overflow at run time: a product of the
 // raw values must fit 63 bits, which the code around it guarantees with a clamp
-// or states with a bound; a UBSan build checks it (tp.sh).
+// or states with a bound.  UBSan sees an overflow, but not a cast that drops bits
+// nor a broken precondition: CHECKED makes those stop too (tp.sh builds with both).
 //
 // C++20 semantics are assumed: two's complement, >> of a negative value rounds
 // down, << of one is defined.
@@ -19,6 +20,13 @@ typedef int64_t  i64;
 typedef uint64_t u64;
 
 #define FXI INLINE inline constexpr
+
+#ifdef CHECKED
+ #define FXCHECK(x) ((x) ? (void)0 : __builtin_trap())
+#else
+ #define FXCHECK(x) ((void)0)
+#endif
+FXI i32 narrow( i64 x ) { FXCHECK( x == i32( x ) ); return i32( x ); }
 
 template<int S> FXI i64 rshift( i64 x ) {        // round( x / 2^S ), S < 0: a left shift
   if constexpr( S > 0 ) return (x + (i64(1) << (S-1))) >> S;
@@ -68,6 +76,7 @@ template<int R, class A> FXI Fx<R> sqr( A a ) { return mul<R>( a, a ); }
 // cycles; the 64-bit divide a compiler emits for this takes 40 to 95 on CPUs
 // before Ice Lake).
 INLINE inline u32 udiv( u64 a, u32 b ) {                         // a/b toward 0, for a < b * 2^32
+  FXCHECK( a >> 32 < b );
 #if (defined(__x86_64__) || defined(__i386__)) && defined(__GNUC__)
   u32 q, r; __asm__( "divl %4" : "=a"( q ), "=d"( r ) : "0"( u32( a ) ), "1"( u32( a >> 32 ) ), "rm"( b ) : "cc" ); return q;
 #else
@@ -75,6 +84,7 @@ INLINE inline u32 udiv( u64 a, u32 b ) {                         // a/b toward 0
 #endif
 }
 template<int R, class B> INLINE inline Fx<R> inv( B b ) {        // 1/b, for 2^(R+F-32) < b < 2^32 (raw)
+  FXCHECK( b.v > 0 && b.v >> 32 == 0 );
   return Fx<R>::raw( udiv( u64( 1 ) << (R + B::F), u32( b.v ) ) );
 }
 template<int R, int F> INLINE inline Fx<R> quot( Fx<F> a, Fx<F> b ) {   // a/b clipped to [-1, 1], b > 0
@@ -83,6 +93,24 @@ template<int R, int F> INLINE inline Fx<R> quot( Fx<F> a, Fx<F> b ) {   // a/b c
   const int s = std::max( 32 - std::countl_zero( y ), 0 );       // b to 32 bits
   const i64 q = x >= y ? i64( 1 ) << R : i64( udiv( (x >> s) << R, u32( y >> s ) ) );
   return Fx<R>::raw( a.v < 0 ? -q : q );
+}
+
+// --- Limits of a Kalman update theta += k*e*q, P -= h*k*q*q', q = P*J, s = J'q,
+// k = 1/(1 + h*s), that leave P positive definite: they act on the observation, h
+// and J, not on q, s or k alone.  None binds with the shipping knobs.
+//
+// h <= 4 to at most 252/s, so that 1 + h*s < 255
+template<int F> INLINE inline Fx<F> limit_info( Fx<F> h, Fx<24> s ) {
+  const Fx<24> most = Fx<24>::num( 63 );
+  return s > most ? min( h, Fx<F>::raw( 4*quot<F>( most, s ).v ) ) : h;
+}
+// J/2^n in place of J, n the least with every |q| < 16: q becomes q/2^n, and s has to
+// be divided by 2^n once more by the caller, who takes it from the whole J
+template<int N> INLINE inline int limit_q( Fx<28> (&q)[N] ) {
+  u64 m = 0; for( const Fx<28>& x : q ) m |= u64( abs( x ).v );
+  const int n = std::max( int( std::bit_width( m ) ) - 32, 0 );
+  if( n ) for( Fx<28>& x : q ) x.v >>= n;
+  return n;
 }
 
 // --- The three functions of the model -------------------------------------
@@ -115,5 +143,6 @@ template<int R> FXI Fx<R> exp( Fx<24> x ) { // -128 < x, and e^x < 2^(30-R) * 2,
   int e = 0;
   const i64 m = exp2m( rshift<24>( x.v * LOG2E ), e );
   const int s = 30 - R - e;
+  FXCHECK( s >= 0 );
   return Fx<R>::raw( s <= 0 ? m : s > 40 ? 0 : (m + (i64(1) << (s-1))) >> s );
 }

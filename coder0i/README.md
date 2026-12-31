@@ -41,10 +41,12 @@ Time and memory on book1 (Xeon 2.1 GHz, g++ 13, `-march=haswell`, user + system)
 
 ## Stream
 
-byte 0: version (`VERSION`, now 1); bytes 1-4: length, low byte first; then the range
-coder's bits. A stream of another version is refused (exit code 4), and so is a file of
-`coder0`, unless its first byte (of its length) happens to be 1. **Every change of the coded stream needs a new `VERSION`**: a knob, a table, a
-rounding. Reference md5 sums, to see whether a change was one:
+byte 0: version (`VERSION`, now 1), plus the code of the mixer stage in the high 4 bits
+(0 by default, see below); bytes 1-4: length, low byte first; then the range coder's
+bits. A stream of another version or stage is refused (exit code 4), and so is a file of
+`coder0`, unless its first byte (of its length) happens to be 1. **Every change of the
+coded stream needs a new `VERSION`**: a knob, a table, a rounding. Reference md5 sums, to
+see whether a change was one:
 
 | file | md5 of the stream |
 |---|---|
@@ -69,11 +71,16 @@ rounding. Reference md5 sums, to see whether a change was one:
 
 Rules of the code:
 
-- No `float` or `double` outside `fixtest.cpp`.
+- No `float` or `double` in the coder: only in `fixtest.cpp` and the table generator
+  `stgen.cpp`.
 - The formats are in the types; `mul<R>`, `to<R>` round to nearest. Decays of the traces
   use `mul0`, which rounds toward 0: rounded to nearest, a value of one unit never decays.
 - State is stored through `Sx`, which saturates. Temporaries are 64 bits and are clipped
-  where a bound does not follow from the inputs.
+  where a bound does not follow from the inputs. A Kalman filter is limited on the
+  observation's side (`limit_info`, `limit_q`): a clip of its gain or of P*J alone would
+  cost the covariance its positive definiteness.
+- A cast to 32 bits goes through `narrow()`; `-DCHECKED` makes it, the divisions and
+  `exp` stop where their input is out of range. UBSan does not look at casts.
 - Quotients fit 32 bits, so that x86 can use `div r32`.
 - The shipping build folds all knobs (`constexpr`, it does not compile otherwise); the
   tuning build runs the same integer code at start-up.
@@ -105,9 +112,11 @@ default build; a macro puts one in mix2's place (`mixstage.inc`):
 - `USE_MIXN=N`: `MixN<CP_M0, N>`, a softmax of N-1 weight logits with one Kalman filter for
   them, the bias and the log gain. Its knobs are mix2's. N = 2 writes mix2's stream. N = 3
   adds a counter of order 0 as an input, N = 4 also one of c2 alone: there to test it.
+  Stage code: N for N > 2.
 - `USE_SSE2=1`: a row of 5 x 5 counters per (c2, node), bilinear in their logits; one
   Kalman filter for the ln K of a row. Its knobs are in `IDX/sh_model-S2.idx`: cloned from
-  S0's, 34 of them fitted in one pass on four pieces of 180 KB of book1 and wcc386.
+  S0's, 34 of them fitted in one pass on four pieces of 180 KB of book1 and wcc386. The
+  grid (2 to 8 knots each way) is fixed when it is built. Stage code: 1.
 
 | bytes | mix2, N = 2 | N = 3 | N = 4 | SSE2 |
 |---|---:|---:|---:|---:|
@@ -143,7 +152,7 @@ settings, on the pieces of the fit; SSE2 before its fit 1.5 %.
 | script | checks |
 |---|---|
 | `t1.sh [exe] [files]` | round trip; shipping build = tuning build |
-| `tp.sh [files]` | one stream from g++, clang++, ARM64, ARM32, big-endian PowerPC64 and Windows builds (those installed); no overflow under UBSan, also with random knobs |
+| `tp.sh [files]` | one stream from g++, clang++, ARM64, ARM32, big-endian PowerPC64 and Windows builds (those installed); no overflow and no lost bits (UBSan, `CHECKED`), also with random knobs, in the coder and in `stress.cpp`: the components with inputs at the limits they state, and positive definite covariances after each |
 | `tb.sh [files]` | the other mixer stages: round trip, shipping = tuning build, `MixN` of 2 inputs = mix2; sizes and times side by side. `DEFS=-DUSE_SSE2=1 ./tp.sh` tests one of them as above |
 | `ft.sh` | fixed-point functions and all derived constants against long double; the derivatives of `MixN` and `SSE2` against differences |
 

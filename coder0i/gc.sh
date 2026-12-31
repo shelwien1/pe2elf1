@@ -13,11 +13,13 @@
 #   TARG      -march target    (default: haswell; "none" = the compiler's own)
 #   CXXEXTRA  extra flags
 #   OUT       output name      (default: coder0i / coder0it)
+#   SRC       source file      (default: coder0i.cpp)
 
 set -e
 cd "$(dirname "$0")"
 CXX=${CXX:-g++}
 TARG=${TARG:-haswell}
+SRC=${SRC:-coder0i.cpp}
 case "${1:-release}" in
   release) NOCONST=1; USENEW=0; DEF=;       EXE=${OUT:-coder0i} ;;
   tune)    NOCONST=0; USENEW=1; DEF=-DTUNE; EXE=${OUT:-coder0it} ;;
@@ -34,12 +36,13 @@ genmod() {
     mv -f "IDX/${b}_h.inc" "IDX/${b}_p.inc" MOD/
   done
 }
-# MOD/ ships in git: it is left in the shipping state whatever ran last
-[ $NOCONST = 1 ] || trap 'genmod 1 0' EXIT
+# MOD/ ships in git: it is left in the shipping state whatever ran last, also when
+# interrupted (sh runs the EXIT trap on a signal only if that has a trap too)
+[ $NOCONST = 1 ] || { trap 'genmod 1 0' EXIT; trap 'exit 130' INT TERM HUP; }
 genmod $NOCONST $USENEW
 
 [ "$TARG" = none ] && ARCH= || ARCH="-march=$TARG"
 FLAGS="-std=c++23 -DNDEBUG -D_FILE_OFFSET_BITS=64 $DEF -O3 $ARCH -fomit-frame-pointer -fno-stack-protector -flto=auto -Wall $CXXEXTRA"
-echo $CXX $FLAGS coder0i.cpp -static -s -o "$EXE"
-$CXX $FLAGS coder0i.cpp -static -s -o "$EXE"
+echo $CXX $FLAGS $SRC -static -s -o "$EXE"
+$CXX $FLAGS $SRC -static -s -o "$EXE"
 ls -l "$EXE"

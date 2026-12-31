@@ -9,7 +9,9 @@
 //   theta += GAIN*k*e*q;  P -= h*k*q*q';  then the pseudo-observations b = 0
 // and gamma = 0.  The mathematics of coder0/sh_mix2.inc.
 //
-// Bounds: P <= 1; J clipped to 64 (22 is the most seen), q to 16 (1.1), h to 4.
+// Bounds: P <= 1, and it stays positive definite (fixmath.inc, limit_info and
+// limit_q), so |P_ij| <= 1 too; J clipped to 64 (22 is the most seen), h to 4;
+// |q| < 16 (1.1).
 // -------------------------------------------------------------
 
 struct Mix2 {
@@ -76,16 +78,18 @@ struct Mix2 {
     typedef Fx<24> T; typedef Fx<28> V;
     const Fx<30> one = Fx<30>::one(), eo = (bit ? Fx<30>::zero() : one) - pr.p;
     const T ee = mul<24>( one - CP::E2E, eo ) - mul<24>( CP::E2E, ef );
-    const V own = mul<28>( pr.p, one - pr.p ), h = own + mul<28>( CP::E2E, hf - own );
+    const V own = mul<28>( pr.p, one - pr.p ), blend = own + mul<28>( CP::E2E, hf - own );
     age += (age != ~0u);
 
     const T J0 = clip( mul<24>( mul<24>( pr.G, pr.s1 - pr.s2 ), mul<30>( pr.wv, one - pr.wv ) ), 64 ), J2 = clip( mul<24>( pr.G, pr.zw ), 64 );   // J1 = 1
     Filter f = { { W, b, gm }, { min( Fx<30>( P[0] ) + CP::QW, CP::P0W ), P[1], P[2], min( Fx<30>( P[3] ) + CP::QB, CP::P0B ), P[4], min( Fx<30>( P[5] ) + CP::QG, CP::P0G ) } };
-    const V q[3] = { clip( mul<28>( f.P[0], J0 ) + to<28>( f.P[1] ) + mul<28>( f.P[2], J2 ), 16 ),
-                     clip( mul<28>( f.P[1], J0 ) + to<28>( f.P[3] ) + mul<28>( f.P[4], J2 ), 16 ),
-                     clip( mul<28>( f.P[2], J0 ) + to<28>( f.P[4] ) + mul<28>( f.P[5], J2 ), 16 ) };
-    const T s = clamp( mul<24>( J0, q[0] ) + to<24>( q[1] ) + mul<24>( J2, q[2] ), T::zero(), T::num( 256 ) );
-    const Fx<30> k = inv<30>( min( T::one() + mul<24>( h, s ), T::num( 255 ) ) );
+    V q[3] = { mul<28>( f.P[0], J0 ) + to<28>( f.P[1] ) + mul<28>( f.P[2], J2 ),
+               mul<28>( f.P[1], J0 ) + to<28>( f.P[3] ) + mul<28>( f.P[4], J2 ),
+               mul<28>( f.P[2], J0 ) + to<28>( f.P[4] ) + mul<28>( f.P[5], J2 ) };
+    const int n = limit_q( q );
+    const T s = max( T::raw( (mul<24>( J0, q[0] ) + to<24>( q[1] ) + mul<24>( J2, q[2] )).v >> n ), T::zero() );
+    const V h = limit_info( blend, s );
+    const Fx<30> k = inv<30>( T::one() + mul<24>( h, s ) );
     f.Move( q, clip( mul<24>( mul<24>( CP::GAIN, ee ), k ), 64 ) );
     f.Down( q, mul<28>( h, k ) );
     if( CP::LAMB.v ) f.Zero( 1, CP::LAMB, f.P[1], f.P[3], f.P[4], f.P[3] );

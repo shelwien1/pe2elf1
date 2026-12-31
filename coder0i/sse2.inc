@@ -3,7 +3,7 @@
 // per context, uniform in the two input logits over [-LIMa, LIMa] x [-LIMb, LIMb];
 // the output is bilinear in the logits of the four knots around the input point.
 // It takes two logits and returns one and its derivatives by them, as the mixer
-// does, so it fits in the mixer's place (USE_SSE2, coder0i.cpp).
+// does, so it fits in the mixer's place (USE_SSE2, mixstage.inc).
 //
 // coder0/sh_SSE2.inc has the forms; what sse.inc learned since holds here too:
 //   - each knot is updated as a fractional event with its share as the weight,
@@ -15,7 +15,7 @@
 //   - no second-order traces.
 //
 // Knot (i, j) is c[ j*NBa + i ].  Order of the four: (i,j) (i+1,j) (i,j+1) (i+1,j+1).
-// Bounds: those of sse.inc: the shares sum to 1, so sum |J| <= ZMAX; h <= 1/4.
+// Bounds: those of sse.inc: the shares sum to 1, so sum |J| <= ZMAX; h <= 1/4, |e| <= 16.
 // -------------------------------------------------------------
 
 struct SSE2 {
@@ -69,7 +69,7 @@ struct SSE2 {
     int ix[4], nz = 0; i32 J[4];
     for( int k=0; k<4; k++ ) {
       if( r.w[k] >= CP::GSKIP ) row.c[ r.c[k] ].Update( bit, r.k[k], r.p, Part{ max( r.w[k], CP::GMIN ) }, r.free[k] ? ef : zero );
-      if( r.free[k] && r.w[k] > Fx<30>::zero() ) { ix[nz] = r.c[k]; J[nz++] = i32( mul<26>( r.w[k], r.k[k].z ).v ); }
+      if( r.free[k] && r.w[k] > Fx<30>::zero() ) { ix[nz] = r.c[k]; J[nz++] = narrow( mul<26>( r.w[k], r.k[k].z ).v ); }
     }
     const Fx<30> eo = (bit ? Fx<30>::zero() : one) - r.p, own = mul<30>( r.p, one - r.p );
     row.g.Update( 0, nz, ix, J, mul<24>( one - CP::E2EK, eo ) - mul<24>( CP::E2EK, ef ),

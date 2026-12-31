@@ -10,15 +10,18 @@
 # 1. Builds coder0i with each compiler, option set and target found (g++, clang++;
 #    ARM64, ARM32, big-endian PowerPC64 under qemu; Windows under Wine), compresses
 #    every file with each and compares the streams; the first build also decodes.
-# 2. A build with -fsanitize=undefined does the same, and stops at any overflow.
-# 3. Random knobs: a tuning build with -fsanitize=undefined compresses and decodes
-#    with RUNS (default 40) random knob sets: the bounds stated in the code hold for
-#    whatever a tuner writes.
+# 2. A build with -fsanitize=undefined and -DCHECKED (fixmath.inc) does the same, and
+#    stops at an overflow or a cast that drops bits.
+# 3. Random knobs: two tuning builds of this kind with RUNS (default 40) random knob
+#    sets: the coder compresses and decodes, stress.cpp drives the components at the
+#    limits of their inputs.  The bounds stated in the code hold for whatever a tuner
+#    writes, and the covariances stay positive definite.
 # Needs about 2 GB of address space per process; JOBS (default 4) run at a time.
 cd "$(dirname "$0")" || exit 1
 JOBS=${JOBS:-4} RUNS=${RUNS:-40} PART=${PART:-all}
 T=$(mktemp -d "${TMPDIR:-/tmp}/tp.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
+CHECK="-fsanitize=undefined -fno-sanitize-recover=all -DCHECKED"
 SRC="-std=c++23 -DNDEBUG -D_FILE_OFFSET_BITS=64 -w $DEFS coder0i.cpp"
 
 # --- data
@@ -29,7 +32,7 @@ perl -e 'srand(5); my $d=shift; sub w { open F,">","$d/$_[0].in"; binmode F; pri
   w("period",join "", map { ("ab"x1500).$r->(40) } 1..12);
   w("fftail",(join "", map { "\xff\xff".$r->(1) } 1..6600).("\xff"x40000));' "$T"
 [ -f book1 ] && head -c 40000 book1 > "$T/text.in"
-for f in "$@"; do cp "$f" "$T/$(basename "$f").in" || exit 1; done
+i=0; for f in "$@"; do i=$((i+1)); cp "$f" "$T/$i-$(basename "$f" | tr -c 'A-Za-z0-9._\n-' _).in" || exit 1; done
 
 if [ "$PART" != knobs ]; then
 # --- builds
@@ -52,7 +55,7 @@ echo "arm64|qemu-aarch64-static|aarch64-linux-gnu-g++ -O2 -static"
 echo "arm32|qemu-arm-static|arm-linux-gnueabihf-g++ -O2 -static"
 echo "ppc64-big-endian|qemu-ppc64-static|powerpc64-linux-gnu-g++ -O2 -static"
 echo "windows|wine64|x86_64-w64-mingw32-g++-posix -O2 -static"
-echo "zz-ubsan||g++ -O1 -fsanitize=undefined -fno-sanitize-recover=all"
+echo "zz-ubsan||g++ -O1 $CHECK"
 } > "$T/list"
 while IFS='|' read -r n r c; do b "$n" "$r" $c & while [ "$(jobs -r | wc -l)" -ge "$JOBS" ]; do sleep 0.2; done; done < "$T/list"; wait
 
@@ -75,18 +78,27 @@ echo "builds: $(ls "$T"/*.run | xargs -n1 basename | sed 's/\.run$//; s/^00-//; 
 rm -f "$T"/*.out
 fi
 
-# --- random knobs
-if [ "$PART" = builds ]; then :
-elif CXXEXTRA="$DEFS -O1 -fsanitize=undefined -fno-sanitize-recover=all -fno-lto" OUT="$T/knobs" ./gc.sh tune > "$T/knobs.log" 2>&1; then
+# --- random knobs, in a copy: a tuning build rewrites MOD/
+tune() { mkdir "$T/$1.src" && cp -r *.inc *.hpp *.cpp gc.sh IDX "$T/$1.src" && SRC=$2 CXXEXTRA="$DEFS -O1 $CHECK -fno-lto" OUT="$T/$1" "$T/$1.src/gc.sh" tune > "$T/$1.log" 2>&1 ||
+  { echo "the tuning build of $2 failed"; tail -3 "$T/$1.log"; touch "$T/failed"; }; }
+if [ "$PART" != builds ]; then
+  tune knobs coder0i.cpp & tune stress stress.cpp & wait
+fi
+if [ "$PART" != builds ] && [ ! -e "$T/failed" ]; then
   cat "$T/jumps.in" > "$T/mix"; head -c 8000 "$T/rare.in" >> "$T/mix"; [ -f "$T/text.in" ] && head -c 6000 "$T/text.in" >> "$T/mix"
-  seq 1 "$RUNS" | xargs -P "$JOBS" -I{} perl -e 'my ($t,$s)=@ARGV; srand($s); local $/; open F,"<","$t/knobs"; binmode F; my $x=<F>; close F;
-    my $all = $s%3==0; $x =~ s{(!MAP!.*?!.*?\0)([01]+)\0}{ my ($h,$b)=($1,$2); my $l=length $b;
-      if( $all || rand()<.2 ) { my $k=int rand 5; $b = $k==0 ? "0"x$l : $k==1 ? "1"x$l : join "", map { int rand 2 } 1..$l; } "$h$b\0" }ges;
-    my $e="$t/k$s"; open F,">","$e.exe"; binmode F; print F $x; close F; chmod 0755,"$e.exe";
-    my $r = system("$e.exe c $t/mix $e.o 2>$e.log && $e.exe d $e.o $e.d 2>>$e.log && cmp -s $t/mix $e.d");
-    if( $r ) { open F,"<","$e.log"; print "random knobs, seed $s: FAILED ", <F>, "\n"; open F,">","$t/failed"; }
-    unlink "$e.exe","$e.o","$e.d","$e.log";' "$T" {}
+  # set 0: the knobs as they are.  Of every 4 others one changes all knobs, one half of them, two a fifth; every
+  # other set only to their ends
+  seq 0 "$RUNS" | xargs -P "$JOBS" -I{} perl -e 'my ($t,$s)=@ARGV; local $/; my $frac = $s==0 ? 0 : $s%4==0 ? 1 : $s%4==1 ? .5 : .2;
+    for my $n ("stress","knobs") {
+      srand($s); open F,"<","$t/$n"; binmode F; my $x=<F>; close F; my %k; $k{$1}=length $2 while $x =~ /!MAP!(.*?)!.*?\0([01]+)\0/gs;
+      for( sort keys %k ) { my $l=$k{$_}; my $r=int rand( $s%2 ? 2 : 5 ); my $b = $r==0 ? "0"x$l : $r==1 ? "1"x$l : join "", map { int rand 2 } 1..$l; $k{$_} = rand()<$frac ? $b : ""; }
+      $x =~ s{(!MAP!(.*?)!.*?\0)([01]+)\0}{ $1.($k{$2} || $3)."\0" }ges;
+      my $e="$t/k$s"; open F,">","$e.exe"; binmode F; print F $x; close F; chmod 0755,"$e.exe";
+      my $r = system( $n eq "stress" ? "$e.exe $s 60000 >$e.log 2>&1" : "$e.exe c $t/mix $e.o 2>$e.log && $e.exe d $e.o $e.d 2>>$e.log && cmp -s $t/mix $e.d" );
+      if( $r ) { open F,"<","$e.log"; print "random knobs, seed $s, $n: FAILED ", <F>, "\n"; open F,">","$t/failed"; }
+      unlink "$e.exe","$e.o","$e.d","$e.log";
+    }' "$T" {}
   echo "random knobs: $RUNS sets"
-else echo "the tuning build failed"; tail -3 "$T/knobs.log"; touch "$T/failed"; fi
+fi
 
 if [ -e "$T/failed" ]; then echo FAILED; exit 1; else echo OK; fi

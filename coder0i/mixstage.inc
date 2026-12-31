@@ -4,11 +4,13 @@
 //   default       Mix2 (mix2.inc)
 //   -DUSE_MIXN=N  MixN<CP_M0, N> (mixn.inc) in its place.  N = 2 writes the same
 //                 stream.  N = 3, 4: with a counter of order 0, and one of c2 alone,
-//                 as further inputs -- there to test the mixer
+//                 as further inputs -- there to test the mixer (N = 5..15: that of
+//                 c2 again and again, to test its bounds)
 //   -DUSE_SSE2=1  SSE2 (sse2.inc) in its place, with the knobs of sh_model-S2.idx
 //
-// The last two write other streams, each with its own version byte.  All build as
-// shipping and as tuning version: CXXEXTRA=-DUSE_SSE2=1 ./gc.sh [tune].
+// The last two write other streams: CODE, a multiple of 16, is added to VERSION in
+// the first byte.  All build as shipping and as tuning version:
+// CXXEXTRA=-DUSE_SSE2=1 ./gc.sh [tune].
 //
 // A MixStage is this stage at one context: its constructor finds (and at the first
 // use sets up) the cell, Predict() gives the logit z, d0 and d1 its derivatives by
@@ -18,14 +20,16 @@
 
 #if USE_SSE2
 
-static S2_T S2;                            // S2.S2_tbl[ S2_MakeCx(..) ]
+// S2_row[ S2_MakeCx(..) ]: allocated in the shipping build too.  An executable holds at
+// most 2 GB of static tables; C0 takes 1.5, rows of 8 x 8 knots would take 1.3
+static SSE2::Row* S2_row;
 
 struct MixStage {
-  enum { VERSION = 0xA0 + USE_SSE2 };
+  enum { CODE = 0x10 };
   SSE2::Row& row; SSE2::Pred pr;
-  static bool Init() { S2.S2_Init(); return true; }
-  static void Quit() { S2.S2_Quit(); }
-  INLINE MixStage( uint c2, uint c1, uint node ) : row( S2.S2_tbl[ S2_MakeCx( c2, c1, node ) ] ) { if( row.used==0 ) row.Init(); }
+  static bool Init() { S2_row = new SSE2::Row[ S2_Cx_Volume ]; return true; }
+  static void Quit() { delete[] S2_row; }
+  INLINE MixStage( uint c2, uint c1, uint node ) : row( S2_row[ S2_MakeCx( c2, c1, node ) ] ) { if( row.used==0 ) row.Init(); }
   INLINE Fx<24> Predict( Fx<24> z0, Fx<24> z1 ) { pr = SSE2::Predict( row, { z0, z1 } ); return pr.z; }
   INLINE Fx<24> d0() const { return pr.d[0]; }
   INLINE Fx<24> d1() const { return pr.d[1]; }
@@ -38,7 +42,7 @@ static M0_T M0;                            // M0.M0_tbl[ M0_MakeCx(..) ]
 static StepCoupler<M0Steps> ZM0;
 
 struct MixStage {
-  enum { VERSION = USE_MIXN > 2 ? 0x80 + USE_MIXN : 1, N = USE_MIXN ? USE_MIXN : 2 };
+  enum { CODE = USE_MIXN > 2 ? USE_MIXN*16 : 0, N = USE_MIXN ? USE_MIXN : 2 };
   Mix2_Cell& x; Mix2_Cell::Pred pr;
   StepCoupler<M0Steps>::Ref zm;
   static bool Init() { M0.M0_Init(); return ZM0.Init( M0_Cx_Volume ); }

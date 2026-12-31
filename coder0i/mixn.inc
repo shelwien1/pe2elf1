@@ -107,7 +107,7 @@ template<class CP_, int N> struct MixN {
     typedef Fx<24> T; typedef Fx<28> V;
     const Fx<30> one = Fx<30>::one(), eo = (bit ? Fx<30>::zero() : one) - pr.p;
     const T ee = mul<24>( one - CP::E2E, eo ) - mul<24>( CP::E2E, ef );
-    const V own = mul<28>( pr.p, one - pr.p ), h = own + mul<28>( CP::E2E, hf - own );
+    const V own = mul<28>( pr.p, one - pr.p ), blend = own + mul<28>( CP::E2E, hf - own );
     age += (age != ~0u);
 
     T J[NP]; Grad( pr, J );
@@ -118,13 +118,14 @@ template<class CP_, int N> struct MixN {
 
     V q[NP]; T s = T::zero();
     for( int i=0; i<NP; i++ ) {
-      V x = to<28>( f.P[at( i,B )] );
-      for( int j=0; j<NP; j++ ) if( j != B ) x += mul<28>( f.P[at( i,j )], J[j] );
-      q[i] = clip( x, 16 );
-      s += i==B ? to<24>( q[i] ) : mul<24>( J[i], q[i] );
+      q[i] = to<28>( f.P[at( i,B )] );
+      for( int j=0; j<NP; j++ ) if( j != B ) q[i] += mul<28>( f.P[at( i,j )], J[j] );
     }
-    s = clamp( s, T::zero(), T::num( 256 ) );
-    const Fx<30> k = inv<30>( min( T::one() + mul<24>( h, s ), T::num( 255 ) ) );
+    const int n = limit_q( q );
+    for( int i=0; i<NP; i++ ) s += i==B ? to<24>( q[i] ) : mul<24>( J[i], q[i] );
+    s = max( T::raw( s.v >> n ), T::zero() );
+    const V h = limit_info( blend, s );
+    const Fx<30> k = inv<30>( T::one() + mul<24>( h, s ) );
     f.Move( q, clip( mul<24>( mul<24>( CP::GAIN, ee ), k ), 64 ) );
     f.Down( q, mul<28>( h, k ) );
     if( CP::LAMB.v ) f.Zero( B,  CP::LAMB );

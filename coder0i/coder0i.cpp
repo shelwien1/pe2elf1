@@ -9,8 +9,9 @@
 // compiler, its flags and the C library nor on the machine.  No float or double
 // is used anywhere.  ../coder0/INT-PORT-PLAN.md has the formats and why.
 //
-// Stream: byte 0 = VERSION, bytes 1-4 = the length, low byte first, then the
-// range coder's bits.  Any change of the coded stream needs a new VERSION.
+// Stream: byte 0 = VERSION (+ the mixer stage's code, 0 by default), bytes 1-4 =
+// the length, low byte first, then the range coder's bits.  Any change of the coded
+// stream needs a new VERSION.
 //
 // Builds: gc.sh, g.bat (shipping: knobs folded), "gc.sh tune" (-DTUNE: knobs
 // patchable by IDX/opt.pl).  Both write the same stream.
@@ -50,6 +51,14 @@ typedef uint32_t           u32;
 #ifndef USE_SSE2
 #define USE_SSE2 0
 #endif
+
+#if USE_SSE2 && USE_MIXN
+#error "USE_MIXN and USE_SSE2 name two stages for one place"
+#elif USE_SSE2 != 0 && USE_SSE2 != 1
+#error "USE_SSE2 is 0 or 1"
+#endif
+
+static const byte VERSION = 1;             // of the stream; 1..15
 
 static const int SCALElog = 15;            // probabilities of the range coder
 static const int SCALE    = 1<<SCALElog;
@@ -109,8 +118,6 @@ typedef Mix2           Mix2_Cell;
 #endif
 #include "coupler.inc"
 #include "mixstage.inc"
-
-static const byte VERSION = MixStage::VERSION;             // 1
 
 static_assert( C0_Cx_Volume == 65536*255 && C1_Cx_Volume == 256*255 && M0_Cx_Volume == 1024*255 && S0_Cx_Volume == 255,
                "the contexts are fixed: the couplers and the S0 filter depend on them" );
@@ -243,10 +250,10 @@ int main( int argc, char** argv ) {
   u64 len = 0;
   if( !dec ) {
     if( !flen( f, len ) || len>0xFFFFFFFFu ) return fail( 2, "the input must be a seekable file under 4 GB", argv[2] );
-    head[0] = VERSION; for( int i=0; i<4; i++ ) head[1+i] = byte( len >> 8*i );
+    head[0] = VERSION + MixStage::CODE; for( int i=0; i<4; i++ ) head[1+i] = byte( len >> 8*i );
   } else {
     if( fread( head, 1,sizeof(head), f ) != sizeof(head) ) return fail( 4, "no header: not a coder0i file", argv[2] );
-    if( head[0] != VERSION ) return fail( 4, "not a coder0i file, or one of another version", argv[2] );
+    if( head[0] != VERSION + MixStage::CODE ) return fail( 4, "not a coder0i file, or one of another version", argv[2] );
     for( int i=0; i<4; i++ ) len |= u64( head[1+i] ) << 8*i;
   }
   if( same_file( argv[2], argv[3] ) ) return fail( 3, "the output is the input file", argv[3] );
