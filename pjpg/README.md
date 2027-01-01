@@ -329,6 +329,9 @@ files 132,965,727 instead of 132,977,450 (−0.01 %), mma.jpg 1,194,662 instead 
 photographs the same within 0.02 %. Compressing and decompressing take the same time, and 1 MB
 more of memory for a small image, 2 to 5 for a large one.
 
+All 2,889 JPEG files that those packages gave, the ones learnt from among them, are recoded and
+restored: 492,191,302 bytes for 732,429,096 (67.2 %).
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
