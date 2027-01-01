@@ -54,6 +54,9 @@ rem ---------------------------------------------------------------------------
 rem the decoder alone: one thread, no OpenCL
 %gcc% -std=c++17 -O3 -Wno-format %arch% %incs% %opts% -static gstt2dec.cpp -o gstt2dec.exe
 
+rem tensor cores from OpenCL: what builds, whether it is right, its speed
+%gcc% -std=c++17 -O2 -Wno-format %arch% %incs% %opts% -static tools/mmabench.cpp -o mmabench.exe
+
 del link.exe
 
 if exist *.o del *.o
