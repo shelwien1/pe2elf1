@@ -512,7 +512,8 @@ struct Bench {
     Res r;
     int wg, xs = KT*v.eb/4;
     if( v.kind==2 ) wg = 32*std::min(8, H/kOp[v.op].M*LN/8); else wg = LN==8 ? 128 : 256;
-    const size_t wb = v.local ? size_t(3)*H*KT*v.eb : 0;
+    // (besides: some bytes of the driver's, 16 on a 3090, and the stand-in's arrays)
+    const size_t wb = (v.local ? size_t(3)*H*KT*v.eb : 0)+64+(emu && v.kind==2 ? size_t(wg/32)*(kOp[v.op].M+32)*kOp[v.op].K*2 : 0);
     // (lanes 8 words past a multiple of 32: without it the bank conflicts are 4- and 8-fold)
     const int pad = xs%32==24 ? xs : xs+8;
     if( wb+size_t(LN)*pad*4<=lmem ) xs = pad;

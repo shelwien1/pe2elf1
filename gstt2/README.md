@@ -1345,11 +1345,25 @@ calls now go to `BankCl::SrchCosts`, which gives the same costs to the bit:
 
 ### Decoding several segments at once (`many_cl.inc`)
 
-On a GPU, decoding runs `ManyCl`: a work-item per lane, and the lanes of
-several segments in one launch (`GSTT2_CL_SEGS=N`; by default 4, 8 with a
-network; 0: `bk_code` above, a work-group a lane). Segments of one shape
-(contexts, sets, network, epoch, most lanes) go in a batch together; one
-with no partner runs alone.
+`ManyCl` decodes with a work-item per lane, and the lanes of several
+segments in one launch. Segments of one shape (contexts, sets, network,
+epoch, most lanes) go in a batch together; one with no partner runs alone.
+
+It is the default on GPUs, 4 segments a launch, 8 with a network, but not on
+NVIDIA's from compute capability 8.0 on, which decode a segment at a time
+with `bk_code` above (a work-group a lane). `GSTT2_CL_SEGS=N` sets the
+segments a launch on any device, 0 is `bk_code`. Two chips were measured,
+on enwik8 with networks, and each is faster with the other one's decoder:
+
+| | `bk_code` | `bm_code`, 8 segments |
+|---|---|---|
+| V100 (compute capability 7.0) | 15.0 MB/s | **21.4 MB/s** |
+| RTX 3090 (8.6) | **30.8 MB/s** | 19.9 MB/s |
+
+(The 3090's `bk_code` with the format before GST5, whose start takes 256
+launches a segment instead of 64. `bm_code` was the default there too for a
+while: an epoch of 7 segments took 1,834 µs, `bk_upd` 610 and `bk_apl` 175,
+against 228, 55 and 35 for one segment with `bk_code`.)
 
 | kernel | work |
 |---|---|

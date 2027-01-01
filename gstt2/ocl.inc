@@ -200,6 +200,7 @@ struct OclDev {
   cl_uint cu = 0;                               // compute units
   cl_uint vf = 0;                               // floats of a vector register
   bool nvopt = false;                           // NVIDIA's compiler options (the register cap)
+  int cc = 0;                                   // NVIDIA's compute capability, 86 for 8.6; 0: not known
   cl_ulong maxbuf = 0, gmem = 0;
   size_t maxparam = 1024;                       // bytes of a launch's arguments
   cl_device_type type = 0;
@@ -293,6 +294,11 @@ struct OclDev {
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(maxbuf), &maxbuf, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cu), &cu, 0);
     nvopt = OclDevStr(dev, CL_DEVICE_EXTENSIONS).find("cl_nv_compiler_options")!=std::string::npos;
+    cl_uint c1 = 0, c0 = 0;
+    cc = 0;
+    if( OclDevStr(dev, CL_DEVICE_EXTENSIONS).find("cl_nv_device_attribute_query")!=std::string::npos &&
+        p_clGetDeviceInfo(dev, 0x4000 /* CL_DEVICE_COMPUTE_CAPABILITY_MAJOR_NV */, sizeof(c1), &c1, 0)==CL_SUCCESS &&
+        p_clGetDeviceInfo(dev, 0x4001 /* ..._MINOR_NV */, sizeof(c0), &c0, 0)==CL_SUCCESS ) cc = int(c1*10+c0);
     p_clGetDeviceInfo(dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(gmem), &gmem, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_PARAMETER_SIZE, sizeof(maxparam), &maxparam, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_NATIVE_VECTOR_WIDTH_FLOAT, sizeof(vf), &vf, 0);

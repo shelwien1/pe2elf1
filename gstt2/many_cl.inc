@@ -596,13 +596,17 @@ struct ManyCl {
   ManyCl(OclDev& d) : D(d) {}
   ~ManyCl() { for( auto& p : progs ) for( cl_kernel k : {p.kc, p.ku, p.ka, p.ki, p.kz} ) if( k ) p_clReleaseKernel(k); for( auto& x : b ) if( x.m ) p_clReleaseMemObject(x.m); }
 
-  // the segments a launch at most: GSTT2_CL_SEGS=N, 0: not this decoder; on
-  // a GPU 4, 8 with a network (V100, enwik8: 24.9 MB/s at 4 against 23.7 at
-  // 8; with a network 21.4 at 8 against 19.3 at 4)
+  // the segments a launch at most: GSTT2_CL_SEGS=N, 0: not this decoder but
+  // bk_code, a segment at a time.  Which is faster depends on the chip
+  // (enwik8 with a network): a V100 (compute capability 7.0) 21.4 MB/s here,
+  // 15.0 with bk_code; an RTX 3090 (8.6) 19.9 here, 30.8 with bk_code.  So
+  // NVIDIA's chips from 8.0 on take bk_code, other GPUs 4 segments, 8 with a
+  // network (V100: 24.9 MB/s at 4 against 23.7 at 8; with a network 21.4 at 8
+  // against 19.3 at 4)
   static int Segs(const OclDev& D, bool net = false) {
     if( const char* e = getenv("GSTT2_CL_SEGS") ) return std::max(0, std::min(int(MAXSEGS), atoi(e)));
     if( getenv("GSTT2_CL_W") ) return 0;
-    return (D.type&CL_DEVICE_TYPE_GPU) ? (net ? 8 : 4) : 0;
+    return (D.type&CL_DEVICE_TYPE_GPU) && D.cc<80 ? (net ? 8 : 4) : 0;
   }
   static Shape ShapeOf(const BankCfg& c, const NetInt* net) { return {int(c.ctx.size()), c.R ? 5 : 4, net ? net->c.h : 0, net ? net->c.e : 0, c.B, BK_MAXLANES}; }
   // whether this decoder does a segment
