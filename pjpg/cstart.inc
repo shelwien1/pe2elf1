@@ -28,7 +28,7 @@
 
 namespace pjpg_fw {
 
-constexpr sz kCsRows = 16384;  // a value table of more contexts starts plain (three of ac's, one of ed's hold the more part of all rows, each reached seldom)
+constexpr sz kCsRows = 16384;  // a value table of more contexts starts plain (each reached seldom: a start gains nothing; of the JPEG families' one of ed's alone, since version 156)
 enum : int { kCsLev = 51, kCsMid = 25, kCsStep = 76 };
 static INLINE u32 cs_seen(u32 c) { return 1u << ((c - 1) / kCsLev); }
 static INLINE u32 cs_p16(u32 c) { return pj_sq16[((int)((c - 1) % kCsLev) - kCsMid) * kCsStep + 2048]; }

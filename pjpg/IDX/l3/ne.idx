@@ -19,7 +19,7 @@ Const 0
 
 Index a
  a_edge: edge, 1!0
- a_nz: nz, 1!110100000100000000000000000
+ a_nz: nz, 1!110010000100000000000000000
  a_nbc: nbc, 1!0000000
  a_hn: hn, 1!0
  a_cls: cls, 1!1
@@ -35,7 +35,7 @@ Index b
 
 Index c
  c_edge: edge, 1!0
- c_nbc: nbc, 1!0010010
+ c_nbc: nbc, 1!0010011
  c_npred: npred, 1!0110101
  c_cls: cls, 1!0
 
@@ -56,13 +56,13 @@ Index e
 Index h
  h_edge: edge, 1!1
  h_nbc: nbc, 1!1110101
- h_nzt: nzt, 1!1111000
+ h_nzt: nzt, 1!1110000
  h_hn: hn, 1!1
  h_cls: cls, 1!0
 
 Index i
  i_edge: edge, 1!1
- i_nz: nz, 1!0000010000001000000000011001011000001100010000000
+ i_nz: nz, 1!0000001000001000000001001001011000001010010000000
  i_cls: cls, 1!1
  i_xcc: xcc, 1!1111011
 
@@ -82,7 +82,7 @@ Index k
 Index l
  l_edge: edge, 1!0
  l_spred: spred, &1111
- l_nz: nz, 1!101000000000001000110000001
+ l_nz: nz, 1!101000000000001000010000001
  l_cls: cls, 1!0
 
 Index s

@@ -492,12 +492,14 @@ struct jv_fam {
   // A10's tables take about 23 MB of pages with the directories' instead
   // of 93 (every table packed, 21 MB, but each value's rows looked up in 16
   // directories, not 0 to 15). Where a row lies changes nothing coded
-  static constexpr sz kPackMin = 5121;
+  // (version 156: the DC's from 1,025, its tables larger than they were and
+  // each image's DCs few)
+  static constexpr sz kPackMin = jv_full<typename C::V>::dc ? 1025 : 5121;
   // (version 155) the trained start of such a table's rows, each written as
   // it is placed: csi[i][r] where row r's 16 codes lie in csc (0: a plain
-  // start), cst their cells; of ac's four tables of 6,688 to 12,792
-  // contexts a photograph reaches a part (all written as a state starts: 7
-  // MB more)
+  // start), cst their cells; of the larger tables a photograph reaches
+  // a part (ac's four of 6,688 to 12,792 contexts of version 155 all
+  // written as a state starts: 7 MB more)
   u32* csi[16];
   u32* csim;  // (the indices' memory; null: none)
   const u8* csc;
