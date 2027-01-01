@@ -163,13 +163,30 @@ struct Trainer {
   }
 
   static void put(Buf<u8>& b, const char* s) { b.append((const u8*)s, strlen(s)); }
+  // a sparse table (the points', the counters')
+  static void stream(Buf<u8>& b, const char* name, const Buf<u16>& o) {
+    char s[128];
+    snprintf(s, sizeof s, "alignas(32) constexpr u16 %s[%zu] = {\n", name, o.size()), put(b, s);
+    int w = 0;
+    for (u16 v : o) {
+      const int n = snprintf(s, sizeof s, "%u,", v);
+      if (w + n > 119) put(b, "\n"), w = 0;
+      put(b, s), w += n;
+    }
+    put(b, "\n};\n");
+  }
   static void text(Buf<u8>& b, const PriorTab& t) {
     char s[128];
     if (!t.on) {
       snprintf(s, sizeof s, "constexpr decltype(nullptr) %s = nullptr;\n", t.name), put(b, s);
       return;
     }
-    snprintf(s, sizeof s, "alignas(32) constexpr %s %s[%zu] = {\n", t.u ? "u16" : "i32", t.name, t.cur.size()), put(b, s);
+    if (t.u) {
+      Buf<u16> o;
+      o.Init(), points_put(o, t.cur.p, t.cur.size() / 2), stream(b, t.name, o), o.Quit();
+      return;
+    }
+    snprintf(s, sizeof s, "alignas(32) constexpr i32 %s[%zu] = {\n", t.name, t.cur.size()), put(b, s);
     int w = 0;
     for (i32 v : t.cur) {
       const int n = snprintf(s, sizeof s, " %d,", (int)v);
@@ -185,14 +202,7 @@ struct Trainer {
       snprintf(s, sizeof s, "constexpr decltype(nullptr) %s = nullptr;\n", t.name), put(b, s);
       return;
     }
-    snprintf(s, sizeof s, "alignas(32) constexpr u16 %s[%zu] = {\n", t.name, t.cur.size()), put(b, s);
-    int w = 0;
-    for (u16 v : t.cur) {
-      const int n = snprintf(s, sizeof s, "%u,", v);
-      if (w + n > 119) put(b, "\n"), w = 0;
-      put(b, s), w += n;
-    }
-    put(b, "\n};\n");
+    stream(b, t.name, t.cur);
   }
   // prior.inc, after r rounds: its length
   u64 write(OutFile& of, int r) {
@@ -213,9 +223,10 @@ struct Trainer {
         "//   jc_FAM: the covariance that a row of the first mixers starts with, by\n"
         "//     the node or slot, its lower half by rows, 300 values, Q20; then the\n"
         "//     final mixer's, 36 (kalman.inc)\n"
-        "//   ja_FAM, its three SSEs, every row of 17 points of two values, a stretch\n"
-        "//     (Q12 + 32768) and its variance (Q20) (a0's and a1's contexts' 16 rows,\n"
-        "//     the third's 32 x 16, by context; jv_fam::prime_sse())\n"
+        "//   ja_FAM, its three SSEs' points that an image moved, of rows of 17, two\n"
+        "//     values each, a stretch (Q12 + 32768) and its variance (Q20) (a0's and\n"
+        "//     a1's contexts' 16 rows, the third's 32 x 16; ptab.inc: points_each());\n"
+        "//     ah, eh and dh take ac's, ed's and dc's\n"
         "//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,\n"
         "//     Q16 (JModel::fits_prime())\n"
         "//   jk_FAM: the counters of its tables that a start is known of (ptab.inc:\n"

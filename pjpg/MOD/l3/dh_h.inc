@@ -1,7 +1,9 @@
 
-static const byte H3_dh_a0_conf[15+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
+static const byte H3_dh_a0_d4[31+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,29,29 };
+static const byte H3_dh_a0_xlact[15+1]={ 0,0,1,1,1,1,1,1,2,2,3,4,5,6,7,8 };
 
-static const byte H3_dh_a1_ctxr[15+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
+static const byte H3_dh_a1_d2[31+1]={ 0,1,2,3,4,5,5,5,6,6,6,6,6,7,8,8,9,10,11,11,12,12,12,12,12,12,12,13,14,15,16,17 };
+static const byte H3_dh_a1_d0[31+1]={ 0,0,0,0,0,0,0,1,1,1,1,1,1,1,2,2,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5 };
 
 
 
@@ -64,18 +66,18 @@ static const int H3_dh_psn = (12+0) * (1);
 static const int H3_dh_kg = (83+0) * (1);
 static const int H3_dh_ke = (8+0) * (1);
 static const int H3_dh_kf = (64+0) * (1);
-static const int H3_dh_sg = (96+0) * (1);
-static const int H3_dh_se = (8+0) * (1);
-static const int H3_dh_bz0 = (4+0) * (1);
-static const int H3_dh_bz1 = (4+0) * (1);
+static const int H3_dh_sg = (248+0) * (1);
+static const int H3_dh_se = (7+0) * (1);
+static const int H3_dh_bz0 = (2+0) * (1);
+static const int H3_dh_bz1 = (6+0) * (1);
 static const int H3_dh_bz2 = (4+0) * (1);
-static const int H3_dh_bs0 = (4+0) * (1);
+static const int H3_dh_bs0 = (0+0) * (1);
 static const int H3_dh_bs1 = (4+0) * (1);
-static const int H3_dh_bs2 = (4+0) * (1);
+static const int H3_dh_bs2 = (9+0) * (1);
 static const int H3_dh_be0 = (4+0) * (1);
-static const int H3_dh_be1 = (4+0) * (1);
-static const int H3_dh_be2 = (4+0) * (1);
-static const int H3_dh_bm0 = (4+0) * (1);
+static const int H3_dh_be1 = (5+0) * (1);
+static const int H3_dh_be2 = (5+0) * (1);
+static const int H3_dh_bm0 = (8+0) * (1);
 static const int H3_dh_bm1 = (4+0) * (1);
 static const int H3_dh_bm2 = (4+0) * (1);
 static const int H3_dh_h0 = (11+0) * (1);
@@ -96,8 +98,8 @@ static const int H3_dh_h14 = (9+0) * (1);
 static const int H3_dh_h15 = (9+0) * (1);
 
 
-static const long long H3_dh_a0_Volume = tc_vmul(tc_vmul(1, 2), 16); // 32
-static const long long H3_dh_a1_Volume = tc_vmul(tc_vmul(1, 16), 2); // 32
+static const long long H3_dh_a0_Volume = tc_vmul(tc_vmul(tc_vmul(1, 30), 9), 2); // 540
+static const long long H3_dh_a1_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 18), 6), 2), 2); // 432
 static const long long H3_dh_m0_Volume = tc_vmul(1, 2); // 2
 static const long long H3_dh_m1_Volume = tc_vmul(1, 2); // 2
 static const long long H3_dh_m2_Volume = tc_vmul(1, 16); // 16
@@ -119,7 +121,7 @@ static const long long H3_dh_x8_Volume = tc_vmul(tc_vmul(tc_vmul(1, 32), 16), 2)
 static const long long H3_dh_x9_Volume = tc_vmul(tc_vmul(tc_vmul(1, 32), 32), 2); // 2048
 static const long long H3_dh_z_Volume = tc_vmul(1, 8); // 8
 
-#define H3_dh_USES(X) X(spread) X(conf) X(nav) X(cls) X(ctxr) X(sra) X(srl) X(nz) X(nze) X(act) X(xlact) X(frac) X(d4) X(d2) X(d3) X(d0) X(d1) X(aal)
+#define H3_dh_USES(X) X(spread) X(conf) X(nav) X(cls) X(ctxr) X(sra) X(srl) X(nz) X(nze) X(act) X(xlact) X(frac) X(d4) X(d2) X(d3) X(d0) X(d1) X(aal) X(gla)
 
 struct H3_dh_T {
   u32 H3_dh_T0[tc_rows(H3_dh_x0_Volume, H3_dh_h0) * 16];

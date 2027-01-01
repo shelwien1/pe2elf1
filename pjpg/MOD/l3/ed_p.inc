@@ -120,14 +120,18 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
   m2 = m2*11 + H3_ed_m2_pbl[__min(30,__max(0,(pbl)-(1-1)))];
 
   a0 = 0;
-  a0 = a0*4 + H3_ed_a0_sur[__min(3,__max(0,(sur)-(1-1)))];
-  a0 = a0*12 + H3_ed_a0_pbl[__min(30,__max(0,(pbl)-(1-1)))];
-  a0 = a0*2 + (((cls)>0+(1-1)));
+  a0 = a0*3 + (((sin)>7+(1-1))+((sin)>8+(1-1)));
+  a0 = a0*4 + H3_ed_a0_an[__min(15,__max(0,(an)-(1-1)))];
+  a0 = a0*2 + (((nz)>5+(1-1)));
+  a0 = a0*2 + (((act)>3+(1-1)));
+  a0 = a0*4 + H3_ed_a0_p1[__min(30,__max(0,(p1)-(1-1)))];
+  a0 = a0*2 + (((xpbl)>15+(1-1)));
 
   a1 = 0;
-  a1 = a1*2 + (((sur)>1+(1-1)));
-  a1 = a1*9 + H3_ed_a1_pbl[__min(30,__max(0,(pbl)-(1-1)))];
-  a1 = a1*4 + H3_ed_a1_conf[__min(3,__max(0,(conf)-(1-1)))];
+  a1 = a1*5 + H3_ed_a1_lact[__min(15,__max(0,(lact)-(1-1)))];
+  a1 = a1*6 + H3_ed_a1_sin[__min(16,__max(0,(sin)-(1-1)))];
+  a1 = a1*6 + H3_ed_a1_xpbl[__min(30,__max(0,(xpbl)-(1-1)))];
+  a1 = a1*2 + (((e2d)>3+(1-1)));
 
   z = 0;
   X.c[0] = x0;  X.c[1] = x1;  X.c[2] = x2;  X.c[3] = x3;  X.c[4] = x4;  X.c[5] = x5;  X.c[6] = x6;  X.c[7] = x7;

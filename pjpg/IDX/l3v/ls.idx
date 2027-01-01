@@ -112,14 +112,18 @@ Index m2
  m2_qc: qc, 1!11011100
 
 Index a0
- a0_qa: qa, 1!11011101
- a0_cls: cls, 1!110
- a0_conf: conf, 1!111111011001110
+ a0_xa: xa, 1!01111111
+ a0_xb: xb, 1!00111100
+ a0_gdir: gdir, 1!11
+ a0_xc: xc, 1!00001000
+ a0_sra: sra, 1!0001000000000000
 
 Index a1
- a1_qb: qb, 1!01111111
- a1_ctxr: ctxr, 1!110101111010001
- a1_cls: cls, 1!1
+ a1_xa: xa, 1!10100101
+ a1_xc: xc, 1!00111100
+ a1_srl: srl, 1!0000100100100100
+ a1_cls: cls, 1!100
+ a1_frac: frac, 1!0100000
 
 Index z
  z_conf: conf, 1!0000000
@@ -130,20 +134,20 @@ Number psn, 1, 0!00010000
 Number kg, 1, 0!01010011
 Number ke, 1, 0!01000
 Number kf, 1, 0!01000000
-Number sg, 1, 0!01100000
-Number se, 1, 0!01000
-Number bz0, 1, 0!00100
+Number sg, 1, 0!10000000
+Number se, 1, 0!01100
+Number bz0, 1, 0!00000
 Number bz1, 1, 0!00100
 Number bz2, 1, 0!00101
-Number bs0, 1, 0!00010
-Number bs1, 1, 0!00100
+Number bs0, 1, 0!00000
+Number bs1, 1, 0!00110
 Number bs2, 1, 0!00110
 Number be0, 1, 0!00001
-Number be1, 1, 0!00101
+Number be1, 1, 0!00110
 Number be2, 1, 0!00100
 Number bm0, 1, 0!00100
-Number bm1, 1, 0!00001
-Number bm2, 1, 0!00100
+Number bm1, 1, 0!00010
+Number bm2, 1, 0!00010
 
 #  Rows per table, as log2 (direct where the Volume fits, else hashed).
 #  Frozen.

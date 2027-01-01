@@ -1,8 +1,7 @@
 
-static const byte H3_ah_a0_j[48+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48 };
 
-static const byte H3_ah_a1_wavg[15+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
-static const byte H3_ah_a1_left[27+1]={ 0,1,2,3,4,5,6,6,7,7,7,8,8,8,8,9,9,9,9,9,10,10,10,10,10,10,10,11 };
+static const byte H3_ah_a1_ltl[7+1]={ 0,1,1,1,2,2,2,3 };
+static const byte H3_ah_a1_xpx[30+1]={ 0,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3 };
 
 
 static const byte H3_ah_m1_j[48+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48 };
@@ -95,20 +94,20 @@ static const int H3_ah_psn = (16+0) * (1);
 static const int H3_ah_kg = (83+0) * (1);
 static const int H3_ah_ke = (8+0) * (1);
 static const int H3_ah_kf = (64+0) * (1);
-static const int H3_ah_sg = (96+0) * (1);
-static const int H3_ah_se = (8+0) * (1);
+static const int H3_ah_sg = (108+0) * (1);
+static const int H3_ah_se = (15+0) * (1);
 static const int H3_ah_bz0 = (4+0) * (1);
 static const int H3_ah_bz1 = (4+0) * (1);
-static const int H3_ah_bz2 = (4+0) * (1);
-static const int H3_ah_bs0 = (4+0) * (1);
-static const int H3_ah_bs1 = (4+0) * (1);
-static const int H3_ah_bs2 = (4+0) * (1);
-static const int H3_ah_be0 = (4+0) * (1);
-static const int H3_ah_be1 = (4+0) * (1);
-static const int H3_ah_be2 = (4+0) * (1);
-static const int H3_ah_bm0 = (4+0) * (1);
-static const int H3_ah_bm1 = (4+0) * (1);
-static const int H3_ah_bm2 = (4+0) * (1);
+static const int H3_ah_bz2 = (6+0) * (1);
+static const int H3_ah_bs0 = (0+0) * (1);
+static const int H3_ah_bs1 = (10+0) * (1);
+static const int H3_ah_bs2 = (6+0) * (1);
+static const int H3_ah_be0 = (9+0) * (1);
+static const int H3_ah_be1 = (1+0) * (1);
+static const int H3_ah_be2 = (3+0) * (1);
+static const int H3_ah_bm0 = (13+0) * (1);
+static const int H3_ah_bm1 = (0+0) * (1);
+static const int H3_ah_bm2 = (1+0) * (1);
 static const int H3_ah_h0 = (15+0) * (1);
 static const int H3_ah_h1 = (16+0) * (1);
 static const int H3_ah_h2 = (16+0) * (1);
@@ -127,8 +126,8 @@ static const int H3_ah_h14 = (16+0) * (1);
 static const int H3_ah_h15 = (16+0) * (1);
 
 
-static const long long H3_ah_a0_Volume = tc_vmul(tc_vmul(1, 49), 2); // 98
-static const long long H3_ah_a1_Volume = tc_vmul(tc_vmul(1, 16), 12); // 192
+static const long long H3_ah_a0_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 3), 3), 3), 3); // 162
+static const long long H3_ah_a1_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 3), 2), 2), 4); // 192
 static const long long H3_ah_m0_Volume = tc_vmul(1, 2); // 2
 static const long long H3_ah_m1_Volume = tc_vmul(tc_vmul(1, 49), 2); // 98
 static const long long H3_ah_m2_Volume = tc_vmul(tc_vmul(1, 12), 4); // 48

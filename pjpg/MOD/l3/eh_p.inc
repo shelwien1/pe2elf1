@@ -132,12 +132,18 @@ void H3_eh_make( const H_eh_v & D, jvx & X ) {
   m2 = m2*16 + H3_eh_m2_pbl[__min(30,__max(0,(pbl)-(1-1)))];
 
   a0 = 0;
-  a0 = a0*31 + H3_eh_a0_pbl[__min(30,__max(0,(pbl)-(1-1)))];
-  a0 = a0*2 + (((cls)>0+(1-1)));
+  a0 = a0*3 + (((sin)>7+(1-1))+((sin)>8+(1-1)));
+  a0 = a0*4 + H3_eh_a0_an[__min(15,__max(0,(an)-(1-1)))];
+  a0 = a0*2 + (((nz)>5+(1-1)));
+  a0 = a0*2 + (((act)>3+(1-1)));
+  a0 = a0*4 + H3_eh_a0_p1[__min(30,__max(0,(p1)-(1-1)))];
+  a0 = a0*2 + (((xpbl)>15+(1-1)));
 
   a1 = 0;
-  a1 = a1*31 + H3_eh_a1_pbl[__min(30,__max(0,(pbl)-(1-1)))];
-  a1 = a1*4 + H3_eh_a1_conf[__min(3,__max(0,(conf)-(1-1)))];
+  a1 = a1*5 + H3_eh_a1_lact[__min(15,__max(0,(lact)-(1-1)))];
+  a1 = a1*6 + H3_eh_a1_sin[__min(16,__max(0,(sin)-(1-1)))];
+  a1 = a1*6 + H3_eh_a1_xpbl[__min(30,__max(0,(xpbl)-(1-1)))];
+  a1 = a1*2 + (((e2d)>3+(1-1)));
 
   z = 0;
   z = z*8 + H3_eh_z_conf[__min(7,__max(0,(conf)-(1-1)))];

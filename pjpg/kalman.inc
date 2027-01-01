@@ -411,7 +411,10 @@ struct ks_pt {
 };
 static INLINE i32 ks_ident(int j) { return (j - 8) * (1 << 20); }
 // a point from its trained start (prior.inc's ja_FAM), 16 bits each: the
-// stretch in Q12 + 32768, the variance in Q20
+// stretch in Q12 + 32768, the variance in Q20; ks_plain_t and ks_plain_v:
+// the plain start's, as those are told
+static constexpr i32 ks_plain_t(int j) { return j == KS_N - 1 ? 65535 : 32768 + (j - 8) * (1 << KS_TQ); }
+static constexpr i32 ks_plain_v = ((KS_V0 >> 4) + 128) >> 8;
 static INLINE ks_pt ks_start(int j, u32 t, u32 v) {
   return {((i32)t - 32768) * (1 << (20 - KS_TQ)) - ks_ident(j), (i32)(v << (32 - KS_VQ)) - KS_V0};
 }

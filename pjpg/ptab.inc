@@ -36,9 +36,43 @@ constexpr PriorRef<T> prior_ref(const T (&p)[N]) {
 }
 constexpr PriorRef<i32> prior_ref(decltype(nullptr)) { return {nullptr, 0}; }
 
+// --- the SSEs' start (ja_FAM; archive version 154: sparse): of the points of
+// a family's three in order, those that some image moved. u16 values: the
+// points' number (two, the low 16 bits first), then by groups of 16 that
+// have any: how many groups on from the last, which of the 16 (bits; none:
+// only on), and a point's two each (ks_start()).
+// f(point, its two values) of each in order
+template <class F>
+static void points_each(PriorRef<u16> r, const F& f) {
+  sz g = 0;
+  for (sz i = 2; i + 1 < r.n;) {
+    g += (sz)r.p[i];
+    const u32 m = (u32)r.p[i + 1];
+    i += 2;
+    for (u32 b = m; b; b &= b - 1, i += 2) f(g * 16 + (sz)__builtin_ctz(b), r.p + i);
+  }
+}
+static sz points_n(PriorRef<u16> r) { return r.n < 2 ? 0 : (sz)r.p[0] | (sz)r.p[1] << 16; }
+// its stream, of every point's two values (v, n points)
+static void points_put(Buf<u16>& o, const i32* v, sz n) {
+  o.push_back((u16)n), o.push_back((u16)(n >> 16));
+  sz g = 0;
+  for (sz i = 0; i * 16 < n; i++) {
+    u16 m = 0;
+    for (sz j = i * 16; j < n && j < i * 16 + 16; j++)
+      if (v[2 * j] != ks_plain_t((int)(j % KS_N)) || v[2 * j + 1] != ks_plain_v) m |= (u16)(1 << (j & 15));
+    if (!m) continue;
+    for (; i - g > 65535; g += 65535) o.push_back(65535), o.push_back(0);
+    o.push_back((u16)(i - g)), o.push_back(m);
+    for (u32 b = m; b; b &= b - 1)
+      for (int k = 0; k < 2; k++) o.push_back((u16)v[2 * (i * 16 + (sz)__builtin_ctz(b)) + k]);
+    g = i;
+  }
+}
+
 struct PriorTab {
   char name[12];    // (prior.inc's)
-  bool u;           // (its values u16, not i32)
+  bool u;           // (the SSEs' points: sparse, u16, there)
   int sh;           // (the values told have sh bits more than the table's)
   u32 keep;         // a row's start counts as a state of this weight in its mean
   bool on;          // cur is a start (else none: the plain one)
@@ -49,15 +83,22 @@ struct PriorTab {
   Buf<i64> cnt;
   Buf<u8> known;    // the rows that some round moved, or that were in cur at first
   Buf<PriorSec> sec;
-  void Init(const char* nm, bool u16s, int bits, u32 kp) {
+  void Init(const char* nm, bool points, int bits, u32 kp) {
     memset((void*)this, 0, sizeof *this);
-    snprintf(name, sizeof name, "%s", nm), u = u16s, sh = bits, keep = kp;
+    snprintf(name, sizeof name, "%s", nm), u = points, sh = bits, keep = kp;
   }
   void Quit() { cur.Quit(), was.Quit(), sum.Quit(), cnt.Quit(), known.Quit(), sec.Quit(); }
   template <class T>
   void from(PriorRef<T> r) {
     on = r.p != nullptr, cur.reserve(r.n);
     for (sz i = 0; i < r.n; i++) cur.push_back(r.p[i]);
+  }
+  void from(PriorRef<u16> r) {  // (the points, each)
+    on = true;
+    for (sz i = 0, n = points_n(r); i < n; i++) cur.push_back(ks_plain_t((int)(i % KS_N))), cur.push_back(ks_plain_v);
+    points_each(r, [&](sz i, const u16* v) {
+      if (i < cur.size() / 2) cur[2 * i] = v[0], cur[2 * i + 1] = v[1];
+    });
   }
   PriorRef<i32> ref() const { return {on ? cur.p : nullptr, on ? cur.size() : 0}; }
 

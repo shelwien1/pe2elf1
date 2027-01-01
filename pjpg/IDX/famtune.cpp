@@ -347,10 +347,14 @@ struct Replay : tc_rc<0> {
       err_push(t);
       rc_Init();
 #define FT_FAM(F) !strcmp(argv[1], #F) ? run<FtLv::F>(replay<FtLv::F>, tc_fam_of<0, FtLv::F>::type::cells_n(), prior_ref(jp_##F), prior_ref(jc_##F), prior_ref(nullptr), prior_ref(jk_##F)) :
-#define FT_VFAM(F) !strcmp(argv[1], #F) ? run<FtLv::F>(vreplay<FtLv::F>, jv_fam<0, FtLv::F>::cells_n(), prior_ref(jp_##F), prior_ref(jc_##F), prior_ref(ja_##F), prior_ref(jk_##F)) :
+#define FT_VFAM2(F, G) !strcmp(argv[1], #F) ? run<FtLv::F>(vreplay<FtLv::F>, jv_fam<0, FtLv::F>::cells_n(), prior_ref(jp_##F), prior_ref(jc_##F), prior_ref(ja_##G), prior_ref(jk_##F)) :
+#define FT_VFAM1(F, G) FT_VFAM2(F, G)
+#define FT_VFAM(F) FT_VFAM1(F, PJ_SSE_##F)
       PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
 #undef FT_VFAM
+#undef FT_VFAM1
+#undef FT_VFAM2
       err_pop(t);
     } else {
       failed = true;

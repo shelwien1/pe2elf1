@@ -110,13 +110,15 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
   m2 = m2*10 + H3_dc_m2_spread[__min(15,__max(0,(spread)-(1-1)))];
 
   a0 = 0;
-  a0 = a0*2 + (((cls)>0+(1-1)));
-  a0 = a0*8 + H3_dc_a0_conf[__min(15,__max(0,(conf)-(1-1)))];
+  a0 = a0*30 + H3_dc_a0_d4[__min(31,__max(0,(d4)-(1-1)))];
+  a0 = a0*9 + H3_dc_a0_xlact[__min(15,__max(0,(xlact)-(1-1)))];
+  a0 = a0*2 + (((nz)>13+(1-1)));
 
   a1 = 0;
-  a1 = a1*4 + H3_dc_a1_sur[__min(3,__max(0,(sur)-(1-1)))];
-  a1 = a1*4 + H3_dc_a1_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
-  a1 = a1*2 + (((cls)>0+(1-1)));
+  a1 = a1*18 + H3_dc_a1_d2[__min(31,__max(0,(d2)-(1-1)))];
+  a1 = a1*6 + H3_dc_a1_d0[__min(31,__max(0,(d0)-(1-1)))];
+  a1 = a1*2 + (((aal)>3+(1-1)));
+  a1 = a1*2 + (((gla)>7+(1-1)));
 
   z = 0;
   X.c[0] = x0;  X.c[1] = x1;  X.c[2] = x2;  X.c[3] = x3;  X.c[4] = x4;  X.c[5] = x5;  X.c[6] = x6;  X.c[7] = x7;

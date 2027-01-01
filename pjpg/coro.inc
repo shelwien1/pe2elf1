@@ -578,10 +578,14 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // on; a decision all but certain teaches the mixers 1 time in 4; ac's and
 // ed's counters' limits higher. Photographs 0.12 % smaller, the
 // small ones of web pages 0.7 %, in 2 to 11 % less time.
+// 154: the value families' SSEs by other contexts (Index a0 and a1 of
+// IDX/l3v/*.idx), with other shares in the output; ls's start trained too,
+// and the other sets' as the main set's. Photographs 0.11 % smaller,
+// lossless and drawn images 0.2 %.
 // The decompressor reads its own version alone: an older archive needs the
 // pjpg that wrote it (from version 100 to 151 each read those before it,
 // from 100 on).
-const u8 kVersion = 153;
+const u8 kVersion = 154;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name

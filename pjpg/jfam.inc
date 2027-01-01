@@ -703,7 +703,8 @@ struct jv_fam {
     mem_free(WF), WF = nullptr, mem_free(WH), WH = nullptr, mem_free(zw), zw = nullptr;
     if (PF) tc_unmap(PF, mix_rows(4) * sizeof(i16) * 64), PF = nullptr;
     if (PH) tc_unmap(PH, kPH), PH = nullptr;
-    for (int i = 0; i < 3; i++) mem_free(A[i]), A[i] = nullptr;
+    for (int i = 0; i < 3; i++)
+      if (A[i]) tc_unmap(A[i], sse_rows(i) * KS_N * sizeof(ks_pt)), A[i] = nullptr;
     if (dirm) tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
   static i32* mixer(sz rows, int n, i32 init) {
@@ -740,10 +741,7 @@ struct jv_fam {
     PF = (i16*)tc_map(mix_rows(4) * sizeof(i16) * 64, "a value family's final mixer");
     if (HZX) zw = mixer(zrows(), 4, 0);
     zon = pon = false, cst = nullptr, starts();
-    for (int k = 0; k < 3; k++) {
-      const sz n = sse_rows(k) * KS_N * sizeof(ks_pt);
-      A[k] = (ks_pt*)mem_alloc(n), memset((void*)A[k], 0, n);
-    }
+    for (int k = 0; k < 3; k++) A[k] = (ks_pt*)tc_map(sse_rows(k) * KS_N * sizeof(ks_pt), "a value family's SSE");
     hzero();
     whsnap();
   }
@@ -780,8 +778,8 @@ struct jv_fam {
   }
   // the trained start (prior.inc), in the four mixers and the final one: each
   // row its own weights, Q16, the covariances by the decision's slot (the main
-  // set's, and ls's); the SSEs' points. (A family without them, the other
-  // set's: the plain one.)
+  // set's, and ls's). (A family without them, the other set's: the plain
+  // one.)
   void prime(PriorRef<i32> p, PriorRef<i32> c) {
     TC_DUMP(rec('P'));
     if (!p.p) return;
@@ -807,17 +805,31 @@ struct jv_fam {
     return (mix_rows(0) + mix_rows(1) + mix_rows(2) + mix_rows(3)) * JV_NIN + mix_rows(4) * 8;
   }
   static constexpr sz prior_cn() { return 16 * (kCs + kCf); }
-  // (version 92) the SSEs' trained start (prior.inc's ja_FAM: every point of
-  // the three in order, two values each), the main set's; a family without
-  // it keeps the plain start
+  // (version 92) the SSEs' trained start: prior.inc's ja_FAM, the points
+  // that an image moved (points_each()); or (pjpg p) every point's two
+  // values (none: the plain one)
   static constexpr sz prior_an() { return (sse_rows(0) + sse_rows(1) + sse_rows(2)) * KS_N * 2; }
-  template <class U>
-  void prime_sse(PriorRef<U> p) {
+  static void points_ok(bool is) {
+    if (!is) err_raise("internal: %s's SSE start in prior.inc is not its SSEs'", C::name());
+  }
+  void prime_sse(PriorRef<u16> p) {
+    points_ok(points_n(p) == prior_an() / 2);
+    sz o = 0;  // (the points before the SSE's)
+    int k = 0;
+    points_each(p, [&](sz i, const u16* v) {
+      while (k < 2 && i - o >= sse_rows(k) * KS_N) o += sse_rows(k++) * KS_N;
+      A[k][i - o] = ks_start((int)((i - o) % KS_N), v[0], v[1]);
+    });
+  }
+  void prime_sse(PriorRef<i32> p) {
     if (!p.p) return;
-    if (p.n != prior_an()) err_raise("internal: %s's SSE start in prior.inc is not its SSEs'", C::name());
-    const U* q = p.p;
+    points_ok(p.n == prior_an());
+    const i32* q = p.p;
     for (int k = 0; k < 3; k++)
-      for (sz i = 0; i < sse_rows(k) * KS_N; i++, q += 2) A[k][i] = ks_start((int)(i % KS_N), (u32)q[0], (u32)q[1]);
+      for (sz i = 0; i < sse_rows(k) * KS_N; i++, q += 2) {
+        const int j = (int)(i % KS_N);
+        if (q[0] != ks_plain_t(j) || q[1] != ks_plain_v) A[k][i] = ks_start(j, (u32)q[0], (u32)q[1]);  // (else as the sparse one: the plain's own)
+      }
   }
   // (pjpg p, ptab.inc) the start's values, of the mixers told to tables m
   // and c, of the SSEs to table a, as the model starts and, by Quit(), as it

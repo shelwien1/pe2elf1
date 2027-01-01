@@ -379,13 +379,15 @@ struct Model : tc_rc<f_DEC> {
   if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F, prior_train->jc + kFam_##F);
     PJ_FAMS(H_MAP)
 #undef H_MAP
-#define H_VMAP(F)                                                                    \
+#define H_VMAP(F) H_VMAP1(F, PJ_SSE_##F)
+#define H_VMAP1(F, G) H_VMAP2(F, G)
+#define H_VMAP2(F, G)                                                                \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
   if (primed_) {                                                                     \
     v_##F.prime(start_of(&PriorTrain::jp, kFam_##F, prior_ref(jp_##F)),              \
                 start_of(&PriorTrain::jc, kFam_##F, prior_ref(jc_##F)));             \
-    if (ENC && prior_train) v_##F.prime_sse(prior_train->ja[kFam_##F].ref());        \
-    else v_##F.prime_sse(prior_ref(ja_##F));                                         \
+    if (ENC && prior_train) v_##F.prime_sse(prior_train->ja[kFam_##G].ref());        \
+    else v_##F.prime_sse(prior_ref(ja_##G));                                         \
     cells_of(v_##F, kFam_##F, prior_ref(jk_##F));                                    \
   }                                                                                  \
   if (ENC && prior_train)                                                            \
@@ -404,6 +406,8 @@ struct Model : tc_rc<f_DEC> {
   void vll_map() {
     if (t_ls) return;
     PJ_VLL(H_VMAP)
+#undef H_VMAP2
+#undef H_VMAP1
 #undef H_VMAP
 #define H_HUGE(F) v_##F.unpack(), tc_huge(t_##F);
     if (vhuge_) PJ_VLL(H_HUGE)

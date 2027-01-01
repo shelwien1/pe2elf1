@@ -16,6 +16,16 @@
 #define PJ_VMAIN(X) X(ac) X(ed) X(dc)
 #define PJ_VALT(X) X(ah) X(eh) X(dh)
 #define PJ_VLL(X) X(ls)
+// whose SSEs' trained start (prior.inc's ja_FAM) a value family's take: its
+// own; the other sets' (version 154) the main set's, whose SSEs' contexts
+// (Index a0 and a1 of IDX/l3v/*.idx) they have too
+#define PJ_SSE_ac ac
+#define PJ_SSE_ed ed
+#define PJ_SSE_dc dc
+#define PJ_SSE_ls ls
+#define PJ_SSE_ah ac
+#define PJ_SSE_eh ed
+#define PJ_SSE_dh dc
 
 // decision nodes per context: the counts' binary trees (6 bits, 3 bits; the
 // 7x7 count's first questions 64-68, version 134), the side information's
