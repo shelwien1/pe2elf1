@@ -323,8 +323,11 @@ JPEG images, none learnt from:
 | screenshots of code, text, a chart | 6 | 1,538,509 | 591,811 | 579,440 | 579,641 | +0.03 % | -2.06 % |
 
 It takes 2 to 11 % less time than version 152 (the 16 smaller photographs 11.5 s to 11.0
-compressing, a 2.3 MB one 10.4 to 9.6), still about twice version 151's, and 3 to 7 MB more memory
-(that photograph 143 MB). The program is 0.9 MB larger, for the counters' start.
+compressing, a 2.3 MB one 10.4 to 9.6), still about twice version 151's, and 1 to 19 MB more memory
+(that photograph 143 MB; 15 or more where a colour image is small). The program is 0.9 MB larger,
+for the counters' start. Images that take an earlier one as context gain as well: ten photographs
+at three sizes each 390,300 bytes to 388,608, five panning clips of 20 frames (320 x 240) 543,349
+to 495,276, as their tables are no longer sized by one frame's blocks.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1848,8 +1851,9 @@ before learnt, and each row of weights becomes the mean of what it was at the en
 that moved it; a row that none moved stays. Runs of related images (a photograph's sizes, a
 burst, a motion JPEG's frames) are then compressed together, for the rows of the planes that take
 an earlier image as context alone. The first round starts from this pjpg's own `prior.inc`, or
-with `-z` from the plain start, after a change of the model's contexts (a table of another size
-is learnt from the plain start in any case). PRIORS.INC is written after every round, so a run
+with `-z` from the plain start, after a change of the model's contexts (a table of another size,
+and the counters' start of a family whose tables have another, is learnt from the plain start in
+any case). PRIORS.INC is written after every round, so a run
 can be stopped at any time; `-n 0` writes the start as it is. The result does not depend on `-t`.
 It takes the time to compress the images `ROUNDS + 3` times, and says how far it is: a line a
 round, the progress line in a terminal, and at the end the images' size with the start before and
@@ -1863,7 +1867,7 @@ round 1 of 16: 12630650 bytes, 20987 ms, 5:14 left
 
 To use it, put it in `prior.inc`'s place and build pjpg again: its archives are then of another
 format (raise `kVersion`), as decompressing starts from the same tables. The start in the tree was
-learnt from 63 photographs, 14 files of related images and 14 lossless images (`test/mkll.py`).
+learnt with `-z`, in 6 rounds, from 63 photographs and 14 lossless images (`test/mkll.py`).
 
 `-v` prints what each part of the model costs. Where stderr is a terminal, a run that takes
 more than a second shows a progress line there, written over every quarter of a second

@@ -10,8 +10,8 @@
 //   #define FC_PFX   H9_skp_  // the prefix of the generated names
 //   #define FC_FAM   skp      // the family: its variables (H_skp_v), node counts
 //   #define FC_NC    10       // counters: the first FC_NC of A-E, H-L
-//   #define FC_NMIX  3        // mixers: 1 (by index m), or 3 (m, w, s) and the final one
-//   #define FC_NAPM  2        // SSEs: 0, or 2 contexts of them (by s, an input's and one of the last step's; by f, the other)
+//   #define FC_NMIX  3        // mixers: three (by the indices m, w and s) and the final one
+//   #define FC_NAPM  2        // SSEs' contexts: two (by s, an input's and one of the last step's; by f, the other)
 //   #include "../../famcfg.inc"
 //
 // and the template declaring the tables of that shape. Every clamp is the
@@ -48,11 +48,9 @@
 #else
 #error "famcfg.inc: FC_NC is 2, 4, 6, 8 or 10"
 #endif
-#if FC_NMIX != 1 && FC_NMIX != 3
-#error "famcfg.inc: FC_NMIX is 1 or 3"
-#endif
-#if FC_NAPM != 0 && FC_NAPM != 2
-#error "famcfg.inc: FC_NAPM is 0 or 2"
+// (from version 152 on tc_fam and bm_fam have no other shape)
+#if FC_NMIX != 3 || FC_NAPM != 2
+#error "famcfg.inc: FC_NMIX is 3 and FC_NAPM 2"
 #endif
 
 struct FC_NAME {
@@ -72,9 +70,8 @@ struct FC_NAME {
   static u64 bytes(const T* t) { return t->FCX(Size); }
   static const int ND = FCF(_ND), MND = FCF(_MND), NG = FCF(_NG);
   static const int NC = FC_NC, NMIX = FC_NMIX, NAPM = FC_NAPM;
-  // the mixers' inputs: two per counter, the SSE's refinement of A's (A's
-  // own without SSEs), the outside prediction, the bias and the hint's
-  // counter, in lanes of 8
+  // the mixers' inputs: two per counter, the SSE's refinement of A's, the
+  // outside prediction, the bias and the hint's counter, in lanes of 8
   static const int NIN = (2 * NC + 4 + 7) / 8 * 8;
   static const u64 Uses = 0 FCX(USES)(FC_USE);  // the variables the indices read
   static const int lim[NC], tg[NC];             // the counters' limits and targets
@@ -90,7 +87,6 @@ struct FC_NAME {
   static const int ndt;                         // noise: nd at ndt or above (ndt 0: never)
   static const int hM, hT, hN;                  // mixer 1's, the mantissa's, its mixer's index
   static const sz kM, kT, kN, kG;               // their rows, and the signs'
-  // (0 where the shape has not the part, which tc_fam then never reads)
   static const int hS;  // mixer 3's and SSE 1's index
   static const sz kS;
   static const sz kW;   // mixer 2's rows (its index is direct)
@@ -132,21 +128,13 @@ set ke = tc_clamp(FCX(ke), 0, 16) * 16;
 set kf = tc_clamp(FCX(kf), 1, 255) * 4;
 set sg = tc_clamp(FCX(sg), 1, 255) * 4;
 set se = tc_clamp(FCX(se), 0, 16) * 16;
-set bw = FC_NAPM ? tc_clamp(FCX(bw), 0, 16) : 16;
+set bw = tc_clamp(FCX(bw), 0, 16);
 set ndt = tc_clamp(FCX(ndt), 0, 64);
 set hM = FC_HASH(FCX(m_Volume), FCX(hM));
 set hT = FC_HASH(FCX(t_Volume), FCX(hT));
 set hN = FC_HASH(FCX(n_Volume), FCX(hN));
-#if FC_NMIX > 1 || FC_NAPM
 set hS = FC_HASH(FCX(s_Volume), FCX(hS));
-#else
-set hS = 0;
-#endif
-#if FC_NAPM
 set hF = FC_HASH(FCX(f_Volume), FCX(hF));
-#else
-set hF = 0;
-#endif
 #undef set
 #define set const sz FC_NAME::
 #define FC_KC(U, l) tc_rows(FCX(l##_Volume), FCX(h##U)),
@@ -163,21 +151,9 @@ set kM = tc_rows(FCX(m_Volume), FCX(hM));
 set kT = tc_rows(FCX(t_Volume), FCX(hT));
 set kN = tc_rows(FCX(n_Volume), FCX(hN));
 set kG = (sz)FCX(g_Volume);
-#if FC_NMIX > 1 || FC_NAPM
 set kS = tc_rows(FCX(s_Volume), FCX(hS));
-#else
-set kS = 0;
-#endif
-#if FC_NMIX > 1
 set kW = (sz)FCX(w_Volume);
-#else
-set kW = 0;
-#endif
-#if FC_NAPM
 set kF = tc_rows(FCX(f_Volume), FCX(hF));
-#else
-set kF = 0;
-#endif
 #undef set
 #undef FC_HASH
 // (the shipping build: the mixers' rows as wide as their inputs)

@@ -1719,7 +1719,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int i = 0; i < 2; i++) dls[i].Init(i ? 25 : 17);
     fits_on = true;
     if (this->primed_) fits_prime();
-    if (ENC && prior_train && prior_train->learn) fits_told(false);
+    if (ENC && prior_train && prior_train->learn && !prior_train->cells) fits_told(false);
   }
   // the fits' trained start (prior.inc): each fit's inputs and weights, in
   // the order of ls, els, dls
@@ -1765,7 +1765,7 @@ struct JModel : Model<f_DEC, LV> {
     v.Quit();
   }
   void Quit() {
-    if (ENC && fits_on && prior_train && prior_train->learn) fits_told(true);
+    if (ENC && fits_on && prior_train && prior_train->learn && !prior_train->cells) fits_told(true);
     if (fits_on) {
       for (auto& f : ls) f.Quit();
       for (auto& f : els) f.Quit();

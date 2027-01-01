@@ -16,7 +16,9 @@
 // $FT_ROUNDS rounds (0) from prior.inc's, or, with $FT_PLAIN set, from the
 // plain one (a mixer's contexts changed: its rows are others), and the others
 // coded from it. So a context is judged with the start that it would have,
-// on images that start has not seen.
+// on images that start has not seen. Without "--", a context whose tables
+// are of another size than prior.inc's counters' start is coded with none;
+// with $FT_PLAIN every one is, the mixers' and SSEs' too: on a par.
 //
 // Each dump file holds one or more archives (R), each coded from a fresh
 // state, as pjpg codes each archive.
@@ -107,7 +109,7 @@ int hint_state(const char*& p, const char* e) {
 }
 
 // what the family starts from (each table's first): prior.inc's, or the
-// learnt; whether its mixers' contexts are still those of prior.inc's
+// learnt; the plain one for mixers or SSEs of other contexts than prior.inc's
 struct Start {
   PriorTrain T;
   template <class F>
@@ -119,6 +121,11 @@ struct Start {
     f->prime(T.jp[0].ref(), T.jc[0].ref());
     if (!T.cells) f->prime_cells(T.jk[0].ref());
   }
+  template <class F>
+  void prime_sse(F* f) {
+    if (T.ja[0].on && T.ja[0].cur.size() != F::prior_an()) T.ja[0].on = false, T.ja[0].cur.clear();
+    f->prime_sse(T.ja[0].ref());
+  }
   template <class P, class Q, class A, class K>
   void Init(P jp, Q jc, A ja, K jk, sz cells) {
     memset((void*)this, 0, sizeof *this);
@@ -126,7 +133,8 @@ struct Start {
     T.jp[0].Init("jp", false, 8, 0), T.jp[0].from(jp), T.jp[0].fix = !T.jp[0].on;
     T.jc[0].Init("jc", false, 6, 0), T.jc[0].from(jc), T.jc[0].fix = !T.jc[0].on;
     T.ja[0].Init("ja", true, 8, 307), T.ja[0].from(ja), T.ja[0].fix = !T.ja[0].on;
-    T.jk[0].Init("jk", jk, jp.p ? cells : 0);
+    // (none where a context has changed its tables' size)
+    T.jk[0].Init("jk", jk, jp.p ? cells : 0, getenv("FT_PLAIN") != nullptr);
     PriorTab* const t[3] = {&T.jp[0], &T.jc[0], &T.ja[0]};
     for (PriorTab* p : t)
       if (getenv("FT_PLAIN")) p->on = false, p->cur.clear();
@@ -258,7 +266,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc) {
       switch (tag) {
         case 'P':
           g_start.prime(f);
-          f->prime_sse(g_start.T.ja[0].ref());
+          g_start.prime_sse(f);
           if (prior_train) f->learn(&prior_train->jp[0], &prior_train->jc[0], &prior_train->ja[0]), f->learn_cells(&prior_train->jk[0]);
           break;
         case 'C': {

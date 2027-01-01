@@ -4,9 +4,9 @@
 // the top one -- and each decision is predicted from up to ten counters
 // (tables A-E, H-L under as many contexts), an SSE of the first one's, three
 // mixers, a final one of theirs and two SSEs of its output (kalman.inc: a
-// row each of a Kalman filter), all indexed by the decision's node in the cascade; a level's
-// families may have fewer (four counters and one mixer at -1: the shape is
-// the family's class's, famcfg.inc). Decisions outside the cascade use
+// row each of a Kalman filter), all indexed by the decision's node in the
+// cascade; a level's families may have fewer counters (the shape is the
+// family's class's, famcfg.inc). Decisions outside the cascade use
 // bit() with nodes of their own, and the sign of a value has its own
 // counters (G). prp, when set, is one more prediction for the mixer; hint,
 // a magnitude the value is expected near, one more set of counters.
@@ -270,9 +270,6 @@ static INLINE void tc_put_sq(cm_cnt2s *const *c, bool four, __m256i sn) {
   }
 }
 #endif
-//  counter A's P stretched, as the mixers see it without SSEs (p1 = its P)
-static INLINE int tc_x20(const cm_cnt2 *, int p1) { return cm_stretch(p1); }
-static INLINE int tc_x20(const cm_cnt2s *c, int) { return c->sp; }
 
 // a prefix counter's rate by its count n (tc_fam::px_up()): 2 / (2n + 3),
 // Q16 (jv_fam's); (version 145) at its count's top, 15, 2 / 99 (as a count

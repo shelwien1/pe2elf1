@@ -19,7 +19,7 @@ struct Trainer {
   bool fits;             // prior.inc's tables are of this model's shape
   bool whole;            // no image found by the index's walk: the input is the sample
   Buf<PjIm> one, grp;    // the samples: each image, each run of related ones
-  u64 nb;                // their bytes
+  u64 nb, n1;            // their bytes; the images' alone (what the counters' pass compresses)
   char what[40];         // (the progress line's)
   const Job* jobs;       // (its counters: a pass's, and the bytes of those before and of all)
   u64 before, total;
@@ -34,6 +34,13 @@ struct Trainer {
     if (!ok && !plain) say("pjpg: prior.inc's %s is not of this model's contexts: learnt from the plain start\n", name);
     if (!t.fix && (plain || !ok)) t.on = false, t.cur.clear();
   }
+  // and of the counters' start t, of n counters
+  template <class R>
+  void cells(PriorCells& t, const char* name, R r, sz n, bool plain) {
+    const bool ok = t.Init(name, r, n, plain);
+    fits = fits && ok;
+    if (!ok && !plain) say("pjpg: prior.inc's %s is not of this model's tables: none until it is learnt\n", name);
+  }
   void Init(const char* name, const PjSrc* s, int nt, bool q, bool plain) {
     memset((void*)this, 0, sizeof *this);
     fn = name, in = s, nthr = nt, quiet = q, fits = true;
@@ -41,7 +48,7 @@ struct Trainer {
 #define H_TAB2(F, f)                                                                                                       \
   table(T.jp[Compressor::kFam_##F], "jp_" #F, false, 8, 0, prior_ref(jp_##F), decltype(Compressor::f)::prior_n(), plain); \
   table(T.jc[Compressor::kFam_##F], "jc_" #F, false, 6, 0, prior_ref(jc_##F), decltype(Compressor::f)::prior_cn(), plain); \
-  T.jk[Compressor::kFam_##F].Init("jk_" #F, prior_ref(jk_##F), prior_ref(jp_##F).p ? decltype(Compressor::f)::cells_n() : 0);
+  cells(T.jk[Compressor::kFam_##F], "jk_" #F, prior_ref(jk_##F), prior_ref(jp_##F).p ? decltype(Compressor::f)::cells_n() : 0, plain);
 #define H_TAB(F) H_TAB2(F, f_##F)
 #define H_VTAB(F)     \
   H_TAB2(F, v_##F)    \
@@ -98,7 +105,8 @@ struct Trainer {
       for (size_t i = 0; i < np; i++) job_quit(jb[i]);
       mem_free(jb);
     }
-    for (const PjIm& m : one) nb += m.end - m.at;
+    for (const PjIm& m : one) n1 += m.end - m.at;
+    nb = n1;
     for (const PjIm& m : grp) nb += m.end - m.at;
   }
 
@@ -245,7 +253,7 @@ struct Trainer {
     else if (!quiet)
       say("%s: %zu image%s, %zu run%s of related ones: %" PRIu64 " bytes a round\n", fn, one.size(), one.size() == 1 ? "" : "s", grp.size(),
           grp.size() == 1 ? "" : "s", nb);
-    total = nb * (rounds ? (u64)rounds + 2 + fits : 0), before = 0;
+    total = rounds ? nb * ((u64)rounds + 1 + fits) + n1 : 0, before = 0;
     const u64 t0 = now_ms();
     u64 was = 0;
     int rc = 0;

@@ -208,7 +208,8 @@ static constexpr km_root_t km_root;
 // The filter's step of a row, in three parts (of a decision's rows each part
 // for all in turn, so that they do not wait for one another): q = P x and s
 // (prod()), the gains (gain()), and the row learnt (put()), its weights w and
-// its covariance P. x: the inputs, within 2047; GAIN Q8. Nothing here depends
+// its covariance P. x: the inputs, within 2047 (one of an edge count's within
+// 8188: tc_fam::px_in()); GAIN Q8. Nothing here depends
 // on the values being in bounds but how well the row learns: every sum of 32
 // bits wraps alike
 template <int N>

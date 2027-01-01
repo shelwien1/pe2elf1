@@ -632,7 +632,9 @@ struct jv_fam {
   }
   // (version 153) the counters' start (ptab.inc), where there is one, in the
   // tables, as the first plane that may take them opens (an archive of no
-  // JPEG image never makes their pages)
+  // JPEG image never makes their pages). Its count is taken as the cell's own,
+  // which has 1 before the first update: one update's less weight than
+  // tc_fam's start of that count (one more here: the same within 0.002 %)
   PriorRef<u16> ck;
   bool laid;
   void lay() {

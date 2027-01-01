@@ -212,12 +212,16 @@ struct PriorCells {
   Sum* s;    // the pass's
   Buf<u16> cur;
   bool on;
+  // (r, prior.inc's start, is kept where it is of these tables, n counters,
+  // and plain does not ask for none: whether it is of them)
   template <class T>
-  void Init(const char* nm, PriorRef<T> r, sz n) {
+  bool Init(const char* nm, PriorRef<T> r, sz n, bool plain) {
     memset((void*)this, 0, sizeof *this);
     snprintf(name, sizeof name, "%s", nm), cells = n;
-    on = r.p != nullptr;
-    for (sz i = 0; i < r.n; i++) cur.push_back((u16)r.p[i]);
+    const bool ok = !r.p || !n || (r.n >= 2 && ((sz)r.p[0] | (sz)r.p[1] << 16) == n / 16);
+    on = r.p && ok && !plain;
+    for (sz i = 0; on && i < r.n; i++) cur.push_back((u16)r.p[i]);
+    return ok;
   }
   void drop() {
     if (s) tc_unmap(s, cells * sizeof(Sum)), s = nullptr;

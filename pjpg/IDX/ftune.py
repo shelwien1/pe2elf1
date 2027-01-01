@@ -25,7 +25,10 @@ With $FTUNE_LEARN, another such directory, of other images, each trial first
 learns the family's counters' start of its dumps (famtune's "--"), which a
 flip of a context changes, and codes DUMPDIR's from it; a trial is then one
 process, J flips are tried at once, each in a copy, the best of them kept and
-the others that gain tried again on it, and the families take turns.
+the others that gain tried again on it, and the families take turns.  Without
+it a flip that changes a table's size loses the counters' start that the rest
+have, and so nearly always loses: tune contexts with it, or with FT_PLAIN=1,
+where every trial codes from the plain start.
 """
 import errno, glob, os, random, re, shutil, subprocess, sys, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -176,7 +179,8 @@ def tune(fam):
     start = best = measure()
     if not start < float('inf') or start < 1.0:
         say('%s: %.1f bytes in its dumps: left as it is' % (fam, start))
-        os.remove(mine)
+        for n in [mine] + glob.glob(mine + '.[0-9]*'):
+            os.remove(n)
         return fam, None, None
     say('%s: %d patterns, %d bits, %.1f bytes' % (fam, len(fams[fam]), sum(pats[k][1] for k in fams[fam]), best))
     for p in range(passes):
