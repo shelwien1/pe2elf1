@@ -1017,6 +1017,15 @@ struct JModel : Model<f_DEC, LV> {
   // rows, so on an image that repeats them it would seem far better and then
   // code the rest unlearnt; of a damaged file with an image twice, 1 % lost)
   signed char vdec_[4][3];
+  // version 154: whether the state starts again from the trained start at
+  // its next part (state_open()); the blocks of the parts coded since it
+  // last did (code_planes()); and, compressing (rs_pick()), those of them
+  // that took the kept part as context, those that are pages, and the last
+  // part's luma
+  bool rs_;
+  u64 rsn_, rsc_, rsp_;
+  int rsw_, rsh_;
+  i32 rsq_[64];
   // version 17: each plane index's planes of a sequence coded in both sets
   // (at most kVsN), and whether the part takes the kept part's blocks as
   // context (tmp_open(): the frame after the one before)
@@ -1663,21 +1672,15 @@ struct JModel : Model<f_DEC, LV> {
     memset(kbf_, 0, sizeof kbf_), kbr_ = nullptr;
     memset(epf_, 0, sizeof epf_), ep_cur_ = false;
     memset(vhf_, 0, sizeof vhf_);
-    for (int i = 0; i < 3 * 2 * 8; i++)
-      for (int j = 0; j < 8; j++) edge_err[i][j] = 256;
-    for (int i = 0; i < 2; i++)
-      for (int j = 0; j < 6; j++) dc_err[i][j] = 256;
-    for (int i = 0; i < 2; i++)
-      for (int j = 0; j < 8; j++) dc_err8[i][j] = 256;
-    memset(gcfl, 0, sizeof gcfl);
-    nblocks = 0;
+    errs_init();
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
-    memset(vdec_, -1, sizeof vdec_);
-    memset(vsq_, 0, sizeof vsq_);
+    vdec_init();
+    rs_ = false, rsn_ = rsc_ = rsp_ = 0, rsw_ = rsh_ = 0;
+    memset(rsq_, 0, sizeof rsq_);
     tcon_ = false;
     tm_sq = true, tn_on = tn_pk = false, ji_prec = 8;
     npl = 0;
@@ -1707,6 +1710,20 @@ struct JModel : Model<f_DEC, LV> {
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
     sc_on = false, ks_on = false, ks_hint_on = false;
   }
+  // what a state learns beside its families and its fits, as it starts: the
+  // predictions' errors, the scales from luma, and the count of its blocks
+  // (its rates')
+  void errs_init() {
+    for (int i = 0; i < 3 * 2 * 8; i++)
+      for (int j = 0; j < 8; j++) edge_err[i][j] = 256;
+    for (int i = 0; i < 2; i++)
+      for (int j = 0; j < 6; j++) dc_err[i][j] = 256;
+    for (int i = 0; i < 2; i++)
+      for (int j = 0; j < 8; j++) dc_err8[i][j] = 256;
+    memset(gcfl, 0, sizeof gcfl);
+    nblocks = 0;
+  }
+  void vdec_init() { memset(vdec_, -1, sizeof vdec_), memset(vsq_, 0, sizeof vsq_); }
   void tm_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n, fits_dec(0));
     for (int i = 0; i < 2 * 2 * 8; i++) {
@@ -3515,6 +3532,74 @@ struct JModel : Model<f_DEC, LV> {
   }
 
   // --- the part's planes
+  // version 154: the state as it started, from the trained start: an image
+  // that is none of those before it learns less from what they taught the
+  // state than it loses by it. What the kept part's use as context has
+  // learnt (the fits', tls to tdls, and its curves') stays; the value sets
+  // the components' first trials chose too, where they chose no other than
+  // ac, ed and dc (else each tries again: the other set's tables are gone)
+  void state_new() {
+    rs_ = false;
+    if (!fits_on) return;
+    this->restart(), capb = 0;
+    errs_init();
+    bool other = false;
+    for (int c = 0; c < 4; c++)
+      for (int k = 0; k < 3; k++) other |= vdec_[c][k] > 0;
+    if (other) vdec_init();
+    vlr_ = 0, memset(vhq_, 0, sizeof vhq_);
+    if (npl) vh_open();
+    fits_init();
+  }
+  // (this part's other states', and those of the ones below it: at the next
+  // part of theirs)
+  void rs_mark() {
+    JModel* const s[5] = {cw_, cr_, bw_, bx_[0], bx_[1]};
+    for (JModel* m : s)
+      if (m) m->rs_ = true, m->rs_mark();
+  }
+  // compressing: whether the part, no tile or strip that goes on another's
+  // and no frame of the one before's (code_planes()), starts the state
+  // again. Where it is a photograph, no page (rs_page()), and takes no kept
+  // part's pixels (sc_on), or is a quarter of the part before or less, a
+  // thumbnail. Not after pages of half the blocks since the last start or
+  // more, nor parts that took a kept part's pixels of a quarter (where there
+  // are kRsMin or more, not a thumbnail's alone): what those have taught is
+  // worth more to the next of their kind than the trained start, unrelated
+  // photographs', and the next may come after this one.
+  // Nor one of the steps and the size (or that turned) of the one before:
+  // a source's series (a game's frames, a map's tiles), whose images learn
+  // from one another. Nor where the blocks since the last start and its
+  // own are under kRsMin (a start's time is about that of 250 blocks)
+  static constexpr u64 kRsMin = 8192;
+  bool rs_pick(bool page) const {
+    const JPlane& P = pl[0];
+    const u64 nl = (u64)P.w * (u64)P.h, n0 = (u64)rsw_ * (u64)rsh_;
+    if (prior_train || page || rsn_ + img_total_ < kRsMin || (rsn_ >= kRsMin && (4 * rsc_ >= rsn_ || 2 * rsp_ >= rsn_))) return false;
+    if (sc_on && 4 * nl > n0) return false;
+    const bool sz = (P.w == rsw_ && P.h == rsh_) || (P.w == rsh_ && P.h == rsw_);
+    return !sz || memcmp(rsq_, P.q, sizeof rsq_);
+  }
+  // compressing: whether the part is a page or a window drawn, its luma's
+  // blocks a third or more (kRsMode thousandths) of one brightness, its
+  // paper's or background's: within 8 of the 256 levels (of photographs,
+  // the median 0.11 to 0.17; of scanned pages 0.64 to 0.67, screenshots
+  // 0.54 to 0.89). Of at most 2^14 of its blocks
+  static constexpr int kRsMode = 333;
+  bool rs_page(int prec) const {
+    const JPlane& P = pl[0];
+    const u64 nl = (u64)P.w * (u64)P.h, st = nl / (1 << 14) + 1;
+    u32 h[256] = {};
+    u64 n = 0;
+    const int sh = 3 + q_max(prec - 8, 0);
+    for (u64 i = 0; i < nl; i += st, n++) h[q_clamp<i64>(((i64)P.coef[i * 64] * P.q[0] >> sh) + 128, 0, 255)]++;
+    u64 s = 0, m = 0;
+    for (int i = 0; i < 256; i++) {
+      s += h[i], s -= i >= 8 ? h[i - 8] : 0;
+      m = q_max(m, s);
+    }
+    return m * 1000 >= n * kRsMode;
+  }
   // a state's part of a part of total blocks (planes_open(); version 77,
   // the chroma planes' state's too): its fits, its tables' rows, their pages
   void state_open(u64 total, u64 all = 0) {
@@ -3523,6 +3608,7 @@ struct JModel : Model<f_DEC, LV> {
     // from the table's: those the small part left weigh as much as a large
     // part's first blocks would, a small image's before a photograph 1.5 %
     // of it; PLAN.md section 16)
+    if (rs_) state_new();
     if (fits_on && total >= 16 * fits_prev) {
       for (auto& f : ls) f.reprime(1 << 11);
       for (auto& f : els) f.reprime(1 << 10);
@@ -6031,6 +6117,22 @@ struct JModel : Model<f_DEC, LV> {
         nblocks += (u64)pl[c].w * pl[c].h;
       }
     }
+    // version 154: where the state has coded a part since its start, a part
+    // that is no kept part's frame and goes on no other (stitch_open()), the flag
+    // (kCtlRs) whether the state starts again (state_new(); the chroma
+    // states' and the bands' as they next code). The compressor's: rs_pick()
+    const bool page = ENC && !same && rs_page(ji.prec);
+    if (!same && rsn_ && !tcon_ && !pl[0].top && !pl[0].lft) {
+      const i64 t = this->ctl(kCtlRs, ENC && rs_pick(page));
+      if (t < 0 || t > 1) err_raise("corrupt stream: a part's start flag %lld", (long long)t);
+      if (t) {
+        rsn_ = rsc_ = rsp_ = 0;
+        state_new(), rs_mark();
+        state_caps(split_ ? img_luma_ : img_total_, split_ ? img_total_ : 0);
+      }
+    }
+    if (!same) rsn_ += img_total_;
+    if (ENC && !same) rsc_ += sc_on || tcon_ ? img_total_ : 0, rsp_ += page ? img_total_ : 0, rsw_ = pl[0].w, rsh_ = pl[0].h, memcpy(rsq_, pl[0].q, sizeof rsq_);
     // version 83: each plane's flag (kCtlVh), whether its values take the
     // exact values' histograms (vh_). The compressor's: a plane whose values
     // show an earlier quantization's lattice (vh_score() kVhLattice or more,

@@ -97,11 +97,12 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // rectangle of it, JModel::ks_open(); kCtlChunk, version 114: the lengths of an HTTP text's
 // chunks, less 1, PjCoro::tx_head(); kCtlRefT, version 114: whether the earlier image a
 // kPartRef part takes is one in a text, PjCoro::ref_find(); kCtlEp, version 135: whether a
-// plane's edges are coded place by place, JModel::code_planes())
+// plane's edges are coded place by place, JModel::code_planes(); kCtlRs, version 154: whether a
+// part is coded from the trained start again, JModel::code_planes())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlLlMap, kCtlLlMapG, kCtlRefG, kCtlRefL, kCtlRefS, kCtlKss, kCtlChunk, kCtlRefT, kCtlEp, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlLlMap, kCtlLlMapG, kCtlRefG, kCtlRefL, kCtlRefS, kCtlKss, kCtlChunk, kCtlRefT, kCtlEp, kCtlRs, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps; kPartRef, version 110: the JPEG part
@@ -359,6 +360,8 @@ struct Model : tc_rc<f_DEC> {
     primed_ = primed;
 #define H_MAP(F)                                                                       \
   if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
+  H_START(F)
+#define H_START(F)                                                                     \
   f_##F.wire(t_##F, rco_);                                                             \
   if (primed_) {                                                                       \
     f_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                                \
@@ -371,6 +374,8 @@ struct Model : tc_rc<f_DEC> {
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
+  H_VSTART(F)
+#define H_VSTART(F)                                                                  \
   if (primed_) {                                                                     \
     v_##F.prime(start_of(kFam_##F, prior_ref(jp_##F)));                              \
     if (ENC && prior_train) {                                                        \
@@ -385,6 +390,36 @@ struct Model : tc_rc<f_DEC> {
   if (ENC && prior_train) v_##F.learn(prior_train->jp + kFam_##F, prior_train->ja + kFam_##F, prior_train->jc + kFam_##F);
     PJ_VMAIN(H_VMAP)
   }
+  // (version 154) the families that code coefficients as start() made them:
+  // nz and ne, and ac, ed and dc, in place where they can be (jv_fam::
+  // again()), else mapped anew; the other value set's tables given back,
+  // for valt_map() (JModel::state_new())
+  void restart() {
+#define H_RST(F)                                              \
+  f_##F.Quit(), f_##F.Init();                                 \
+  LV::F::quit(t_##F), memset((void*)t_##F, 0, sizeof *t_##F); \
+  LV::F::init(t_##F);                                         \
+  H_START(F)
+    H_RST(nz)
+    H_RST(ne)
+#undef H_RST
+#undef H_START
+#define H_VRST(F)                                                   \
+  if (!primed_ || (ENC && prior_train) || !v_##F.again()) {         \
+    v_##F.Quit(), LV::F::quit(t_##F), tc_untable(t_##F);            \
+    v_##F.Init();                                                   \
+    H_VMAP(F)                                                       \
+  } else {                                                          \
+    H_VSTART(F)                                                     \
+  }
+    PJ_VMAIN(H_VRST)
+#undef H_VRST
+#define H_VBACK(F) \
+  if (t_##F) v_##F.Quit(), LV::F::quit(t_##F), tc_untable(t_##F), t_##F = nullptr, v_##F.Init();
+    PJ_VALT(H_VBACK)
+#undef H_VBACK
+    vhuge_ = false, vtook_ = 0;
+  }
   // the other value sets' tables, mapped (once) as a plane first runs its
   // trial: an archive of small images never takes their memory
   void valt_map() {
@@ -398,6 +433,7 @@ struct Model : tc_rc<f_DEC> {
     if (t_ls) return;
     PJ_VLL(H_VMAP)
 #undef H_VMAP
+#undef H_VSTART
 #define H_HUGE(F) v_##F.unpack(), tc_huge(t_##F);
     if (vhuge_) PJ_VLL(H_HUGE)
 #undef H_HUGE

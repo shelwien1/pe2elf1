@@ -768,6 +768,33 @@ struct jv_fam {
       if (A[i].t) A[i].Quit();
     if (dirm) tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
+  // (version 154) the family as wire() left it, its mixers and APMs aside,
+  // which prime_w() and prime_apm() write whole: each table's rows zeros
+  // again in place (of a packed one the rows handed out, and its
+  // directory), for a new mapping's pages take longer to make than these
+  // to clear. False, nothing done, where a packed table's rows lie where
+  // their contexts put them (unpack(), spill())
+  bool again() {
+    u32 pk = 0;
+    for (int i = 0; i < 16; i++) pk |= (u32)(C::kc[i] >= kPackMin) << i;
+    if (pkm != pk) return false;
+    for (int i = 0; i < 16; i++) {
+      const bool p = pk >> i & 1;
+      memset(tab[i], 0, (p ? (sz)nsl[i] : C::kc[i]) * 16 * sizeof(u32));
+      if (p) memset(dir[i], 0, C::kc[i] * sizeof(u16)), nsl[i] = 0;
+      hb[i] = (u8)C::hc[i];
+    }
+    memset(C::Z(t), 0, (sz)C::kZ * 24 * 16 * sizeof(u32));
+    mem_free(WH), WH = nullptr, mvh = false;
+    zon = false;
+    for (int i = 0; i < JV_NIN; i++) x[i] = 0;
+    for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
+    for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
+#ifdef PJPG_DUMP
+    dump_.Quit(), dump_.Init(ENC ? C::name() : nullptr);
+#endif
+    return true;
+  }
   static i32* mixer(sz rows, int n, i32 init) {
     i32* w = (i32*)mem_alloc(rows * n * sizeof(i32));
     for (sz i = 0; i < rows * n; i++) w[i] = init;
