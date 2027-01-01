@@ -1482,8 +1482,11 @@ the epochs that are printed or may stop the training:
   threads: 11.4 s an epoch before, 2.2 s now, 2.2 s for the host's code on two
   threads. The losses are the host's but for the rounding, and the archives as
   large. One program does steps of any number of lanes, so it is built during
-  the search (4 to 7 s on Intel's runtime; `-K` keeps it).
-  `GSTT2_CL_CPUK=0` runs the GPUs' kernels there.
+  the search (4 to 7 s on Intel's runtime; `-K` keeps it). It is built with
+  `-cl-denorms-are-zero`: a CPU computes denormals, which gradients through
+  closed gates become, up to 170 times as slowly (18% of the windows' time on a
+  file of long runs). Where it does not build, the GPUs' kernels train;
+  `GSTT2_CL_CPUK=0` runs them there as a test.
 - **Determinism.** Each segment's sums run in a fixed order whatever else
   is in its batch, so a device gives the same model on every run and for
   any `-j` or LB. That model is not bit-identical to the host's: the summation
@@ -1521,7 +1524,7 @@ the epochs that are printed or may stop the training:
 - **The fault at 1,085 lanes.** Encoding enwik8 with `-S 5373952` lost the
   3090 at the third segment in three runs of three
   (`CL_INVALID_COMMAND_QUEUE`), and once the device was gone the host
-  trained 255 of 273 M windows: 6,500 and 9,275 s instead of 1,850. It was
+  trained 93% of the windows: 6,500 and 9,275 s instead of 1,850. It was
   the first heat at W = 64 of a race inside the context search's sample.
   The kernels' 16-byte loads are inline PTX, which was not marked
   `volatile`, so NVIDIA's compiler was free to load ahead of the test that

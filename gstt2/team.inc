@@ -76,6 +76,7 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
   std::vector<std::shared_ptr<NetClAide>> aides;
   std::vector<char> aided, over;
   std::atomic<bool> helped{false};
+  double alone = 0;                              // the host's speed before that (0: not known)
 
   TrainShare(const std::vector<NetTrainer*>& t, int nd, int th, int v) : Ts(t), N(int(t.size())), threads(th), verbose(v), side(nd+1), win(t.size(), -1), kept(t.size()), aide(t.size()), aided(t.size(), 0), over(t.size(), 0) {
     for( auto& a : aide ) a = nullptr;
@@ -226,6 +227,11 @@ struct TrainShare : std::enable_shared_from_this<TrainShare> {
     over[k] = 1;
     if( TrainAide* a = aide[k].exchange(nullptr) ) a->Quit();
   }
+  // (under mx) a device begins to help: the host's speed is not its own any more
+  void Help() {
+    if( !helped && side[0].tm>=0.5 ) alone = side[0].now;
+    helped = true;
+  }
   // the host's network for another aide: the one with the most left; -1: none
   int Helps() {
     std::lock_guard<std::mutex> l(mx);
@@ -287,12 +293,9 @@ struct ShareWatch : TrainWatch {
     S.in--;
     S.cv.notify_all();
   }
-  void Tick(long launches) override {
+  void Tick(long launches, long steps) override {
     std::lock_guard<std::mutex> l(S.mx);
-    double u = 0;
-    if( S.side[s].groups ) for( int k : v ) u += double(S.side[s].it[k].load(std::memory_order_relaxed))*S.Ts[k]->nb;
-    else u = double(launches);
-    if( first ) S.Measure(s, u, 1, wall());
+    if( first ) S.Measure(s, S.side[s].groups ? double(steps)*S.Ts[v[0]]->nb : double(launches), 1, wall());
     S.Decide();
   }
   bool At(int k, long it) override {
@@ -316,7 +319,7 @@ struct AideWatch : TrainWatch {
     S.in--;
     S.cv.notify_all();
   }
-  void Tick(long) override {}
+  void Tick(long, long) override {}
   bool At(int, long) override { return true; }
   void Won(int) override {}
 };
@@ -695,7 +698,7 @@ struct Team {
       S.After(e.side, w.v);
     }
     // a CPU's device: then the host's networks, together with it
-    for( int k = -1; trains && Aids(e) && ClReopen(DEV_TRAIN) && NetClOn() && (k>=0 || (k = S.Helps())>=0); ) {
+    for( int k = -1, last = -1; trains && Aids(e) && ClReopen(DEV_TRAIN) && NetClOn() && (k>=0 || (k = S.Helps())>=0); ) {
       std::shared_ptr<NetClAide> a(new NetClAide);
       AideWatch x(S);
       bool ok = a->Setup(S.side[e.side].T[k].get(), &x, &S.aide[k]);
@@ -703,11 +706,12 @@ struct Team {
         {
           std::lock_guard<std::mutex> l(S.mx);
           if( S.over[k] || !S.open ) ok = false;
-          else { S.aides.push_back(a); S.helped = true; S.aide[k].store(a.get(), std::memory_order_release); }
+          else { S.Help(); S.aides.push_back(a); S.aide[k].store(a.get(), std::memory_order_release); }
         }
         if( !ok ) { a->C.reset(); k = -1; continue; }
         ok = a->Serve();
-        e.helps++;
+        if( k!=last ) e.helps++;                 // (not again for one that it goes on with)
+        last = k;
       }
       a->C.reset();                              // (its buffers; the host may still read the rest)
       if( ok ) k = -1;
@@ -772,11 +776,17 @@ struct Team {
       } else nets++;
       Ts[k]->by = S->side[s].name;
     }
-    if( S->side[0].tm>=0.5 && !S->helped ) net = S->side[0].now;
     {
-      // (one that failed has to show its speed again)
       std::lock_guard<std::mutex> l(S->mx);
-      for( auto& e : dev ) { const TrainShare::Side& s = S->side[e->side]; if( s.failed ) e->net = 0; else if( s.tm>=0.5 ) e->net = s.now; }
+      if( !S->helped && S->side[0].tm>=0.5 ) net = S->side[0].now;
+      if( S->helped && S->alone>0 ) net = S->alone;
+      // (one that failed has to show its speed again, and so has one that
+      // was not open yet, and is timed by something else from now on)
+      for( auto& e : dev ) {
+        const TrainShare::Side& s = S->side[e->side];
+        if( s.failed || s.groups!=Aids(*e) ) e->net = 0;
+        else if( s.tm>=0.5 ) e->net = s.now;
+      }
     }
     if( rest.empty() ) return;
     say("gstt2: opencl: training on the host instead\n");

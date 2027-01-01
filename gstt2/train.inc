@@ -211,7 +211,6 @@ struct AideSplit {
   std::vector<std::vector<double>> s;            // their steps' times
   int round = 0, k = 0, i = 0;
   double next = 0, gap = 1;                      // the next trial's time
-  long all = 0, own = 0;                         // the groups of its steps, and of these the aide's
   static double Low(std::vector<double> v) { const size_t q = v.size()/3; std::nth_element(v.begin(), v.begin()+q, v.end()); return v[q]; }
   void Try(int a, int b) {
     c.clear();
@@ -266,7 +265,7 @@ struct NetTrainer {
   std::string by;                             // who trained it, where there are several
   double give_up = 0;                         // stop when model + data stays above this (bytes; 0: never)
   bool gave_up = false;
-  long wins = 0;                              // windows trained by the last training loop
+  long wins = 0;                              // steps of the last training loop
   double dev_eval[2] = {-1, -1};              // the training loop's data bytes of the last weights and their average (-1: none)
   std::string* log = 0;                       // -v's lines go here (0: to stderr)
 
@@ -1147,18 +1146,23 @@ struct NetTrainer {
     const int* xoff = 0;
     AideSplit split;
     double ts = 0;                              // the step's begin
+    long given = 0;                             // the lane groups' windows that aides did
   } hr;
+  // the lane groups' windows of the last training loop, and a device's of them
+  long Windows() const { return wins/ns*ng; }
+  long DevWindows() const { return on_device ? Windows() : hr.given; }
   // -v: what a device did of the host's steps
   std::string Shared() const {
-    if( !hr.split.own ) return "";
+    if( on_device || !hr.given ) return "";
     char b[80];
-    snprintf(b, sizeof(b), ", a device did %.0f%% of its lane groups", 100.0*double(hr.split.own)/double(std::max(1L, long(hr.tot)*nb)));
+    snprintf(b, sizeof(b), ", a device did %.0f%% of its lane groups", 100.0*double(hr.given)/double(std::max(1L, Windows())));
     return b;
   }
   // the windows of the groups up to g1 are through; false: but not the
   // aide's, which failed (the host does them, from hr.j0 on)
   bool AideIn(int g1) {
-    if( hr.x0>=g1 || hr.x->Wait(*this) ) return true;
+    if( hr.x0>=g1 ) return true;
+    if( hr.x->Wait(*this) ) { if( !hr.ev ) hr.given += g1-hr.x0; return true; }
     hr.j0 = hr.x0; hr.x0 = 1<<30; hr.x = 0;
     return false;
   }
@@ -1191,7 +1195,6 @@ struct NetTrainer {
     hr.upd = false;
     hr.j0 = hr.g0; hr.x0 = 1<<30;
     const int m = hr.g1-hr.g0, n = x ? (hr.split.n*m+nb/2)/nb : 0;
-    if( x ) { hr.split.all += m; hr.split.own += n; }
     if( !n ) return m;
     hr.x0 = hr.g1-n;
     x->Go(*this, hr.w, hr.x0, n);
@@ -1296,7 +1299,7 @@ struct TrainWatch {
   virtual ~TrainWatch() {}
   virtual bool Enter() = 0;                      // its kernels are there, and it reads the segments from now on; false: too late
   virtual void Exit() = 0;                       // it does not any more
-  virtual void Tick(long launches) = 0;          // steps of the batch that the device has done
+  virtual void Tick(long launches, long steps) = 0;   // what the device has done: launches, the slots' steps in them
   virtual bool At(int k, long it) = 0;           // slot k is at step it; false: another one trains it
   virtual void Won(int k) = 0;                   // it is trained
 };

@@ -954,8 +954,7 @@ static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& poo
     const double t1 = wall();
     const double nest = T.Finish(t0);
     g_st.train_s += wall()-t1;
-    g_st.windows += T.wins*T.ng;
-    if( T.on_device ) g_st.dev_windows += T.wins*T.ng;
+    g_st.windows += T.Windows(); g_st.dev_windows += T.DevWindows();
     const double est = j.est;
     const uint csize = j.cfg.csize;
     if( O.verbose && T.gave_up ) j.Say("  network: no gain over the bank, stopped after %.1fs\n", T.train_s);

@@ -792,7 +792,7 @@ struct NetClBatch {
   };
   std::vector<Slot> sl;
   cl_kernel kq = 0, kst = 0, kfb = 0, kwg = 0, kgm = 0, kup = 0, kstep = 0, kev = 0, kmk = 0;
-  const bool cpu;                                // net_cpu.inc's kernels: kcw, kcs, and their buffers
+  bool cpu;                                      // net_cpu.inc's kernels: kcw, kcs, and their buffers
   cl_kernel kcw = 0, kcs = 0;
   cl_mem GG = 0, SCR = 0;
   // for the host's aide: Q, HS, GG and LOSS in memory shared with the host
@@ -809,7 +809,7 @@ struct NetClBatch {
 
   NetClBatch(const std::vector<NetTrainer*>& t, OclDev& d) : Ts(t), D(d), cpu(Cpu(d)) {}
   // a CPU's device (GSTT2_CL_CPUK=0: with the GPUs' kernels, as a test)
-  static bool Cpu(const OclDev& D) { const char* e = getenv("GSTT2_CL_CPUK"); return !(D.type&CL_DEVICE_TYPE_GPU) && !(e && !atoi(e)); }
+  static bool Cpu(const OclDev& D) { const char* e = getenv("GSTT2_CL_CPUK"); return (D.type&CL_DEVICE_TYPE_CPU) && !(e && !atoi(e)); }
   // net_cpu.inc's blocks for the device's registers: rows of a product at
   // once, rows and columns of a gradient tile
   static void Blocks(const OclDev& D, int& mr, int& op, int& oq) { if( D.vf>=16 ) { mr = 8; op = oq = 4; } else { mr = 6; op = 2; oq = 3; } }
@@ -895,6 +895,9 @@ struct NetClBatch {
   static std::string Options(const OclDev& D, int h, int e, int T, int LB, int NLP, int MS, int NPS, int LP = 1) {
     return "-cl-std=CL1.2 -DH="+std::to_string(h)+" -DE="+std::to_string(e)+" -DT="+std::to_string(T)+
            " -DLB="+std::to_string(LB)+" -DLP="+std::to_string(LP)+" -DNLP="+std::to_string(NLP)+" -DMS="+std::to_string(MS)+" -DNPS="+std::to_string(NPS)+
+           // a CPU's runtime computes denormals in full by default, up to 170 times as
+           // slow as other numbers; gradients through closed gates are some
+           ((D.type&CL_DEVICE_TYPE_CPU) ? " -cl-denorms-are-zero" : "")+
            " -DQLIM="+std::to_string(int(NET_QLIM))+" -DBV="+((D.type&CL_DEVICE_TYPE_GPU) || getenv("GSTT2_CL_BV") ? "4" : "1")+
            " -DUNR="+std::to_string(getenv("GSTT2_CL_UNR") ? atoi(getenv("GSTT2_CL_UNR")) : LP>1 ? 8 : LB>1 ? 4 : 0);
   }
@@ -903,7 +906,7 @@ struct NetClBatch {
     int mr, op, oq;
     Blocks(D, mr, op, oq);
     return D.Program(std::string(kNetClSrc)+kNetCpuSrc, Options(D, h, e, T, 1, 16, MaxSlots(D), MaxWeights(h, e))+
-                     " -DMR="+std::to_string(mr)+" -DOP="+std::to_string(op)+" -DOQ="+std::to_string(oq), false, "net-cpu");
+                     " -DMR="+std::to_string(mr)+" -DOP="+std::to_string(op)+" -DOQ="+std::to_string(oq), true, "net-cpu");
   }
   // the segments trained at once by default: a CPU's compute unit takes a lane
   // group, a GPU's some work-groups
@@ -942,7 +945,10 @@ struct NetClBatch {
     if( cpu ) {
       pr = CpuProgram(D, h, e, o.T);
       if( pr && o.verbose && !Ts.empty() ) say("opencl: %d segment(s) trained at once, %d lane groups of 16 a step\n", S, nb);
-      return pr;
+      if( pr || share || !D.ok ) return pr;
+      // (an old compiler: the GPUs' kernels do it too, if slowly)
+      cpu = false;
+      if( o.verbose && !Ts.empty() ) say("opencl: the kernels for a CPU do not build on this device, those for GPUs are used\n");
     }
     for( ;; ) {
       pr = D.Program(kNetClSrc, Options(D, h, e, o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
@@ -1209,7 +1215,7 @@ struct NetClBatch {
         D.Finish();
         pace.Did(uint(bs));
         if( !D.ok ) return false;
-        watch->Tick(bs+1);
+        watch->Tick(bs+1, long(units));
         for( int k = 0; k<S; k++ ) if( !sl[k].done && !watch->At(k, sl[k].it) ) sl[k].done = true;
       }
     }
