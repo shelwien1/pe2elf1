@@ -582,10 +582,13 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // IDX/l3v/*.idx), with other shares in the output; ls's start trained too,
 // and the other sets' as the main set's. Photographs 0.11 % smaller,
 // lossless and drawn images 0.2 %.
+// 155: the start learnt also of photographs saved twice, as photo sites
+// serve them, at full and at web sizes, and with it the histogram's input's
+// weights (Model's jv_fam::prime()). Such photographs 0.15 to 0.3 % smaller.
 // The decompressor reads its own version alone: an older archive needs the
 // pjpg that wrote it (from version 100 to 151 each read those before it,
 // from 100 on).
-const u8 kVersion = 154;
+const u8 kVersion = 155;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name

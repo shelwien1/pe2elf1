@@ -351,6 +351,30 @@ One file, of 160 pixels, is a byte larger, every other smaller. It takes 0.5 to 
 2 to 15 MB more memory (the 2.3 MB photograph 150 MB), and the program is 44 KB smaller: the
 SSEs' start is stored for the points that an image moved alone.
 
+Version 155 learns the start also from photographs as photo sites serve them: decoded, perhaps
+scaled, and saved again as progressive JPEG (28 of their own size, 40 of 160 to 800 pixels, 16 saved
+twice by another encoder, beside the 77 images before). Where a photograph was saved twice without
+scaling, its values have gaps; the mixers' weight for the input that knows of them starts trained
+too (`PLAN.md` section 16). It is a trade: every one of those gets smaller, most
+others a little larger. None of these files was learnt from:
+
+| | Files | Input | Version 154 | Version 155 | Size |
+|---|---:|---:|---:|---:|---:|
+| photographs of a photo site, as large as they came to it | 25 | 10,643,908 | 6,283,765 | 6,270,679 | -0.21 % |
+| scaled by the site, 1200 to 2000 pixels wide | 6 | 1,631,245 | 1,256,934 | 1,256,856 | -0.01 % |
+| 160 to 800 pixels | 20 | 406,838 | 282,915 | 282,990 | +0.03 % |
+| other photographs, saved once or of unknown history | 28 | 3,832,200 | 2,807,531 | 2,808,335 | +0.03 % |
+| photographs 480 pixels wide | 10 | 450,555 | 326,922 | 327,127 | +0.06 % |
+| 320 pixels | 10 | 184,017 | 129,870 | 130,020 | +0.12 % |
+| 160 pixels | 10 | 49,516 | 32,184 | 32,230 | +0.14 % |
+| lossless JPEG | 16 | 4,088,061 | 2,472,903 | 2,472,959 | +0.00 % |
+| screenshots of code, text, a chart | 6 | 1,538,509 | 578,695 | 577,804 | -0.15 % |
+| ten photographs at three sizes each | 10 | 757,760 | 387,876 | 387,740 | -0.04 % |
+| clips of 20 frames (panning, still, of two qualities) | 15 | 3,445,226 | 1,461,041 | 1,461,401 | +0.02 % |
+
+Every photograph of the first row is smaller, by up to 1 %. The time is the same within 1.5 %, the
+memory 1 to 2 MB more, and the program 0.48 MB larger: more counters have a start.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -2348,7 +2372,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x9A 0x03                       magic, format version 154, level 3 (0x43 with -r;
+"PJPG" 0x9B 0x03                       magic, format version 155, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the archive ends with the trials' choices:
                                        below; version 117)
@@ -2815,11 +2839,12 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 154 alone: it names another archive's version and stops. An
+`pjpg d` reads archives of version 155 alone: it names another archive's version and stops. An
 older archive is read by the pjpg of an older commit:
 
 | Archive's version | pjpg of commit |
 |---|---|
+| 154 | c5e1ed9f |
 | 153 | 7dbe24f2 |
 | 152 | e0890117 |
 | 151 | e4fb00d1 (as imported into this branch, before version 152) |

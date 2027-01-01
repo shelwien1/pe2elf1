@@ -764,9 +764,10 @@ struct jv_fam {
   }
   // the SSEs' rows: a0's and a1's contexts' 16 each, the third's 32 x 16
   static constexpr sz sse_rows(int k) { return (sz)(k == 0 ? C::kS0 : k == 1 ? C::kS1 : 32) * 16; }
-  // (version 83) the histogram's input's weights at the start, in the four
-  // first mixers: 0 (its input at the start is noise: 8192, the other
-  // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0);
+  // (version 83) the histogram's input's weights at the plain start (from
+  // version 155 prime() sets learnt ones), in the four first mixers: 0 (its
+  // input at the start is noise: 8192, the other inputs' start, took
+  // 0.003 % more of 52 files; 2048 as much as 0);
   // (version 86) the match model's, JV_WM (twice the other inputs' start:
   // 4096 took 0.1 % more of eight images whose blocks repeat, 8192 as
   // much); (version 142) the prefix counters' too (8192 took 0.02 % more
@@ -799,11 +800,12 @@ struct jv_fam {
     for (int i = 0; i < 4 && HZX; i++)
       for (sz k = 0; k < mix_rows(i); k++, z += 4) memcpy(z, W[i] + k * JV_NIN + JV_NX, 4 * sizeof(i32));
     hzero();
+    // (version 155) and x[JV_NH]'s, learnt of the planes with a histogram
+    for (int i = 0; i < 4; q += mix_rows(i++))
+      for (sz k = 0; k < mix_rows(i); k++) W[i][k * JV_NIN + JV_NH] = q[k] * 256;
     whsnap();
   }
-  static constexpr sz prior_n() {
-    return (mix_rows(0) + mix_rows(1) + mix_rows(2) + mix_rows(3)) * JV_NIN + mix_rows(4) * 8;
-  }
+  static constexpr sz prior_n() { return zrows() * (JV_NIN + 1) + mix_rows(4) * 8; }
   static constexpr sz prior_cn() { return 16 * (kCs + kCf); }
   // (version 92) the SSEs' trained start: prior.inc's ja_FAM, the points
   // that an image moved (points_each()); or (pjpg p) every point's two
@@ -840,21 +842,38 @@ struct jv_fam {
   }
   NOINLINE void told(bool end) {
     constexpr bool TM = jv_full<typename C::V>::tm;
+    // (the histogram's input's weights, where the last plane had one; of
+    // those of a plane with the predictions in their place nothing is left
+    // that tells what they learnt)
+    Buf<i32> h;
+    Buf<u32> hw;
+    h.Init(), hw.Init();
+    for (int i = 0; i < 4; i++)
+      for (sz k = 0; k < mix_rows(i); k++) {
+        const i16* const p = P[i] + k * JV_NIN * JV_NIN;
+        h.push_back(W[i][k * JV_NIN + JV_NH]);
+        hw.push_back(end && !zon && p[0] ? km_gone(p[km_at<JV_NIN>(JV_NH, JV_NH)], dg[(k & 15) * JV_NIN + JV_NH]) : 0);
+      }
     zmode(true);
     prior_train->g.lock();
     if (end) {
       auto slot = [](sz k) { return k & 15; };
+      for (sz i = 0, o = 0; i < 4 && !ptab->fix && ptab->was.size(); o += mix_rows((int)i++))
+        for (sz k = ptab->first(5 + i, prior_train->kept); k < mix_rows((int)i); k++) ptab->row(5 + i, k, h.p + o + k, hw[o + k]);
       for (int i = 0; i < 4; i++) prior_rows<JV_NIN, KM_Q1>(ptab, pctab, (sz)i, W[i], P[i], dg, 0, slot);
       prior_rows<8, KM_Q2>(ptab, pctab, 4, WF, PF, dgf, 1, slot);
     } else {
-      const PriorSec s[5] = {{mix_rows(0), JV_NIN, 16, TM}, {mix_rows(1), JV_NIN, 16, TM}, {mix_rows(2), JV_NIN, 16, TM}, {mix_rows(3), JV_NIN, 16, false}, {mix_rows(4), 8, 16, TM}};
-      const i32* const w[5] = {W[0], W[1], W[2], W[3], WF};
-      ptab->begin(s, w, 5);
+      PriorSec s[9];
+      const i32* w[9] = {W[0], W[1], W[2], W[3], WF, h.p};
+      for (int i = 0; i < 9; i++) s[i] = {mix_rows(i < 5 ? i : i - 5), i < 4 ? JV_NIN : i < 5 ? 8 : 1, 16, TM && i != 3 && i != 8};
+      for (int i = 6; i < 9; i++) w[i] = w[i - 1] + mix_rows(i - 6);
+      ptab->begin(s, w, 9);
       prior_cov<JV_NIN>(pctab, 16, dg, dgf);
     }
     const sz an[3] = {sse_rows(0) * KS_N, sse_rows(1) * KS_N, sse_rows(2) * KS_N};
     prior_points(patab, A, an, 3, end);
     prior_train->g.unlock();
+    h.Quit(), hw.Quit();
     zmode(false);
   }
 

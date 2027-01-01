@@ -97,6 +97,12 @@ static INLINE bool km_tick(u32& n) {
 // (of the same draw: one in KM_SKIP, others' bits than km_tick()'s)
 enum { KM_SKIP = 4, KM_ELOW = 2048 };
 static INLINE bool km_some(u32 n) { return !(n >> 24 & (KM_SKIP - 1)); }
+// (pjpg p) how much a weight has learnt, 0 to 1024: what is gone of its
+// variance v that started at c
+static INLINE u32 km_gone(i32 v, i32 c) {
+  const i32 g = 1024 - v * 1024 / c;
+  return g < 0 ? 0 : (u32)g;
+}
 // (pjpg p) how much a row has learnt, 0 to 1024: what is gone of its
 // weights' start variances; and the covariance about its start a, told in
 // Q26: its own and what the weights moved by

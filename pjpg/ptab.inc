@@ -7,13 +7,14 @@
 // of a family's decision slots) of n values each. A model state that takes
 // it tells its sections and the values it starts with (begin(): all of a
 // round's start with the same) and, as it ends, the values then of the rows
-// that it moved (row()), each with a weight: how much the row learnt. After
-// the round (next()) a row is the weighted mean over the states that moved
-// it; one that none moved stays. Where a table has no start yet (the plain
-// one's), a row that no round has moved takes, in the upper half of a mixer
-// whose first field is tm (a plane that takes a kept part's blocks), its
-// counterpart's of the lower half, else the mean of the rows of its decision
-// that some round moved; a point's and a covariance's row stay plain.
+// that it moved (row()), each with a weight: how much the row learnt, or
+// (a mixer's, version 155) each of its values did. After the round (next())
+// a value is the weighted mean over the states that moved it; one that none
+// moved stays. Where a table has no start yet (the plain one's), a row that
+// no round has moved takes, in the upper half of a mixer whose first field
+// is tm (a plane that takes a kept part's blocks), its counterpart's of the
+// lower half, else the mean of the rows of its decision that some round
+// moved; a point's and a covariance's row stay plain.
 
 namespace pjpg_fw {
 
@@ -79,7 +80,7 @@ struct PriorTab {
   bool fix;         // it is none, and stays so (prior.inc's nullptr)
   Buf<i32> cur;     // the start of this round's models
   Buf<i32> was;     // and as the first of them took it (the values that prime() sets otherwise are its own)
-  Buf<i64> sum;     // the moved rows' values times their weights, summed, and the weights
+  Buf<i64> sum;     // the moved rows' values times their weights, summed, and the weights, a value each
   Buf<i64> cnt;
   Buf<u8> known;    // the rows that some round moved, or that were in cur at first
   Buf<PriorSec> sec;
@@ -109,22 +110,24 @@ struct PriorTab {
     if (fix || was.size()) return;
     sz n = 0, r = 0;
     for (sz i = 0; i < ns; i++) n += s[i].rows * (sz)s[i].n, r += s[i].rows;
-    if (sec.empty()) sec.append(s, ns), sum.fill(n, 0), cnt.fill(r, 0), known.fill(r, on);
+    if (sec.empty()) sec.append(s, ns), sum.fill(n, 0), cnt.fill(n, 0), known.fill(r, on);
     was.reserve(n);
     for (sz i = 0; i < ns; i++)
       for (sz k = 0; k < s[i].rows * (sz)s[i].n; k++) was.push_back((i32)mean(w[i][k], 1));
   }
   // row k of section i as a state leaves it, its values v and its weight wt
-  // (0: it moved none)
+  // (0: it moved none), or each value's own, wj
   template <class T>
-  void row(sz i, sz k, const T* v, u32 wt) {
+  void row(sz i, sz k, const T* v, u32 wt, const u32* wj = nullptr) {
     if (fix || !was.size() || !wt) return;
-    sz o = 0, r = 0;
-    for (sz j = 0; j < i; j++) o += sec[j].rows * (sz)sec[j].n, r += sec[j].rows;
+    sz o = 0;
+    for (sz j = 0; j < i; j++) o += sec[j].rows * (sz)sec[j].n;
     const sz n = (sz)sec[i].n;
-    i64* const to = sum.p + o + k * n;
-    for (sz j = 0; j < n; j++) to[j] += (i64)v[j] * wt;
-    cnt[r + k] += wt;
+    i64 *const to = sum.p + o + k * n, *const c = cnt.p + o + k * n;
+    for (sz j = 0; j < n; j++) {
+      const u32 w = wj ? wj[j] : wt;
+      to[j] += (i64)v[j] * w, c[j] += w;
+    }
   }
   // the first row of section i that counts where the rows of planes that take
   // kept parts alone do (kept): the upper halves by tm
@@ -179,12 +182,11 @@ struct PriorTab {
     for (const PriorSec& s : sec) {
       const sz n = (sz)s.n, h = s.rows / 2, per = (sz)s.per;
       for (sz k = 0; k < s.rows; k++) {
-        if (!cnt[r + k]) continue;
-        for (sz j = 0; j < n; j++) {
-          i32& v = cur[o + k * n + j];
-          v = (i32)mean(sum[o + k * n + j] + (i64)v * keep * ((i64)1 << sh), cnt[r + k] + keep);
+        for (sz j = o + k * n; j < o + k * n + n; j++) {
+          if (!cnt[j]) continue;
+          cur[j] = (i32)mean(sum[j] + (i64)cur[j] * keep * ((i64)1 << sh), cnt[j] + keep);
+          known[r + k] = 1, on = true;
         }
-        known[r + k] = 1, on = true;
       }
       a.clear(), c.clear(), a.fill(per * n, 0), c.fill(per, 0);
       for (sz k = 0; per && k < s.rows; k++) {
@@ -347,7 +349,9 @@ static void prior_rows(PriorTab* m, PriorTab* c, sz i, const i32* w, const i16* 
     const u32 wt = km_seen<N>(pk, dg + slot(k) * N);
     i32 a[N];
     for (int j = 0; j < N; j++) a[j] = m->was[o + k * N + (sz)j] * (1 << m->sh);
-    m->row(i, k, wk, wt);
+    u32 wj[N];  // (how much of its own variance is gone: none where the image lacks its input)
+    for (int j = 0; j < N; j++) wj[j] = km_gone(pk[km_at<N>(j, j)], dg[slot(k) * N + (sz)j]);
+    m->row(i, k, wk, wt, wj);
     km_moment<N, PQ>(q, pk, wk, a);
     c->row(cs, slot(k), q, wt);
   }
