@@ -101,11 +101,14 @@ struct Trainer {
       memset(si, 0, (g[np] + 2) * sizeof(i32));
       seg_spans(jb, np, nullptr, g, si);
       // (run: how many spans hold the cut before image k of all)
+      // (at most kRunMax images: a long run would be one sample, and one
+      // thread's for the whole round)
+      constexpr size_t kRunMax = 8;
       i64 run = 0;
       size_t k = 0, s = 0;
       for (size_t c = 1; c <= np; c++) {
         for (; k <= g[c] && k < g[np]; k++) run += si[k];
-        if (c < np && g[c] < g[np] && run > 0) continue;
+        if (c < np && g[c] < g[np] && run > 0 && c - s < kRunMax) continue;
         if (c - s > 1) grp.push_back(PjIm{one[s].at, one[c - 1].end});
         s = c;
       }

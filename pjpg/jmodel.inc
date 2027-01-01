@@ -620,12 +620,15 @@ static u64 j_blocks(int n, const JPlane* p) {
   return b;
 }
 
-#ifndef PJ_CAPMIN
-#define PJ_CAPMIN 10
-#endif
-#ifndef PJ_CAPD
-#define PJ_CAPD 0
-#endif
+// the bits that an image of n blocks has its large value tables' contexts
+// hashed to (jv_fam::cap()): 14 at least, for where an image takes more
+// than the one before, the rows learnt in those tables are not found again,
+// and the one before is most often its thumbnail (version 155: 10 until
+// then; of 274 web photographs those with a thumbnail 0.05 to 0.3 % smaller)
+static inline int cap_bits(u64 n) {
+  const int b = 64 - __builtin_clzll(n ? n : 1);
+  return b < 14 ? 14 : b > 16 ? 16 : b;
+}
 // a part continues an earlier one (JModel::stitch_pick()) if the pixels
 // past its edge differ from its own by at most ST_T/4 times as much as its
 // edge's from the next row's, and ST_E/32 more (each)
@@ -3602,7 +3605,7 @@ struct JModel : Model<f_DEC, LV> {
   }
   // a state's part of a part of total blocks (planes_open(); version 77,
   // the chroma planes' state's too): its fits, its tables' rows, their pages
-  void state_open(u64 total, u64 all = 0) {
+  void state_open(u64 total) {
     // (version 60: a part of 16 times the blocks of the one before or more
     // starts the fits' sums again from their weights, as the first part
     // from the table's: those the small part left weigh as much as a large
@@ -3616,21 +3619,15 @@ struct JModel : Model<f_DEC, LV> {
     }
     fits_prev = total;
     if (!fits_on) fits_init();
-    state_caps(total, all);
+    state_caps(total);
   }
-  // its tables' rows for total blocks (at most half of all's, if all), and
-  // their pages (state_open(); code_planes(), a part not split after all)
-  void state_caps(u64 total, u64 all) {
-    auto bits = [](u64 n) {
-      const int b = 64 - __builtin_clzll(n ? n : 1) + PJ_CAPD;
-      return b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
-    };
-    int b = bits(total);
-    // (version 77: a split part's two states, each by its own blocks and
-    // at most half the size the whole part's would take: an 8 MP 4:4:4
-    // photograph's peak 292 MB by their own, 224 so, version 76's 201;
-    // its archive 0.007 % larger)
-    if (all && b > bits(all) - 1) b = q_max(bits(all) - 1, PJ_CAPMIN);
+  // its tables' rows for total blocks, and their pages (state_open();
+  // code_planes(), a part not split after all). (Versions 77 to 154: a
+  // split part's two states at most half the size the whole part's would
+  // take, for their memory; packed since, 2 to 5 MB, and the large images'
+  // archives 0.014 % smaller)
+  void state_caps(u64 total) {
+    const int b = cap_bits(total);
     if (b > capb) {
       capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
       this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
@@ -3652,7 +3649,7 @@ struct JModel : Model<f_DEC, LV> {
     split_ = npl > 1 && cb >= split_min();
     img_luma_ = ji.reached(0);
     img_cb_ = npl > 1 ? ji.reached(1) : 0;
-    state_open(split_ ? img_luma_ : total, split_ ? total : 0);
+    state_open(split_ ? img_luma_ : total);
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
@@ -6128,7 +6125,7 @@ struct JModel : Model<f_DEC, LV> {
       if (t) {
         rsn_ = rsc_ = rsp_ = 0;
         state_new(), rs_mark();
-        state_caps(split_ ? img_luma_ : img_total_, split_ ? img_total_ : 0);
+        state_caps(split_ ? img_luma_ : img_total_);
       }
     }
     if (!same) rsn_ += img_total_;
@@ -6308,7 +6305,7 @@ struct JModel : Model<f_DEC, LV> {
     // split costs little (12 frames of 3000x2000 0.09 % more, 16 frames of
     // 1920x1080 0.05 % less; those seven encodings, none moved, as before)
     // and their decompression takes 12 to 23 % less time
-    if (split_ && tcon_ && !(mv_dx || mv_dy || lm_on)) split_ = false, fits_prev = img_total_, state_caps(img_total_, 0);
+    if (split_ && tcon_ && !(mv_dx || mv_dy || lm_on)) split_ = false, fits_prev = img_total_, state_caps(img_total_);
     // (version 136: a split part's luma alone in bands, split_planes();
     // version 137: a gray part's too)
     int br[4];
@@ -6438,12 +6435,12 @@ struct JModel : Model<f_DEC, LV> {
     }
     err_push(t);
     if (ch) {
-      cw_->state_open(R ? img_cb_ : img_total_ - img_luma_, img_total_);
+      cw_->state_open(R ? img_cb_ : img_total_ - img_luma_);
       cw_->img_from(*this);
       cw_->cw_prec_ = prec, cw_->cw_keep_ = keep, cw_->cw_err_ = 0, cw_->crs_ = R;
     }
     if (R) {
-      R->state_open(img_total_ - img_luma_ - img_cb_, img_total_);
+      R->state_open(img_total_ - img_luma_ - img_cb_);
       R->img_from(*this);
       R->cw_prec_ = prec, R->cw_keep_ = keep, R->cw_err_ = 0, R->crs_ = nullptr;
     }
@@ -6465,7 +6462,7 @@ struct JModel : Model<f_DEC, LV> {
       band_side(p);
       bset = i + 1;
       b->img_total_ = b->img_luma_ = (u64)p.w * (u64)p.h, b->img_cb_ = 0, b->split_ = false;
-      b->state_open(b->img_luma_, img_total_);
+      b->state_open(b->img_luma_);
       b->bw_prec_ = prec, b->bw_keep_ = keep, b->bw_err_ = 0;
     }
     if (nb) {
@@ -6996,11 +6993,11 @@ struct JModel : Model<f_DEC, LV> {
       JPlane& q = pl[c];
       q.h = r0, q.dc_h = q_min(q.dc_h, r0), q.ac_h = q_min(q.ac_h, r0);
     }
-    B->state_open(sp ? B->img_luma_ : B->img_total_, sp ? B->img_total_ : 0);
+    B->state_open(sp ? B->img_luma_ : B->img_total_);
     if (sp)
       for (int b = 0; b < 2; b++) {
         JModel* const W = S[b]->cw_;
-        W->state_open(S[b]->img_total_ - S[b]->img_luma_, S[b]->img_total_);
+        W->state_open(S[b]->img_total_ - S[b]->img_luma_);
         W->img_from(*S[b]);
         W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0, W->crs_ = nullptr;
       }
@@ -8767,8 +8764,7 @@ struct JModel : Model<f_DEC, LV> {
     if (pg_ && pg_->first()) pg_->image(total, ENC ? total : 0);
     if (ENC && pg_) pgo_ = pg_out();
     pg_own_ = true;  // (coded by this state, through the run's coder)
-    int b = 64 - __builtin_clzll(total ? total : 1);
-    b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
+    const int b = cap_bits(total);
     if (b > lcapb) lcapb = b, this->v_ls.cap(b);
     bool one = true;
     for (int i = 1; i < n; i++)

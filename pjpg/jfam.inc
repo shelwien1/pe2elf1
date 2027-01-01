@@ -492,7 +492,16 @@ struct jv_fam {
   // A10's tables take about 23 MB of pages with the directories' instead
   // of 93 (every table packed, 21 MB, but each value's rows looked up in 16
   // directories, not 0 to 15). Where a row lies changes nothing coded
-  static constexpr sz kPackMin = kCsRows + 1;
+  static constexpr sz kPackMin = 5121;
+  // (version 155) the trained start of such a table's rows, each written as
+  // it is placed: csi[i][r] where row r's 16 codes lie in csc (0: a plain
+  // start), cst their cells; of ac's four tables of 6,688 to 12,792
+  // contexts a photograph reaches a part (all written as a state starts: 7
+  // MB more)
+  u32* csi[16];
+  u32* csim;  // (the indices' memory; null: none)
+  const u8* csc;
+  u32 cst[256];
   u16* dir[16];
   u32 nsl[16];
   u16* dirm;
@@ -724,6 +733,8 @@ struct jv_fam {
 #endif
 
   void Init() {
+    csim = nullptr;
+    for (int i = 0; i < 16; i++) csi[i] = nullptr;
     rc = nullptr, t = nullptr;
     dirm = nullptr, dirn = 0, pkm = 0;
     for (int i = 0; i < 4; i++) W[i] = nullptr;
@@ -746,7 +757,7 @@ struct jv_fam {
 #endif
   }
   // at most 2^bits rows of each table of more than kCsRows (a small image
-  // touches fewer pages; those of up to kCsRows have a start by context)
+  // touches fewer cache lines; those of up to kCsRows have a start by context)
   void cap(int bits) {
     TC_DUMP(rec('C', bits));
     for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > Max((sz)1 << bits, kCsRows) ? bits : C::hc[i]);
@@ -767,6 +778,11 @@ struct jv_fam {
     for (int i = 0; i < 3; i++)
       if (A[i].t) A[i].Quit();
     if (dirm) tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
+    cs_drop();
+  }
+  void cs_drop() {
+    mem_free(csim), csim = nullptr;
+    for (int i = 0; i < 16; i++) csi[i] = nullptr;
   }
   // (version 154) the family as wire() left it, its mixers and APMs aside,
   // which prime_w() and prime_apm() write whole: each table's rows zeros
@@ -776,7 +792,7 @@ struct jv_fam {
   // their contexts put them (unpack(), spill())
   bool again() {
     u32 pk = 0;
-    for (int i = 0; i < 16; i++) pk |= (u32)(C::kc[i] >= kPackMin) << i;
+    for (int i = 0; i < 16; i++) pk |= (u32)packed(i) << i;
     if (pkm != pk) return false;
     for (int i = 0; i < 16; i++) {
       const bool p = pk >> i & 1;
@@ -800,12 +816,14 @@ struct jv_fam {
     for (sz i = 0; i < rows * n; i++) w[i] = init;
     return w;
   }
+  // (pjpg p counts a start's rows by their places: saw())
+  static bool packed(int i) { return C::kc[i] >= kPackMin && !(ENC && prior_train && cs_tab(i)); }
   void wire(T* tt, tc_rc<f_DEC>* r) {
     t = tt, rc = r;
     for (int i = 0; i < 16; i++) tab[i] = C::tab(t, i);
     dirn = 0, pkm = 0;
     for (int i = 0; i < 16; i++)
-      if (C::kc[i] >= kPackMin) dirn += C::kc[i] * sizeof(u16), pkm |= 1u << i;
+      if (packed(i)) dirn += C::kc[i] * sizeof(u16), pkm |= 1u << i;
     dirm = pkm ? (u16*)tc_map(dirn, "a value family's rows") : nullptr;
     for (sz i = 0, o = 0; i < 16; i++) {
       dir[i] = pkm >> i & 1 ? dirm + o : nullptr, nsl[i] = 0;
@@ -898,6 +916,15 @@ struct jv_fam {
     int i = -1;
     sz a = 0, e = 0;  // (table i's rows: a to e)
     u32* to = nullptr;
+    const bool fresh = !csim;  // (else again()'s: the indices stand)
+    if (fresh) {
+      sz n = 0;
+      for (int j = 0; j < 16; j++) n += cs_tab(j) && pkm >> j & 1 ? C::kc[j] : 0;
+      if (n) csim = (u32*)mem_alloc(n * sizeof(u32)), memset(csim, 0, n * sizeof(u32));
+      for (sz j = 0, o = 0; j < 16; j++)
+        if (cs_tab((int)j) && pkm >> j & 1) csi[j] = csim + o, o += C::kc[j];
+      csc = (const u8*)p.p;
+    }
     // (the cells of the 256 codes; 0's as they are mapped)
     u32 st[256];
     auto cells = [&st](u32 X) {
@@ -905,6 +932,7 @@ struct jv_fam {
       for (u32 k = 1; k < 256; k++) st[k] = (cs_p16(k) << 16 | cs_seen(k)) ^ X;
     };
     cells(JV_X1);
+    if (csim) memcpy(cst, st, sizeof cst);
     const bool ok = cs_each(p, cs_rows_n(), [&](sz r, const T* c) {
       while (r >= e) {
         do i++;
@@ -912,6 +940,10 @@ struct jv_fam {
         a = e;
         if (i < 16) to = tab[i], e += C::kc[i];
         else to = C::Z(t), e += (sz)C::kZ * 24, cells(JV_X0);
+      }
+      if (i < 16 && csi[i]) {
+        if (fresh) csi[i][r - a] = (u32)(c - p.p);
+        return;
       }
       u32* const q = to + (r - a) * 16;
       for (int k = 0; k < 16; k++) q[k] = st[(u8)c[k]];
@@ -1030,12 +1062,14 @@ struct jv_fam {
   void unpack() {
     if (!dirm) return;
     for (int i = 0; i < 16; i++) unpack1(i);
+    cs_drop();
     tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
   // table i's (its directory left as it is, unread)
   void unpack1(int i) {
     const sz n = nsl[i];
-    if (pkm >> i & 1 && n) {
+    const bool p = pkm >> i & 1;
+    if (p && n) {
       u32* k = (u32*)mem_alloc(n * 16 * sizeof(u32));
       memcpy(k, tab[i], n * 16 * sizeof(u32));
       memset(tab[i], 0, n * 16 * sizeof(u32));
@@ -1043,13 +1077,21 @@ struct jv_fam {
         if (const u32 d = dir[i][r]) memcpy(tab[i] + r * 16, k + (sz)(d - 1) * 16, 16 * sizeof(u32));
       mem_free(k);
     }
+    for (sz r = 0; p && csi[i] && r < C::kc[i]; r++)
+      if (!dir[i][r] && csi[i][r]) cs_row(tab[i] + r * 16, csi[i][r]);
     pkm &= ~(1u << i);
   }
   // row r of table i placed (dir[i][r] + 1), first reached: the next one,
   // or where its context puts it, the table unpacked, once 65,535 are
   INLINE u32 place(int i, u32 r) {
-    if (nsl[i] < 65535) return dir[i][r] = (u16)++nsl[i];
-    return spill(i, r);
+    if (UNLIKELY(nsl[i] == 65535)) return spill(i, r);
+    const u32 d = ++nsl[i];
+    if (csi[i] && csi[i][r]) cs_row(tab[i] + (sz)(d - 1) * 16, csi[i][r]);
+    return dir[i][r] = (u16)d;
+  }
+  // (a row's start: the codes at o of the trained one's)
+  void cs_row(u32* q, u32 o) const {
+    for (int k = 0; k < 16; k++) q[k] = cst[csc[o + (u32)k]];
   }
   NOINLINE u32 spill(int i, u32 r) {
     unpack1(i);
