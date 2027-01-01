@@ -9,6 +9,7 @@
 
 struct Tinter {
   const Frame *A,*B; Predictor* R; Pipe M;                   // M: what the Tint is for
+  uint* id;                             // the last Pipe.tint_id used
   uint  n_at; uint* at;                 // MCU rows, R->band from each on
   byte* x[4]; size_t n;                 // A's colours there, in all of B's width
   Tint* T; double* d;                   // what the points should be, 4 for each
@@ -23,8 +24,8 @@ struct Tinter {
   double* past; uint n_past;            // the last steps, for each component: where they were from, how far they were to go
 
   // Colours are where C has them.  At most so many pixels are looked at.
-  void init( const Frame* _A, const Frame* _B, Predictor* _R, const Pipe& _M, const Pipe& C, size_t most ) {
-    uint i,j; Plane D[4],*P[4]; A=_A; B=_B; R=_R; M=_M; M.tint = 0; M.tint_id = 0; T=0; H=0; d=0; lam=0; slow=0; past=0; n_past=0; nu=0; use=near=0; by=0;
+  void init( const Frame* _A, const Frame* _B, Predictor* _R, const Pipe& _M, const Pipe& C, size_t most, uint* _id ) {
+    uint i,j; Plane D[4],*P[4]; A=_A; B=_B; R=_R; M=_M; id=_id; M.tint = 0; M.tint_id = 0; T=0; H=0; d=0; lam=0; slow=0; past=0; n_past=0; nu=0; use=near=0; by=0;
     const uint all = cdiv( B->mcuy, R->band ), rows = R->band*B->maxv*8; n_at = uint( most/(size_t(B->w)*rows) )+1; if( n_at>all ) n_at = all;
     at = (uint*)malloc( n_at*sizeof(uint) ); n = size_t(B->w)*rows*n_at;
     for( i=0; i<4; i++ ) { x[i] = i<A->nc ? (byte*)malloc( n+1 ) : 0; if( (i<A->nc) && (x[i]==0) ) out_of_memory(); } if( at==0 ) out_of_memory();
@@ -170,7 +171,7 @@ struct Tinter {
   // was quantised is as good as known.
   double step( uint f_all ) {
     const uint nc = B->nc, x0 = uint(M.dst[0]), x1 = uint(M.dst[2]); uint i,j; double left=0; float* o[4]; Pipe N = M;
-    static uint id = 1u<<16; N.tint = T; N.tint_id = ++id;
+    N.tint = T; N.tint_id = ++*id;
     double* g = (double*)calloc( size_t(T->size)*4, sizeof(double) ); if( g==0 ) out_of_memory();
     for( i=0; i<nc; i++ ) { o[i] = (float*)malloc( size_t(B->c[i].bw)*8*B->c[i].v*8*R->band*sizeof(float) ); if( o[i]==0 ) out_of_memory(); }
     uint was = ~0u, *col[4];                                 // where in a component each column is
@@ -206,6 +207,17 @@ struct Tinter {
     for( j=0; j<T->size*4; j++ ) { const double least = -64*(1<<TNB), most = 319*(1<<TNB); d[j] = d[j]<least ? least : d[j]>most ? most : d[j]; }
     free(v); free(g); put();
     return left;
+  }
+  // Some of them, and back to the best if it got worse since: what does not show in B, as it was
+  // quantised, can lead them away.  (Or for a while only: 2%.)  Returns what was left before the last.
+  double steps( uint f_first ) {
+    const size_t n = size_t(T->size)*4*sizeof(double); double left=0, least=1e300; double *was = (double*)malloc( n ), *best = (double*)malloc( n ); uint i; if( !was || !best ) out_of_memory();
+    for( i=0; i<8; i++ ) {
+      memcpy( was, d, n ); left = step( f_first && (i==0) );
+      if( left<least ) { least = left; double* p = best; best = was; was = p; }
+    }
+    if( left>least*1.02 ) { memcpy( d, best, n ); put(); left = least; }
+    free(was); free(best); return left;
   }
   // The next: with more points or as many, and what the last one, L, has there: l; or the first.
   Tint* next( const Tint* L, const double* l, uint lev, uint base ) {

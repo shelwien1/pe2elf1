@@ -678,14 +678,14 @@ struct Finder {
     for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
     n = MOST/s+1; return n>=B->mcuy ? 0 : n/PARTS+1;
   }
-  // f_all: as if all of B were so.
+  // f_all: as if all of B were so.  What it takes to learn comes once, so it goes by the later parts.
   double judge_well( const Params& Q, uint f_all=0 ) {
-    uint i; const uint n = in_parts(); Params T = Q; double k = 1;
+    uint i; const uint n = in_parts(); Params T = Q; double first=0,rest=0;
     CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 1e30;
-    const double head = double(CO.cost);
     if( n==0 ) code_coefs( SA, *B, Q, 0, B->mcuy );
-    else { for( i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, part( i, PARTS, n ), n ); k = double(B->mcuy)/(n*PARTS); }
-    return (f_all ? head+(double(CO.cost)-head)*k : double(CO.cost))/65536/8;
+    else for( i=0; i<PARTS; i++ ) { code_coefs( SA, *B, Q, part( i, PARTS, n ), n, 15, 0, 0, 0, (i>0)+(i+1<PARTS)*2 ); if( i==0 ) first = double(CO.cost); }
+    if( n && f_all && (B->mcuy>n*PARTS) ) rest = (double(CO.cost)-first)/(n*(PARTS-1))*(B->mcuy-n*PARTS);
+    return (double(CO.cost)+rest)/65536/8;
   }
   double judge_fits( Params& Q ) {                           // with the better one of the simple models
     Q.f_fit = 0; const double c = judge_well( Q, 1 ); Q.f_fit = 1; const double d = judge_well( Q, 1 );
@@ -1151,9 +1151,9 @@ struct Finder {
   // What gives the rows that were looked at exactly need not do so with all of B: another one
   // may round differently in a few places only, or have something else in the bars.
   void everywhere( void ) {
-    enum { MOST = 16 }; Params Q = real; Pipe T[MOST]; uint i,j,n=0; double c,d;
+    enum { MOST = 16, LEAST = 8 }; Params Q = real; Pipe T[MOST]; uint i,j,n=0; double c,d;            // (that is all exact, and its parameters)
     if( (mn>=B->mcuy) || (real.M.mode!=PIX_PIXEL) || real.M.warp ) return;
-    comps = 15; if( (estimate( real.M )>near) || ((c = judge_well( real, 1 ))<=30) ) return;
+    comps = 15; if( (estimate( real.M )>near) || ((c = judge_well( real, 1 ))<=LEAST) ) return;
     if( f_four || f_down || f_up ) for( i=0; i<3; i++ ) { T[n] = real.M; T[n].planar = 0; T[n].neg = i; if( i!=real.M.neg ) n++; }
     for( i=0; (i<n_seen) && (n<MOST); i++ ) if( (seen[i].comps==15) && (seen[i].c<=near) && (seen[i].M.mode==PIX_PIXEL) ) {
       for( j=0; (j<n) && memcmp( T+j, &seen[i].M, sizeof(Pipe) ); j++ );
@@ -1162,7 +1162,7 @@ struct Finder {
     for( i=0; i<n; i++ ) {
       Q.M = T[i]; if( !Predictor::valid( *A, *B, Q.M ) || (estimate( Q.M )>near) ) continue;
       d = judge_well( Q, 1 ); if( opt_v>1 ) { printf( "  with all of it, was %.1f:", c ); show( Q.M, d ); }
-      if( d<c ) { c = d; real = Q; judge( Q ); real_best = last; if( c<=30 ) break; }
+      if( d<c ) { c = d; real = Q; judge( Q ); real_best = last; if( c<=LEAST ) break; }
     }
   }
 
@@ -1338,10 +1338,9 @@ struct Finder {
   // what on it is not worth a closer look.
   double tint( Params& Q, const Pipe& C, const Tint* L, double*& l, uint from, uint to, double c0, size_t most, double far=1e30 ) {
     Tinter D; uint i,lev,worse=0,fine=L ? L->fine : uint(FINE); double *got=0,*now=0; Params X = Q;
-    D.init( A, B, &R, Q.M, C, most ); if( L ) { now = (double*)malloc( size_t(L->size)*4*sizeof(double) ); if( now==0 ) out_of_memory(); memcpy( now, l, size_t(L->size)*4*sizeof(double) ); }
+    D.init( A, B, &R, Q.M, C, most, &tint_id ); if( L ) { now = (double*)malloc( size_t(L->size)*4*sizeof(double) ); if( now==0 ) out_of_memory(); memcpy( now, l, size_t(L->size)*4*sizeof(double) ); }
     for( lev=from; lev<=to; lev++ ) {
-      Tint* t = D.next( L, now, lev, L ? L->base : black ); double left=0; const size_t n = size_t(t->size)*4; tints.add( t );
-      for( i=0; i<8; i++ ) left = D.step( (L==0) && (i==0) );
+      Tint* t = D.next( L, now, lev, L ? L->base : black ); const size_t n = size_t(t->size)*4; tints.add( t ); const double left = D.steps( L==0 );
       free(now); now = (double*)malloc( n*sizeof(double) ); if( now==0 ) out_of_memory(); memcpy( now, D.d, n*sizeof(double) );
       const double c = rounded( *t, now, X, fine, far ); fine = t->fine; L = t;
       if( opt_v>1 ) { uint k=0; for( i=0; i<t->size; i++ ) k += t->u[i]>0; printf( "  colours: %u points each way, %u of %u, fine %u: left %.0f; %.1f, best %.1f\n", (1u<<lev)+1, k, t->size, fine, left, c, c0 ); }
@@ -1365,7 +1364,7 @@ struct Finder {
     if( Q.M.mode==PIX_PIXEL ) { C = Q.M; f_scaled = (Q.M.box[2]-Q.M.box[0]!=(Q.M.dst[2]-Q.M.dst[0])*FX) || (Q.M.box[3]-Q.M.box[1]!=(Q.M.dst[3]-Q.M.dst[1])*FX) || Q.M.shrink; }
     else { if( rivals[PIX_PIXEL].c>=1e30 ) return 1; C = rivals[PIX_PIXEL].P.M; C.planar = C.neg = C.bgr = C.dct = 0; C.warp = Q.M.warp; C.warp_id = Q.M.warp_id; }
     c = tint( Q, C, 0, tint_d, 1, 2, 1e30, LOOK_AT/8, c0*1.3 ); if( c>c0*(f_scaled || Q.M.warp || (Q.M.mode==PIX_FREE) ? 1.05 : 0.98) ) return 2;
-    c = tint( Q, C, Q.M.tint, tint_d, Q.M.tint->lev, f_scaled && (to>3) ? 3 : to, 1e30, f_scaled ? LOOK_AT/4 : LOOK_AT );
+    c = tint( Q, C, Q.M.tint, tint_d, Q.M.tint->lev, f_scaled && (to>3) ? 3 : to, c, f_scaled ? LOOK_AT/4 : LOOK_AT );
     if( c>c0*most ) return 1;
     if( f_scaled ) {                                         // was that the right way to scale it?
       const Params was = Q; Rect d; d.x0 = Q.M.dst[0]; d.y0 = Q.M.dst[1]; d.x1 = Q.M.dst[2]; d.y1 = Q.M.dst[3]; const Rect q = box_of( Q.M ); uint s; tilt[0] = Q.M.tilt[0]; tilt[1] = Q.M.tilt[1];
@@ -1377,19 +1376,20 @@ struct Finder {
         polish( 0.25, 0.01 ); comps = 15; best = estimate( P.M ); snap( d ); details( 1 );
       }
       if( opt_v>1 ) { printf( "  colours, scaled (was %.1f):", e0/8 ); show( P.M, best/8 ); }
-      Q.M = P.M; const Tint* L = was.M.tint; const double e = tint( Q, Q.M, L, tint_d, L->lev, to, 1e30, LOOK_AT );
-      if( e>c0*most ) return 1; c = e; C = Q.M;
+      Q.M = P.M; const Tint* L = was.M.tint; const double e = tint( Q, Q.M, L, tint_d, L->lev, to, c, LOOK_AT );
+      if( e<c ) { c = e; C = Q.M; } else Q = was;
     }
     set_tinted( Q, C ); if( Q.M.mode==PIX_PIXEL ) { all_M = Q.M; all_best = best = estimate_all( Q ); }
     return c/c0;
   }
   void set_tinted( const Params& Q, const Pipe& C ) { tint_C = C; real = Q; judge( Q ); real = Q; real_best = last; }
   // The decoder finds out which points are needed, by what it knows: if that is not the same as
-  // when it was found, or it could be better now, again.
+  // when it was found it has to be done again.  Or else if it is better now: it need not be.
   void retinted( void ) {
     if( (real.M.tint==0) || (memcmp( &real.M, &tint_C, sizeof(Pipe) )==0) ) return;
-    const Tint* L = real.M.tint; Params Q = real; if( Q.f_fit>1 ) Q.f_fit = 1; Pipe C = tint_C; if( Q.M.mode==PIX_PIXEL ) C = Q.M; else { C.warp = Q.M.warp; C.warp_id = Q.M.warp_id; }
-    tint( Q, C, L, tint_d, L->lev, L->lev, 1e30, LOOK_AT ); set_tinted( Q, C );
+    const Tint* L = real.M.tint; Tint t; t.init(); t.make( A->nc, B->nc, L->lev ); t.base = L->base; R.census( real.M, t );
+    const double c0 = memcmp( t.u, L->u, L->size*sizeof(L->u[0]) )==0 ? judge_well( real, 1 ) : 1e30; t.done(); Params Q = real; if( Q.f_fit>1 ) Q.f_fit = 1; Pipe C = tint_C; if( Q.M.mode==PIX_PIXEL ) C = Q.M; else { C.warp = Q.M.warp; C.warp_id = Q.M.warp_id; }
+    if( tint( Q, C, L, tint_d, L->lev, L->lev, c0, LOOK_AT )<c0 ) set_tinted( Q, C );
   }
 
   // Colours that were changed are found before anything that is measured: there is little to

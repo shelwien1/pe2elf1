@@ -137,9 +137,9 @@ static uint code_points( Tint& T, uint f_ycck, const double* d=0, double dead=0.
         }
         const int u0 = p.d ? a[at-size_t(p.d)*4+c] : 0, u1 = p.d ? a[at+size_t(p.d)*4+c] : 0, to[3] = { way[c], u0+u1, was };
         k = K.code( k, c, T.lev-p.t, (near[c]*2)>>e, uint(absi( u0 )+absi( u1 ))>>e, (same*2)>>e, nbits( T.u[p.at] ), to );
-        was = a[at+c] = k*(1<<e); same += uint(absi( was ));
       }
       sqword y = x+sqword(k)*(1<<e); if( (y>TN_MAX) || (y<-TN_MAX) ) { if( f_need && !d ) { ok = 0; break; } y = y<0 ? -TN_MAX : TN_MAX; }
+      if( f_need ) { was = a[at+c] = k*(1<<e); same += uint(absi( was )); }
       T.v[at+c] = short(y); D[at+c] = int(y)-o[c];
     }
   }
@@ -272,7 +272,8 @@ static byte* widened( const byte* v, uint w, uint h, uint n ) {
 // To learn it also gets some thousand other blocks, and those that are near to what it is
 // for.  The first model does not get to see any of the second.  With E what each MCU
 // would take by either is found out; the second does not know of all, that is 0 then.
-static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15, Frame* D=0, Frame* D1=0, Costs* E=0 ) {
+// goes_on: 1 if the models have learned from the call before this, 2 if they are for the next.
+static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15, Frame* D=0, Frame* D1=0, Costs* E=0, uint goes_on=0 ) {
   static CoefModel C; static CoefModel2 C2,O; Predictor R; uint i,j,m,x,y,b,band,ok=3; const uint f_new = (P.f_fit>1) && !D && !D1; int lw[4]; int zero[64]; Comp* c;
   if( n>B.mcuy-m0 ) n = B.mcuy-m0;
   band = n<BAND ? n : uint(BAND);
@@ -280,11 +281,11 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
   R.init( A.A, &B, band, &A );
   for( i=0; i<2; i++ ) lw[i] = LW_BASE+int(P.lw[i])*LW_STEP;
   for( i=0; i<2; i++ ) if( lw[i]>LW_MAX ) lw[i] = LW_MAX;
-  if( f_new ) C2.init( &B, band ); else C.init( &B, band, P.f_fit, lw );
+  if( goes_on&1 ) ; else if( f_new ) C2.init( &B, band ); else C.init( &B, band, P.f_fit, lw );
   enum { OWN_FIRST = 12000, OWN_NEAR = 4 };
   const uint f_own = P.own && !D && !D1; byte* shown = 0;    // the MCUs that it learns from
   if( f_own ) {
-    O.init( &B, band ); shown = widened( P.own, B.mcux, B.mcuy, OWN_NEAR );
+    if( (goes_on&1)==0 ) O.init( &B, band ); shown = widened( P.own, B.mcux, B.mcuy, OWN_NEAR );
     for( x=0,i=0; i<B.nc; i++ ) x += B.c[i].h*B.c[i].v;
     for( x=OWN_FIRST/x,j=m0*B.mcux; x && (j<(m0+n)*B.mcux); j++ ) if( P.own[j]==0 ) { shown[j] = 1; x--; }
   }
@@ -338,8 +339,8 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
       }
     }
   }
-  if( f_new ) C2.done(); else C.done();
-  if( f_own ) { O.done(); free( shown ); }
+  if( (goes_on&2)==0 ) { if( f_new ) C2.done(); else C.done(); if( f_own ) O.done(); }
+  free( shown );
   R.done();
   return ok;
 }

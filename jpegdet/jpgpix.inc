@@ -193,7 +193,7 @@ struct Tint {
   }
   // The last bit that is told of what is at point i, of 1/(1<<TNB)
   uint unit( uint i ) const { const uint n = nbits( u[i] ); return fine>n ? (fine-n)/2 : 0; }
-  template<class T> static T between( const T* d, const Point& p, uint c ) {                          // (for int: >>, as doubles are not used by the decoder)
+  template<class T> static T between( const T* d, const Point& p, uint c ) {  // (the decoder has int, rounded to 0)
     const T a = d[(p.at-p.d)*4+c]+d[(p.at+p.d)*4+c]; if( p.four==0 ) return a/2;
     return (a*9-(d[(p.at-3*p.d)*4+c]+d[(p.at+3*p.d)*4+c]))/16;
   }

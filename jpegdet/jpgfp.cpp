@@ -310,7 +310,7 @@ struct Hasher {
       return (P.cf_f.ci[0].component_id=='R') && (P.cf_f.ci[1].component_id=='G') &&
              (P.cf_f.ci[2].component_id=='B') ? CS_RGB : CS_FIRST;
     }
-    if( (n==4) && P.saw_Adobe_marker ) return P.Adobe_transform==2 ? CS_YCCK : CS_CMYK;
+    if( (n==4) && P.saw_Adobe_marker ) return P.Adobe_transform ? CS_YCCK : CS_CMYK;
     // a camera's raw data: its colours are next to each other
     if( (n==2) || (n==4) ) return f_same ? CS_MEAN : CS_FIRST;
     return CS_FIRST;
