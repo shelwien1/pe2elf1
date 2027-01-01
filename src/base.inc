@@ -761,7 +761,7 @@ inline string operator+(string&& a, char c) {
 // ---- hashing and the unordered containers ---------------------------------------------------
 // Integers: folded, not scrambled: keys that come in sequence (object numbers, item indices)
 // fall in neighbouring buckets, as with libstdc++'s identity hash (that locality is most of the
-// cost of a large map). The high bits are folded in for the power-of-two bucket mask.
+// cost of a large map). The bits above 32 are folded into the low 32, which pick the bucket.
 template <class K> struct hash;
 inline size_t hashFold(uint64_t x) { return (size_t)(x ^ (x >> 24) ^ (x >> 48)); }
 inline size_t hashMix(uint64_t x) {
@@ -783,7 +783,10 @@ template <> struct hash<string> {
 };
 
 // Separate chaining, one allocation per element: elements keep their address for their lifetime
-// (code holds references into the map across inserts). Buckets: a power of two, load <= 1.
+// (code holds references into the map across inserts). Buckets: a prime number of them (hash mod
+// count, as libstdc++), load <= 1: keys in sequence stay in neighbouring buckets and keys with a
+// power-of-two stride spread over all of them (a power-of-two count would put keys 4096 apart
+// all in one bucket).
 template <class K, class V, class H = hash<K>>
 class unordered_map {
  public:
@@ -862,7 +865,7 @@ class unordered_map {
   iterator end() const { return iterator(this, nb_, nullptr); }
   iterator find(const K& k) const {
     if (!n_) return end();
-    size_t h = H()(k), b = h & (nb_ - 1);
+    size_t h = H()(k), b = bucket(h);
     for (Node* n = b_[b]; n; n = n->next)
       if (n->h == h && n->kv.first == k) return iterator(this, b, n);
     return end();
@@ -878,12 +881,12 @@ class unordered_map {
     iterator it = find(k);
     if (it != end()) return pair<iterator, bool>(it, false);
     Node* n = insertNew(lib::forward<KK>(k), lib::forward<VV>(v));
-    size_t b = n->h & (nb_ - 1);
+    size_t b = bucket(n->h);
     return pair<iterator, bool>(iterator(this, b, n), true);
   }
   size_t erase(const K& k) {
     if (!n_) return 0;
-    size_t h = H()(k), b = h & (nb_ - 1);
+    size_t h = H()(k), b = bucket(h);
     for (Node** pp = &b_[b]; *pp; pp = &(*pp)->next)
       if ((*pp)->h == h && (*pp)->kv.first == k) {
         Node* n = *pp;
@@ -906,8 +909,7 @@ class unordered_map {
     n_ = 0;
   }
   void reserve(size_t m) {
-    size_t want = 16;
-    while (want < m) want *= 2;
+    size_t want = primeAtLeast(m);
     if (want > nb_) rehash(want);
   }
 
@@ -915,12 +917,29 @@ class unordered_map {
   Node** b_ = nullptr;
   size_t nb_ = 0, n_ = 0;
 
+  // (nb_ > 0; the low 32 bits of the hash, a 32-bit division)
+  size_t bucket(size_t h) const { return (size_t)((uint32_t)h % (uint32_t)nb_); }
+  // bucket counts: primes, each about twice the one before
+  static size_t primeAtLeast(size_t m) {
+    static const uint32_t kPrimes[] = {13,        29,        59,        127,       257,       521,
+                                       1049,      2099,      4201,      8419,      16843,     33703,
+                                       67409,     134837,    269683,    539389,    1078787,   2157587,
+                                       4315183,   8630387,   17260781,  34521589,  69043189,  138086407,
+                                       276172823, 552345671, 1104691373, 2209382761u, 4294967291u};
+    for (uint32_t p : kPrimes)
+      if (p >= m) return p;
+    return 4294967291u;
+  }
+
   template <class KK, class VV>
   Node* insertNew(KK&& k, VV&& v) {
     size_t h = H()(k);
-    if (n_ + 1 > nb_) rehash(nb_ ? nb_ * 2 : 16);
+    if (n_ + 1 > nb_) {
+      size_t nb = primeAtLeast(n_ + 1);
+      if (nb > nb_) rehash(nb);
+    }
     Node* n = new Node(lib::forward<KK>(k), lib::forward<VV>(v), h);
-    size_t b = h & (nb_ - 1);
+    size_t b = bucket(h);
     n->next = b_[b];
     b_[b] = n;
     n_++;
@@ -932,7 +951,7 @@ class unordered_map {
     for (size_t b = 0; b < nb_; b++)
       for (Node* n = b_[b]; n;) {
         Node* x = n->next;
-        size_t d = n->h & (nb - 1);
+        size_t d = (size_t)((uint32_t)n->h % (uint32_t)nb);
         n->next = nbk[d];
         nbk[d] = n;
         n = x;
@@ -1193,8 +1212,10 @@ class atomic_size {
  public:
   explicit atomic_size(size_t v = 0) : v_(v) {}
   size_t operator++(int) {
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && defined(_WIN64)
     return (size_t)InterlockedExchangeAdd64((volatile LONG64*)&v_, 1);
+#elif defined(_MSC_VER)  // (32-bit: size_t is 4 bytes, as LONG is)
+    return (size_t)InterlockedExchangeAdd((volatile LONG*)&v_, 1);
 #else
     return __atomic_fetch_add(&v_, (size_t)1, __ATOMIC_SEQ_CST);
 #endif
