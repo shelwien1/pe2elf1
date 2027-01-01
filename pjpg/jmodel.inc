@@ -620,12 +620,6 @@ static u64 j_blocks(int n, const JPlane* p) {
   return b;
 }
 
-#ifndef PJ_CAPMIN
-#define PJ_CAPMIN 10
-#endif
-#ifndef PJ_CAPD
-#define PJ_CAPD 0
-#endif
 // a part continues an earlier one (JModel::stitch_pick()) if the pixels
 // past its edge differ from its own by at most ST_T/4 times as much as its
 // edge's from the next row's, and ST_E/32 more (each)
@@ -975,7 +969,6 @@ struct JModel : Model<f_DEC, LV> {
   short* mvrow[4];
   i64 gcfl[4][4];
   u64 nblocks;  // blocks coded
-  int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
   // the set each value family takes in this plane (version 15, vpair(): 0
   // ac, ed, dc; 1 its other set, ah, eh, dh), and of each, bit k, whether
   // the set it does not take runs too (the plane's trial, a sequence's
@@ -1350,7 +1343,6 @@ struct JModel : Model<f_DEC, LV> {
   // blend's errors' magnitudes with the fits' predictions and without
   u32 ll_sg[2][LL_NK][16][2];
   i32 ll_err[LL_NK][LL_NP + LL_ND + LL_NPX];
-  int lcapb;
   bool ll_on;
   // (version 105) the offset code_ll() adds to the coded samples, and the
   // bits the compressor finds most of them use with it (ll_off())
@@ -1670,7 +1662,6 @@ struct JModel : Model<f_DEC, LV> {
       for (int j = 0; j < 8; j++) dc_err8[i][j] = 256;
     memset(gcfl, 0, sizeof gcfl);
     nblocks = 0;
-    capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
@@ -1680,7 +1671,6 @@ struct JModel : Model<f_DEC, LV> {
     tcon_ = false;
     tm_sq = true, tn_on = tn_pk = false, ji_prec = 8;
     npl = 0;
-    lcapb = 0;
     ll_on = false;
     llo_off = 0, llo_bits = 0;
     for (int t = 0; t < kLsT; t++)
@@ -3514,8 +3504,8 @@ struct JModel : Model<f_DEC, LV> {
 
   // --- the part's planes
   // a state's part of a part of total blocks (planes_open(); version 77,
-  // the chroma planes' state's too): its fits, its tables' rows, their pages
-  void state_open(u64 total, u64 all = 0) {
+  // the chroma planes' state's too): its fits, its tables' start, their pages
+  void state_open(u64 total) {
     // (version 60: a part of 16 times the blocks of the one before or more
     // starts the fits' sums again from their weights, as the first part
     // from the table's: those the small part left weigh as much as a large
@@ -3528,25 +3518,13 @@ struct JModel : Model<f_DEC, LV> {
     }
     fits_prev = total;
     if (!fits_on) fits_init();
-    state_caps(total, all);
+    state_pages(total);
   }
-  // its tables' rows for total blocks (at most half of all's, if all), and
-  // their pages (state_open(); code_planes(), a part not split after all)
-  void state_caps(u64 total, u64 all) {
-    auto bits = [](u64 n) {
-      const int b = 64 - __builtin_clzll(n ? n : 1) + PJ_CAPD;
-      return b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
-    };
-    int b = bits(total);
-    // (version 77: a split part's two states, each by its own blocks and
-    // at most half the size the whole part's would take: an 8 MP 4:4:4
-    // photograph's peak 292 MB by their own, 224 so, version 76's 201;
-    // its archive 0.007 % larger)
-    if (all && b > bits(all) - 1) b = q_max(bits(all) - 1, PJ_CAPMIN);
-    if (b > capb) {
-      capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
-      this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
-    }
+  // its tables' start, and (of total blocks) their pages (state_open();
+  // code_planes(), a part not split after all)
+  void state_pages(u64 total) {
+    this->v_ac.lay(), this->v_ed.lay(), this->v_dc.lay();
+    this->v_ah.lay(), this->v_eh.lay(), this->v_dh.lay();
     if (total >= kHugeMin) this->vhuge();
   }
   template <class JI>
@@ -3564,7 +3542,7 @@ struct JModel : Model<f_DEC, LV> {
     split_ = npl > 1 && cb >= split_min();
     img_luma_ = ji.reached(0);
     img_cb_ = npl > 1 ? ji.reached(1) : 0;
-    state_open(split_ ? img_luma_ : total, split_ ? total : 0);
+    state_open(split_ ? img_luma_ : total);
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
@@ -6200,7 +6178,7 @@ struct JModel : Model<f_DEC, LV> {
     // split costs little (12 frames of 3000x2000 0.09 % more, 16 frames of
     // 1920x1080 0.05 % less; those seven encodings, none moved, as before)
     // and their decompression takes 12 to 23 % less time
-    if (split_ && tcon_ && !(mv_dx || mv_dy || lm_on)) split_ = false, fits_prev = img_total_, state_caps(img_total_, 0);
+    if (split_ && tcon_ && !(mv_dx || mv_dy || lm_on)) split_ = false, fits_prev = img_total_, state_pages(img_total_);
     // (version 136: a split part's luma alone in bands, split_planes();
     // version 137: a gray part's too)
     int br[4];
@@ -6330,12 +6308,12 @@ struct JModel : Model<f_DEC, LV> {
     }
     err_push(t);
     if (ch) {
-      cw_->state_open(R ? img_cb_ : img_total_ - img_luma_, img_total_);
+      cw_->state_open(R ? img_cb_ : img_total_ - img_luma_);
       cw_->img_from(*this);
       cw_->cw_prec_ = prec, cw_->cw_keep_ = keep, cw_->cw_err_ = 0, cw_->crs_ = R;
     }
     if (R) {
-      R->state_open(img_total_ - img_luma_ - img_cb_, img_total_);
+      R->state_open(img_total_ - img_luma_ - img_cb_);
       R->img_from(*this);
       R->cw_prec_ = prec, R->cw_keep_ = keep, R->cw_err_ = 0, R->crs_ = nullptr;
     }
@@ -6357,7 +6335,7 @@ struct JModel : Model<f_DEC, LV> {
       band_side(p);
       bset = i + 1;
       b->img_total_ = b->img_luma_ = (u64)p.w * (u64)p.h, b->img_cb_ = 0, b->split_ = false;
-      b->state_open(b->img_luma_, img_total_);
+      b->state_open(b->img_luma_);
       b->bw_prec_ = prec, b->bw_keep_ = keep, b->bw_err_ = 0;
     }
     if (nb) {
@@ -6888,11 +6866,11 @@ struct JModel : Model<f_DEC, LV> {
       JPlane& q = pl[c];
       q.h = r0, q.dc_h = q_min(q.dc_h, r0), q.ac_h = q_min(q.ac_h, r0);
     }
-    B->state_open(sp ? B->img_luma_ : B->img_total_, sp ? B->img_total_ : 0);
+    B->state_open(sp ? B->img_luma_ : B->img_total_);
     if (sp)
       for (int b = 0; b < 2; b++) {
         JModel* const W = S[b]->cw_;
-        W->state_open(S[b]->img_total_ - S[b]->img_luma_, S[b]->img_total_);
+        W->state_open(S[b]->img_total_ - S[b]->img_luma_);
         W->img_from(*S[b]);
         W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0, W->crs_ = nullptr;
       }
@@ -8646,9 +8624,7 @@ struct JModel : Model<f_DEC, LV> {
     if (pg_ && pg_->first()) pg_->image(total, ENC ? total : 0);
     if (ENC && pg_) pgo_ = pg_out();
     pg_own_ = true;  // (coded by this state, through the run's coder)
-    int b = 64 - __builtin_clzll(total ? total : 1);
-    b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
-    if (b > lcapb) lcapb = b, this->v_ls.cap(b);
+    this->v_ls.lay();
     bool one = true;
     for (int i = 1; i < n; i++)
       one = one && ji.bw[cs[i]] == ji.bw[cs[0]] && ji.bh[cs[i]] == ji.bh[cs[0]] && ji.llpt[cs[i]] == ji.llpt[cs[0]];

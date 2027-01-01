@@ -21,6 +21,11 @@ the level) at each gain, and the progress to ftune.log, both in the
 current directory; with FTUNE_FROM=EXPORT it starts from that export's
 patterns. FTUNE_SKIP=REGEX leaves the patterns whose names it matches as
 they are (pjpg: the mixers' contexts, whose rows the trained start has).
+With $FTUNE_LEARN, another such directory, of other images, each trial first
+learns the family's counters' start of its dumps (famtune's "--"), which a
+flip of a context changes, and codes DUMPDIR's from it; a trial is then one
+process, J flips are tried at once, each in a copy, the best of them kept and
+the others that gain tried again on it, and the families take turns.
 """
 import errno, glob, os, random, re, shutil, subprocess, sys, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +49,7 @@ if os.environ.get('FTUNE_FROM'):
     with open(exe, 'r+b') as f:
         f.write(bytes(data))
     print('ftune.py: %d patterns from %s' % (n, os.environ['FTUNE_FROM']), file=sys.stderr)
+jobs = int(os.environ.get('J', '4'))
 fams = {}
 for k in pats:
     m = re.match(r'H\d+_([a-z0-9]+)_', k)
@@ -72,8 +78,8 @@ def export():
 
 # a family's dumps: of each run, its own (<fam>.dump) and, of an image whose
 # chroma planes a second state coded (version 77), that state's (<fam>.c.dump)
-def fam_dumps(fam):
-    return sorted(glob.glob(os.path.join(ddir, '*', fam + '.dump')) + glob.glob(os.path.join(ddir, '*', fam + '.c.dump')))
+def fam_dumps(fam, d=ddir):
+    return sorted(glob.glob(os.path.join(d, '*', fam + '.dump')) + glob.glob(os.path.join(d, '*', fam + '.c.dump')))
 
 def tune(fam):
     dumps = fam_dumps(fam)
@@ -98,7 +104,61 @@ def tune(fam):
                     raise
                 time.sleep(0.05)
 
+    learn = os.environ.get('FTUNE_LEARN')
+    args = fam_dumps(fam, learn) + ['--'] + dumps if learn else None
+
     def measure():
+        return many([None])[0] if learn else one()
+
+    # the sizes with each of the flips (pattern's address, bytes), a copy each
+    def many(flips):
+        ps = []
+        for j, x in enumerate(flips):
+            n = '%s.%d' % (mine, j)
+            with spawn, open(n, 'wb') as f:
+                f.write(img if x is None else img[:x[0]] + x[1] + img[x[0] + len(x[1]):])
+            os.chmod(n, 0o755)
+            with spawn:
+                ps.append(subprocess.Popen(['./' + n, fam] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        r = []
+        for p in ps:
+            out, err = p.communicate()
+            try:
+                r.append(float(out) if not p.returncode else float('inf'))
+            except ValueError:
+                r.append(float('inf'))
+            if p.returncode:
+                say('%s: a trial failed (%s): the worst' % (fam, err.decode().strip()))
+        return r
+
+    # pattern after pattern, its bits in random order, J at a time
+    def climb(names, s):
+        for k in names:
+            a, l, o = pats[k]
+            was = s
+            todo = random.sample(range(l), l)
+            while todo:
+                now, todo = todo[:jobs], todo[jobs:]
+                c = []
+                for i in now:
+                    b = bytearray(img[a:a + l])
+                    b[i] ^= 1
+                    c.append((a, bytes(b)))
+                v = many(c)
+                g = [i for i, x in zip(now, v) if x < s - 1e-6]
+                if g:
+                    m = min(range(len(v)), key=lambda j: v[j])
+                    img[a:a + l] = c[m][1]
+                    s = v[m]
+                    todo = [i for i in g if i != now[m]] + todo
+            if s < was - 1e-6:
+                with lock:
+                    data[a:a + l] = img[a:a + l]
+                say('%s %-26s %s  %.1f' % (fam, k, img[a:a + l].decode(), s))
+                export()
+        return s
+
+    def one():
         # a process per stream, at once: the cores the small families leave go to the large ones
         ps = [launch(d) for d in dumps]
         tot = 0.0
@@ -123,6 +183,8 @@ def tune(fam):
         before = best
         names = sorted(fams[fam])
         random.shuffle(names)
+        if learn:
+            best, names = climb(names, best), []
         for k in names:
             a, l, o = pats[k]
             cur = bytearray(img[a:a + l])
@@ -155,7 +217,8 @@ def tune(fam):
         say('%s: pass %d done, %.1f bytes (%+.1f)' % (fam, p, best, best - start))
         if best > before - max(1.0, minrel * start):
             break
-    os.remove(mine)
+    for n in [mine] + glob.glob(mine + '.[0-9]*'):
+        os.remove(n)
     return fam, start, best
 
 def tune_logged(fam):
@@ -170,7 +233,7 @@ order = sorted((f for f in fams if not only or f in only),
                key=lambda f: -sum(os.path.getsize(d) for d in fam_dumps(f)))
 export()
 tot0 = tot1 = 0.0
-with ThreadPoolExecutor(max_workers=int(os.environ.get('J', '4'))) as ex:
+with ThreadPoolExecutor(max_workers=1 if os.environ.get('FTUNE_LEARN') else jobs) as ex:
     for fam, a, b in ex.map(tune_logged, order):
         if a is not None:
             tot0 += a

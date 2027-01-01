@@ -151,14 +151,14 @@ Index a1
 Index z
  z_kz: kz, 1!0101000
 
-Number lim, 1, 0!0111000100
+Number lim, 1, 0!1111101000
 Number limz, 1, 0!0001000000
 Number psn, 1, 0!00010000
 Number kg, 1, 0!01010011
 Number ke, 1, 0!01011
 Number kf, 1, 0!01000000
 Number sg, 1, 0!01100000
-Number se, 1, 0!01000
+Number se, 1, 0!01101
 Number bz0, 1, 0!00101
 Number bz1, 1, 0!00110
 Number bz2, 1, 0!00100

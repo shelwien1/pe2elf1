@@ -634,6 +634,9 @@ template <int f_DEC, class C> struct bm_fam {
   static constexpr sz prior_n() { return 0; }
   static constexpr sz prior_cn() { return 0; }
   void learn(PriorTab *, PriorTab *) {}
+  static constexpr sz cells_n() { return 0; }
+  template <class U> void prime_cells(PriorRef<U>) {}
+  void learn_cells(PriorCells *) {}
   //  (tc_fam's calls that a family of bytes never makes)
   int bitm(int, int) {
     err_raise("internal: bin has no mantissa");

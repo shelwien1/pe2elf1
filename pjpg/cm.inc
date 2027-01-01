@@ -75,6 +75,8 @@ struct cm_cnt2 {
     p = (u16)(cur + (((target - cur) * cm_rec[t]) >> CM_CBITS));
     q = (u16)(cq + ((target - cq) >> 3));
   }
+  // (archive version 153) a start of P a and count n
+  INLINE void start(u16 a, u16 n) { p = q = a, t = n; }
 };
 // cm_cnt2 with its two probabilities kept stretched, written at each update:
 // a decision reads them with the counter instead of looking them up on its

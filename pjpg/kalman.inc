@@ -95,7 +95,7 @@ static INLINE bool km_tick(u32& n) {
   return !(n >> 28);
 }
 // (of the same draw: one in KM_SKIP, others' bits than km_tick()'s)
-enum { KM_SKIP = 4 };
+enum { KM_SKIP = 4, KM_ELOW = 2048 };
 static INLINE bool km_some(u32 n) { return !(n >> 24 & (KM_SKIP - 1)); }
 // (pjpg p) how much a row has learnt, 0 to 1024: what is gone of its
 // weights' start variances; and the covariance about its start a, told in
@@ -370,6 +370,13 @@ struct km_start {
 template <int N, int K>
 static NOINLINE bool km_learn(u32 bit, u32 p, i32* const* w, i16* const* P, const i32* x, i32* wf, i16* pf, const i32* y, const km_start& st, i32 KG, i32 KE, i32 KF, u32& nd) {
   const bool noise = km_tick(nd), all = km_some(nd);
+  // (archive version 153: an error under 1/32 teaches at one in KM_SKIP
+  // alone, KM_SKIP times as much: 2 to 11 % less time, archives the same
+  // within 0.001 %)
+  if ((bit ? 65536 - p : p) < KM_ELOW) {
+    if (nd >> 20 & (KM_SKIP - 1)) return false;
+    KG *= KM_SKIP, KF *= KM_SKIP;
+  }
   bool made = false;
   km_event ev[K];
   for (int k = 0; k < K; k++) {

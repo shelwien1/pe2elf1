@@ -349,7 +349,7 @@ template <int f_DEC, class C> struct tc_fam {
     for(int i = 0; i < 3; i++)
       P[i] = nullptr;
     PF = PM = nullptr, dg = dgf = nullptr, cst = nullptr, nd = 0;
-    ptab = pctab = nullptr;
+    ptab = pctab = nullptr, pcells = nullptr;
 #ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
@@ -357,6 +357,8 @@ template <int f_DEC, class C> struct tc_fam {
   void Quit() {
     if(ENC && ptab)
       told(true), ptab = pctab = nullptr;
+    if(ENC && pcells)
+      prior_train->g.lock(), told_cells(), prior_train->g.unlock(), pcells = nullptr;
     Z.Quit();
     ZM.Quit();
     for(int i = 0; i < 3; i++)
@@ -461,8 +463,39 @@ template <int f_DEC, class C> struct tc_fam {
   //  and, by Quit(), as it ends
   PriorTab *ptab, *pctab;
   void learn(PriorTab *m, PriorTab *c) {
-    if(prior_train->learn)
+    if(prior_train->learn && !prior_train->cells)
       ptab = m, pctab = c, told(false);
+  }
+  //  (archive version 153) the counters' start (ptab.inc), in the tables as
+  //  they are mapped; and (pjpg p) what they have become as the model ends
+  static sz cells_n() {
+    sz n = 0;
+    for(int k = 0; k < NC; k++)
+      n += C::kc[k] * ND;
+    return (n + 15) / 16 * 16;
+  }
+  template <class U> void prime_cells(PriorRef<U> p) {
+    if constexpr(sizeof(U) == 2) {
+      int i = 0;
+      sz o = 0;
+      cells_each(p, cells_n(), C::name(), [&](sz k, u32 P, u32 n) {
+        while(k - o >= C::kc[i] * ND)
+          o += C::kc[i++] * ND;
+        cnt[i][k - o].start((u16)P, (u16)(n < (u32)C::lim[i] ? n : (u32)C::lim[i]));
+      });
+    }
+  }
+  PriorCells *pcells;
+  void learn_cells(PriorCells *t) {
+    if(prior_train->learn && prior_train->cells && t->cells)
+      pcells = t;
+  }
+  NOINLINE void told_cells() {
+    sz o = 0;
+    for(int i = 0; i < NC; o += C::kc[i++] * ND)
+      for(sz k = 0; k < C::kc[i] * ND; k++)
+        if(cnt[i][k].t)
+          pcells->told(o + k, cnt[i][k].p, cnt[i][k].t, 4);
   }
   NOINLINE void told(bool end) {
     prior_train->g.lock();
@@ -566,6 +599,13 @@ template <int f_DEC, class C> struct tc_fam {
     CntRows r;
     for(int k = 0; k < NC; k++)
       r.cp[k] = cnt[k] + cb[k] + node;
+#ifdef PJ_CELLS_ONLY
+    if(prior_train && prior_train->cells) {
+      for(int k = 0; k < NC; k++)
+        r.cp[k]->upd(b, C::lim[k], C::tg[k]);
+      return b;
+    }
+#endif
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), an SSE's refinement of the first's, the outside
     //  prediction, the bias and the hint's counter (stretched), then zeros

@@ -40,7 +40,8 @@ struct Trainer {
     T.g.open();
 #define H_TAB2(F, f)                                                                                                       \
   table(T.jp[Compressor::kFam_##F], "jp_" #F, false, 8, 0, prior_ref(jp_##F), decltype(Compressor::f)::prior_n(), plain); \
-  table(T.jc[Compressor::kFam_##F], "jc_" #F, false, 6, 0, prior_ref(jc_##F), decltype(Compressor::f)::prior_cn(), plain);
+  table(T.jc[Compressor::kFam_##F], "jc_" #F, false, 6, 0, prior_ref(jc_##F), decltype(Compressor::f)::prior_cn(), plain); \
+  T.jk[Compressor::kFam_##F].Init("jk_" #F, prior_ref(jk_##F), prior_ref(jp_##F).p ? decltype(Compressor::f)::cells_n() : 0);
 #define H_TAB(F) H_TAB2(F, f_##F)
 #define H_VTAB(F)     \
   H_TAB2(F, v_##F)    \
@@ -57,6 +58,7 @@ struct Trainer {
     for (PriorTab& t : T.jp) t.Quit();
     for (PriorTab& t : T.jc) t.Quit();
     for (PriorTab& t : T.ja) t.Quit();
+    for (PriorCells& t : T.jk) t.Quit();
     T.fits.Quit(), one.Quit(), grp.Quit(), T.g.close();
   }
 
@@ -135,12 +137,17 @@ struct Trainer {
   u64 both(PriorTrain* t, bool learn) {
     prior_train = t, T.learn = learn, T.kept = false, st.Init();
     u64 a = pass(one);
+    if (T.cells) return prior_train = nullptr, a;
     T.kept = learn;
     a += pass(grp);
     prior_train = nullptr;
     return a;
   }
   void next() {
+    if (T.cells) {
+      for (PriorCells& t : T.jk) t.next();
+      return;
+    }
     for (PriorTab& t : T.jp) t.next();
     for (PriorTab& t : T.jc) t.next(true);
     for (PriorTab& t : T.ja) t.next();
@@ -160,6 +167,21 @@ struct Trainer {
       const int n = snprintf(s, sizeof s, " %d,", (int)v);
       if (!w) put(b, " "), w = 1;
       if (w + n > 118) put(b, "\n "), w = 1;
+      put(b, s), w += n;
+    }
+    put(b, "\n};\n");
+  }
+  static void text(Buf<u8>& b, const PriorCells& t) {
+    char s[128];
+    if (!t.on) {
+      snprintf(s, sizeof s, "constexpr decltype(nullptr) %s = nullptr;\n", t.name), put(b, s);
+      return;
+    }
+    snprintf(s, sizeof s, "alignas(32) constexpr u16 %s[%zu] = {\n", t.name, t.cur.size()), put(b, s);
+    int w = 0;
+    for (u16 v : t.cur) {
+      const int n = snprintf(s, sizeof s, "%u,", v);
+      if (w + n > 119) put(b, "\n"), w = 0;
       put(b, s), w += n;
     }
     put(b, "\n};\n");
@@ -188,12 +210,18 @@ struct Trainer {
         "//     the third's 32 x 16, by context; jv_fam::prime_sse())\n"
         "//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,\n"
         "//     Q16 (JModel::fits_prime())\n"
+        "//   jk_FAM: the counters of its tables that a start is known of (ptab.inc:\n"
+        "//     cells_each())\n"
         "// A family without them: nullptr.\n");
 #define H_TXT(F) text(b, T.jp[Compressor::kFam_##F]), text(b, T.jc[Compressor::kFam_##F]);
 #define H_ATXT(F) text(b, T.ja[Compressor::kFam_##F]);
+#define H_KTXT(F) text(b, T.jk[Compressor::kFam_##F]);
     PJ_FAMS(H_TXT)
     PJ_VFAMS(H_TXT)
     PJ_VFAMS(H_ATXT)
+    PJ_FAMS(H_KTXT)
+    PJ_VFAMS(H_KTXT)
+#undef H_KTXT
 #undef H_TXT
 #undef H_ATXT
     text(b, T.fits);
@@ -217,11 +245,14 @@ struct Trainer {
     else if (!quiet)
       say("%s: %zu image%s, %zu run%s of related ones: %" PRIu64 " bytes a round\n", fn, one.size(), one.size() == 1 ? "" : "s", grp.size(),
           grp.size() == 1 ? "" : "s", nb);
-    total = nb * (rounds ? (u64)rounds + 1 + fits : 0), before = 0;
+    total = nb * (rounds ? (u64)rounds + 2 + fits : 0), before = 0;
     const u64 t0 = now_ms();
     u64 was = 0;
     int rc = 0;
     if (rounds && fits) show_what("prior.inc's start"), was = both(nullptr, false);
+    // (the counters' start first, of models whose counters start plain: what
+    // the mixers and SSEs then learn with)
+    if (rounds) show_what("the counters' start"), T.cells = true, both(&T, true), next(), T.cells = false;
     for (int r = rounds ? 1 : 0; r <= rounds && !rc; r++) {
       const u64 t1 = now_ms();
       u64 now = 0;

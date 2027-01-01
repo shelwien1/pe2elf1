@@ -307,6 +307,25 @@ that photograph 137 MB instead of 116, one state of the byte model at its larges
 243. As before, a large input's segments have a model each: 24 MB of raw bytes in four threads
 take 1.4 GB (785 MB), in two 761 MB (449); `-t` sets how many.
 
+Version 153 starts the counters trained too, as the mixers were: where the training images left
+each, and how far to trust that, by how much they disagreed. A model then spends less on learning
+what a photograph is, 70 to 250 bytes an image, which counts where the image is small. The rest of
+the parameters were tuned again for the new mixers and hardly moved (`PLAN.md` section 16). On
+JPEG images, none learnt from:
+
+| | Files | Input | Version 151 | Version 152 | Version 153 | to 152 | to 151 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| photographs, 51 KB to 2.3 MB | 39 | 10,503,910 | 6,769,855 | 6,741,516 | 6,733,435 | -0.12 % | -0.54 % |
+| photographs 480 pixels wide | 10 | 450,555 | 329,874 | 329,139 | 327,448 | -0.51 % | -0.74 % |
+| 320 pixels | 10 | 184,017 | 131,649 | 131,310 | 130,095 | -0.93 % | -1.18 % |
+| 160 pixels | 10 | 49,516 | 33,070 | 32,917 | 32,250 | -2.03 % | -2.48 % |
+| lossless JPEG | 8 | 1,833,374 | 1,088,666 | 1,086,021 | 1,084,790 | -0.11 % | -0.36 % |
+| screenshots of code, text, a chart | 6 | 1,538,509 | 591,811 | 579,440 | 579,641 | +0.03 % | -2.06 % |
+
+It takes 2 to 11 % less time than version 152 (the 16 smaller photographs 11.5 s to 11.0
+compressing, a 2.3 MB one 10.4 to 9.6), still about twice version 151's, and 3 to 7 MB more memory
+(that photograph 143 MB). The program is 0.9 MB larger, for the counters' start.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -1557,7 +1576,7 @@ smallest files too (an empty file: 1.9 ms against 6.4 ms compressing, 1.0 ms aga
 decompressing, wall clock). Each of the 108 test files, timed on one core, the two programs
 taking turns, the least of 5 runs (20 where they came within 3 %): pjpg's time at most 0.95
 of komla-jpeg's, compressing and decompressing (before cut images were recoded).
-(These times are of versions before 152, which takes 2.2 to 3 times as long.)
+(These times are of versions before 152, which takes 2.2 to 3 times as long, 153 about twice on images.)
 Its byte model (`bm.inc`) is built for what a byte costs in memory reads: a context's counters
 for the 15 decisions of a half-byte in one cache line, the slots of a context's runs in one
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
@@ -1718,8 +1737,9 @@ Peak memory, compressing and decompressing (version 77): 106 and 101 MB for a 1.
 progressive 4:4:4 image (komla-jpeg 174 and 214 MB), 83 and 79 MB for a 1.4 MB 4:2:0 one of
 12.6 MP (136 and 145 MB), 187 and 180 MB for a 4 MB one of 48 MP (300 and 355 MB), 30 and 28
 MB for a 146 KB 4:2:2 image of 1 MP (54 and 50 MB), 13 MB for a 1 KB one (15 MB); 230 and
-220 MB for an 8 MP 4:4:4 photograph of 6.9 MB (version 76: 205 and 195). Each of a colour
-image's two states takes tables of at most half the rows the image's whole would; the second
+220 MB for an 8 MP 4:4:4 photograph of 6.9 MB (version 76: 205 and 195). Until
+version 153 a small image's tables had fewer rows, and each of a colour image's two states took
+at most half of what its whole would; from it on all have them all, 3 to 19 MB more. The second
 state's mixers and fits cost a 1 MP image about 5 MB. A large image's value tables are on 2 MB
 pages, which saves 1 to 8 % of the time, where the system makes them of shared memory (on
 Linux, `shmem_enabled`) or with `-t 1`, which maps them private; the other set's tables only
@@ -1818,8 +1838,11 @@ way, so a preview must not hold them. The search takes about 2.5 ms a MB of byte
 archive and none where IN begins with one.
 
 `p` learns `prior.inc`, the trained start every archive's model begins with (its mixers' and
-fits' weights, the mixers' covariances, the value families' SSEs' points), from the images of IN: an archive of pjpg's
-(decompressed first; `-r` its RAW), or any file that holds images (a tar, one JPEG). In each of
+fits' weights, the mixers' covariances, the value families' SSEs' points, and the counters of
+the families that code images), from the images of IN: an archive of pjpg's
+(decompressed first; `-r` its RAW), or any file that holds images (a tar, one JPEG). A first pass
+compresses every image with counters that know nothing, for where each counter ends and how much
+the images disagree on it; the rounds then start from those. In each of
 ROUNDS rounds (`-n`, 16 without it) every image is compressed by itself from what the rounds
 before learnt, and each row of weights becomes the mean of what it was at the end of the images
 that moved it; a row that none moved stays. Runs of related images (a photograph's sizes, a
@@ -1828,7 +1851,7 @@ an earlier image as context alone. The first round starts from this pjpg's own `
 with `-z` from the plain start, after a change of the model's contexts (a table of another size
 is learnt from the plain start in any case). PRIORS.INC is written after every round, so a run
 can be stopped at any time; `-n 0` writes the start as it is. The result does not depend on `-t`.
-It takes the time to compress the images `ROUNDS + 2` times, and says how far it is: a line a
+It takes the time to compress the images `ROUNDS + 3` times, and says how far it is: a line a
 round, the progress line in a terminal, and at the end the images' size with the start before and
 the one learnt:
 
@@ -2299,7 +2322,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x97 0x03                       magic, format version 152, level 3 (0x43 with -r;
+"PJPG" 0x99 0x03                       magic, format version 153, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the archive ends with the trials' choices:
                                        below; version 117)
@@ -2653,11 +2676,11 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        them, 4 to 6 whether each family's other set
                                        codes after it in that state
 
-"PJPG" 0x97 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x99 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x97 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x99 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes, 4 MB at least (since the release after
                                        version 149 64 MB at most), each cut at the first
@@ -2682,7 +2705,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x97 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x99 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2694,7 +2717,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x97 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x99 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2712,7 +2735,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x97 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x99 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2741,7 +2764,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x97 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x99 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2766,11 +2789,12 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 152 alone: it names another archive's version and stops. An
+`pjpg d` reads archives of version 153 alone: it names another archive's version and stops. An
 older archive is read by the pjpg of an older commit:
 
 | Archive's version | pjpg of commit |
 |---|---|
+| 152 | e0890117 |
 | 151 | e4fb00d1 (as imported into this branch, before version 152) |
 | 100 to 151 | 34ec5e0 |
 | 99, 98, 97, 96 | 87469b6, 897cb54, 8f74834, 6190fc7 (each its own alone) |

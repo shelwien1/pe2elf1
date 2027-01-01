@@ -354,8 +354,20 @@ struct Model : tc_rc<f_DEC> {
   static INLINE PriorRef<i32> start_of(PriorTab (PriorTrain::*t)[PriorTrain::N], int f, PriorRef<i32> r) {
     return ENC && prior_train ? (prior_train->*t)[f].ref() : r;
   }
-  // the tables, mapped, as the run starts; primed, the mixers', the SSEs' and
-  // the fits' trained start (prior.inc) in place of their plain one
+  // (version 153) the counters' start of family f, r prior.inc's: in pjpg p
+  // as learnt, none in the pass that learns it
+  template <class U, class F>
+  static INLINE void cells_of(F& v, int f, PriorRef<U> r) {
+    if (ENC && prior_train) {
+      if (!prior_train->cells) v.prime_cells(prior_train->jk[f].ref());
+      v.learn_cells(prior_train->jk + f);
+    } else {
+      v.prime_cells(r);
+    }
+  }
+  // the tables, mapped, as the run starts; primed, the mixers', the SSEs',
+  // the fits' and the counters' trained start (prior.inc) in place of their
+  // plain one
   void start(bool primed) {
     primed_ = primed;
 #define H_MAP(F)                                                                       \
@@ -363,6 +375,7 @@ struct Model : tc_rc<f_DEC> {
   f_##F.wire(t_##F, rco_);                                                             \
   f_##F.prime(primed_ ? start_of(&PriorTrain::jp, kFam_##F, prior_ref(jp_##F)) : prior_ref(nullptr), \
               primed_ ? start_of(&PriorTrain::jc, kFam_##F, prior_ref(jc_##F)) : prior_ref(nullptr)); \
+  if (primed_) cells_of(f_##F, kFam_##F, prior_ref(jk_##F));                            \
   if (ENC && prior_train) f_##F.learn(prior_train->jp + kFam_##F, prior_train->jc + kFam_##F);
     PJ_FAMS(H_MAP)
 #undef H_MAP
@@ -373,6 +386,7 @@ struct Model : tc_rc<f_DEC> {
                 start_of(&PriorTrain::jc, kFam_##F, prior_ref(jc_##F)));             \
     if (ENC && prior_train) v_##F.prime_sse(prior_train->ja[kFam_##F].ref());        \
     else v_##F.prime_sse(prior_ref(ja_##F));                                         \
+    cells_of(v_##F, kFam_##F, prior_ref(jk_##F));                                    \
   }                                                                                  \
   if (ENC && prior_train)                                                            \
     v_##F.learn(prior_train->jp + kFam_##F, prior_train->jc + kFam_##F, prior_train->ja + kFam_##F);

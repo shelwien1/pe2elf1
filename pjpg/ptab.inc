@@ -167,15 +167,118 @@ struct PriorTab {
   }
 };
 
+// --- the counters' start (jk_FAM, archive version 153): of a family's
+// counters, its tables' in order and in each where its context hashed to all
+// of the table's bits puts them, those that a start is known of. u16 values:
+// the counters' number / 16 (two, the low 16 bits first), then by groups of
+// 16 that have any: how many groups on from the last, which of the 16 (bits;
+// none: only on), and a counter each, its P in 12 bits over the code of its
+// count (kCellN).
+static constexpr u16 kCellN[16] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
+// f(counter, P Q16, count) of each in order; cells: the family's counters
+template <class U, class F>
+static void cells_each(PriorRef<U> r, sz cells, const char* name, const F& f) {
+  if (!r.p) return;
+  if (r.n < 2 || ((sz)r.p[0] | (sz)r.p[1] << 16) != cells / 16) err_raise("internal: %s's counters' start in prior.inc is not its tables'", name);
+  sz g = 0;
+  for (sz i = 2; i + 1 < r.n;) {
+    g += (sz)r.p[i];
+    const u32 m = (u32)r.p[i + 1];
+    i += 2;
+    for (u32 b = m; b; b &= b - 1) {
+      const u32 v = (u32)r.p[i++];
+      f(g * 16 + (sz)__builtin_ctz(b), (v >> 4) * 16 + 8, (u32)kCellN[v & 15]);
+    }
+  }
+}
+// How pjpg p learns it: a pass whose models' counters start plain tells, of
+// each counter that a model moved, its P as the model ends and the updates e
+// behind it (told()). A counter's start is the models' mean, no model's weight
+// over kCap, and as many updates as their disagreement allows: with S the
+// weighted squares of their distances from the mean m, the share rho of
+// m (1 - m) that is between models is what of S their own updates do not
+// explain (the moments' estimate of a beta-binomial's), here drawn to
+// 1 / (kN0 + 1) as by kPri models more; the count is twice the 1 / rho - 1 that
+// it stands for (the updates to come are of one image, whose counters drift).
+struct PriorCells {
+  static constexpr i64 kCap = 64, kMin = 64, kPri = 2, kN0 = 16;
+  struct Sum {
+    u32 w, ww, e, n;  // the weights, their squares, the updates and the models
+    u64 wp, wpp;      // the weights by P (Q16), by its square (Q24)
+    u64 we, wwe;      // the weights and their squares by 1 / e (Q12)
+  };
+  char name[12];
+  sz cells;  // (the family's counters; 0: it has no such start)
+  Sum* s;    // the pass's
+  Buf<u16> cur;
+  bool on;
+  template <class T>
+  void Init(const char* nm, PriorRef<T> r, sz n) {
+    memset((void*)this, 0, sizeof *this);
+    snprintf(name, sizeof name, "%s", nm), cells = n;
+    on = r.p != nullptr;
+    for (sz i = 0; i < r.n; i++) cur.push_back((u16)r.p[i]);
+  }
+  void drop() {
+    if (s) tc_unmap(s, cells * sizeof(Sum)), s = nullptr;
+  }
+  void Quit() { drop(), cur.Quit(); }
+  PriorRef<u16> ref() const { return {on ? cur.p : nullptr, on ? cur.size() : 0}; }
+  // counter k as a model leaves it: P (Q16), e updates from 1/2 of the weight
+  // w0 / 2 of one
+  void told(sz k, u32 P, u32 e, int w0) {
+    if (!e) return;
+    if (!s) s = (Sum*)tc_map(cells * sizeof(Sum), "a family's counters' sums");
+    const i64 q = ((i64)P * (2 * (i64)e + w0) - 32768 * (i64)w0) / (2 * (i64)e), p = q < 0 ? 0 : q > 65535 ? 65535 : q;
+    const u32 w = e < kCap ? e : (u32)kCap;
+    Sum& a = s[k];
+    a.w += w, a.ww += w * w, a.e += e, a.n++;
+    a.wp += (u64)(w * p), a.wpp += (u64)(w * (p * p >> 8));
+    a.we += w * 4096 / e, a.wwe += w * w * 4096 / e;
+  }
+  // its code (start's u16)
+  static u16 code(const Sum& a) {
+    const i64 w = a.w, m = ((i64)a.wp + 16384) * 2 / (w * 2 + 1), v = m * (65536 - m) >> 8;  // (Q16, Q24)
+    const i64 S = (i64)a.wpp - (m * (i64)a.wp >> 7) + ((m * m >> 8) * w);
+    const i64 x = S <= 0 ? 0 : v > 0 ? S * 4096 / v : 0, A = (i64)a.we - (i64)a.wwe / w, B = w * 4096 - (i64)a.ww * 4096 / w;
+    const i64 c = kPri * w * 4096 / a.n, hi = B - A + c, lo = x - A + c / (kN0 + 1);  // rho = lo / hi
+    const i64 n = lo <= 0 ? 256 : hi <= lo ? 1 : 2 * (hi - lo) / lo;
+    int j = 0;
+    while (j < 15 && n * n > (i64)kCellN[j] * kCellN[j + 1]) j++;
+    const i64 q = m >> 4;
+    return (u16)((q < 0 ? 0 : q > 4095 ? 4095 : q) << 4 | j);
+  }
+  // the pass done: the start
+  void next() {
+    if (!cells || !s) return;
+    cur.clear(), on = true;
+    cur.push_back((u16)(cells / 16)), cur.push_back((u16)(cells / 16 >> 16));
+    sz g = 0;
+    for (sz i = 0; i < cells / 16; i++) {
+      u16 v[16], m = 0;
+      int n = 0;
+      for (int j = 0; j < 16; j++)
+        if (s[i * 16 + j].e >= kMin) m |= (u16)(1 << j), v[n++] = code(s[i * 16 + j]);
+      if (!m) continue;
+      for (; i - g > 65535; g += 65535) cur.push_back(65535), cur.push_back(0);
+      cur.push_back((u16)(i - g)), cur.push_back(m), cur.append(v, n);
+      g = i;
+    }
+    drop();
+  }
+};
+
 // The tables, by family (Model's kFam_ numbers): the mixers' weights
-// (jp_FAM), their covariances (jc_FAM), the SSEs' points (ja_FAM), and the
-// fits' (jp_fits)
+// (jp_FAM), their covariances (jc_FAM), the SSEs' points (ja_FAM), the fits'
+// (jp_fits), and the counters' (jk_FAM)
 struct PriorTrain {
   static constexpr int N = 16;
   Gate g;
   bool learn;  // the round's models tell what they learnt
+  bool cells;  // (and only their counters, which start plain)
   bool kept;   // (their rows of planes that take kept parts alone)
   PriorTab jp[N], jc[N], ja[N], fits;
+  PriorCells jk[N];
 };
 // pjpg p's, which the compressor's models then start from in place of
 // prior.inc's (null: not that run)

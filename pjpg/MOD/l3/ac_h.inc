@@ -75,14 +75,14 @@ static const byte H3_ac_x9_s9[16+1]={ 0,0,1,1,1,1,1,2,3,4,5,5,5,5,6,6,6 };
 
 
 
-static const int H3_ac_lim = (452+0) * (1);
+static const int H3_ac_lim = (1000+0) * (1);
 static const int H3_ac_limz = (64+0) * (1);
 static const int H3_ac_psn = (16+0) * (1);
 static const int H3_ac_kg = (83+0) * (1);
 static const int H3_ac_ke = (11+0) * (1);
 static const int H3_ac_kf = (64+0) * (1);
 static const int H3_ac_sg = (96+0) * (1);
-static const int H3_ac_se = (8+0) * (1);
+static const int H3_ac_se = (13+0) * (1);
 static const int H3_ac_bz0 = (5+0) * (1);
 static const int H3_ac_bz1 = (6+0) * (1);
 static const int H3_ac_bz2 = (4+0) * (1);

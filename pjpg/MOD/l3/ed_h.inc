@@ -66,14 +66,14 @@ static const byte H3_ed_x9_pbq[127+1]={ 0,0,0,1,1,2,2,2,3,3,3,4,4,4,4,4,4,4,4,4,
 
 
 
-static const int H3_ed_lim = (464+0) * (1);
+static const int H3_ed_lim = (742+0) * (1);
 static const int H3_ed_limz = (193+0) * (1);
 static const int H3_ed_psn = (15+0) * (1);
 static const int H3_ed_kg = (83+0) * (1);
 static const int H3_ed_ke = (11+0) * (1);
 static const int H3_ed_kf = (64+0) * (1);
 static const int H3_ed_sg = (96+0) * (1);
-static const int H3_ed_se = (8+0) * (1);
+static const int H3_ed_se = (13+0) * (1);
 static const int H3_ed_bz0 = (4+0) * (1);
 static const int H3_ed_bz1 = (4+0) * (1);
 static const int H3_ed_bz2 = (5+0) * (1);

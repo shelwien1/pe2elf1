@@ -9,6 +9,14 @@
 //
 //   ./mk.sh famtune             (the binary, ./famtune)
 //   famtune FAMILY DUMP...      e.g. famtune ac dump/*/ac.dump
+//   famtune FAMILY DUMP... -- DUMP...
+//
+// Dumps before a "--" are not counted: the family's counters' start is
+// learnt of them (pjpg p's way, ptab.inc), its mixers' and SSEs' too in
+// $FT_ROUNDS rounds (0) from prior.inc's, or, with $FT_PLAIN set, from the
+// plain one (a mixer's contexts changed: its rows are others), and the others
+// coded from it. So a context is judged with the start that it would have,
+// on images that start has not seen.
 //
 // Each dump file holds one or more archives (R), each coded from a fresh
 // state, as pjpg codes each archive.
@@ -38,6 +46,7 @@
 #endif
 
 #define PJ_TUNING  // (the families' parameters are no constants here)
+#define PJ_CELLS_ONLY  // (the counters' pass codes nothing: fam.inc, jfam.inc)
 // (the coder's bytes go through a coroutine's output, rcio.inc)
 #include "../Lib3/common.inc"
 #include "../Lib3/coro3b.inc"
@@ -97,12 +106,40 @@ int hint_state(const char*& p, const char* e) {
   return (int)hs;
 }
 
+// what the family starts from (each table's first): prior.inc's, or the
+// learnt; whether its mixers' contexts are still those of prior.inc's
+struct Start {
+  PriorTrain T;
+  template <class F>
+  void prime(F* f) {
+    if (T.jp[0].on && T.jp[0].cur.size() != F::prior_n()) {
+      PriorTab* const t[3] = {&T.jp[0], &T.jc[0], &T.ja[0]};
+      for (PriorTab* p : t) p->on = false, p->cur.clear();
+    }
+    f->prime(T.jp[0].ref(), T.jc[0].ref());
+    if (!T.cells) f->prime_cells(T.jk[0].ref());
+  }
+  template <class P, class Q, class A, class K>
+  void Init(P jp, Q jc, A ja, K jk, sz cells) {
+    memset((void*)this, 0, sizeof *this);
+    T.g.open();
+    T.jp[0].Init("jp", false, 8, 0), T.jp[0].from(jp), T.jp[0].fix = !T.jp[0].on;
+    T.jc[0].Init("jc", false, 6, 0), T.jc[0].from(jc), T.jc[0].fix = !T.jc[0].on;
+    T.ja[0].Init("ja", true, 8, 307), T.ja[0].from(ja), T.ja[0].fix = !T.ja[0].on;
+    T.jk[0].Init("jk", jk, jp.p ? cells : 0);
+    PriorTab* const t[3] = {&T.jp[0], &T.jc[0], &T.ja[0]};
+    for (PriorTab* p : t)
+      if (getenv("FT_PLAIN")) p->on = false, p->cur.clear();
+  }
+};
+Start g_start;
+
 // One family's dumps, as Model codes them: its tables mapped fresh at each
 // archive (zero, as tc_table maps them), the hint's counters made at once
 // (code() makes them at its first hint, zero too); the family of bytes by
 // its own class (bm.inc), as tc_fam_of picks it
-template <class C, class P, class Q>
-void replay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior) {
+template <class C>
+void replay(char** files, int n, tc_rc<0>& rc) {
   typedef typename tc_fam_of<0, C>::type F;
   static const int any = 0;  // (prpa only set: what bitm() asks of it)
   F* f = nullptr;              // the family (the last stream's), on zeroed pages
@@ -117,10 +154,10 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior) 
     while (p < e) {
       char tag = *p++;
       if (tag == 'R') {
+        if (f) f->Quit(), tc_unmap(f, sizeof(F));
         if (t) C::quit(t), tc_unmap(t, sizeof(typename C::T));
         t = (typename C::T*)tc_map(sizeof(typename C::T));
         C::init(t);
-        if (f) f->Quit(), tc_unmap(f, sizeof(F));
         f = (F*)tc_map(sizeof(F), "a family");
         f->Init();
         f->wire(t, &rc);
@@ -134,9 +171,10 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior) 
       switch (tag) {
         case 'P':  // (archive version 29 on: the trained start, prior.inc)
           if (tc_dump_get(p, e))
-            f->prime(prior_ref(prior), prior_ref(cprior));
+            g_start.prime(f);
           else  // (the plain one)
             f->prime(prior_ref(nullptr), prior_ref(nullptr));
+          if (prior_train) f->learn(&prior_train->jp[0], &prior_train->jc[0]), f->learn_cells(&prior_train->jk[0]);
           break;
         case 'M': {
           int* v = reinterpret_cast<int*>(&D);
@@ -191,8 +229,8 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior) 
 
 // A value family's dumps (jfam.inc), as JModel codes them: its tables
 // mapped fresh at each archive, its mixers and SSEs made anew
-template <class C, class P, class Q, class A>
-void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior, const A& aprior) {
+template <class C>
+void vreplay(char** files, int n, tc_rc<0>& rc) {
   typedef jv_fam<0, C> F;
   F* f = nullptr;
   typename C::T* t = nullptr;
@@ -219,12 +257,13 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& cprior,
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
         case 'P':
-          f->prime(prior_ref(prior), prior_ref(cprior)), f->prime_sse(prior_ref(aprior));
+          g_start.prime(f);
+          f->prime_sse(g_start.T.ja[0].ref());
+          if (prior_train) f->learn(&prior_train->jp[0], &prior_train->jc[0], &prior_train->ja[0]), f->learn_cells(&prior_train->jk[0]);
           break;
         case 'C': {
-          i64 b = tc_dump_get(p, e);
-          if (b < 1 || b > 31) err_raise("a cap of %" PRId64 " bits in a dump", b);
-          f->cap((int)b);
+          tc_dump_get(p, e);  // (before version 153 the tables' bits by the image's size)
+          f->lay();
           break;
         }
         case 'M': {
@@ -272,14 +311,35 @@ struct Replay : tc_rc<0> {
     failed = false;
     err[0] = 0;
   }
+  // the family's start learnt, where dumps are given for it, and the others
+  // coded: bits0 those before
+  u64 bits0;
+  template <class C, class F, class P, class Q, class A, class K>
+  void run(F* replay, sz cells, P jp, Q jc, A ja, K jk) {
+    g_start.Init(jp, jc, ja, jk, cells);
+    PriorTrain& T = g_start.T;
+    char** f = argv + 2;
+    int n = argc - 2, m = 0;
+    while (m < n && strcmp(f[m], "--")) m++;
+    if (m < n) {
+      const char* e = getenv("FT_ROUNDS");
+      prior_train = &T, T.learn = T.cells = true;
+      replay(f, m, *this), T.jk[0].next(), T.cells = false;
+      for (int r = e ? atoi(e) : 0; r > 0; r--) replay(f, m, *this), T.jp[0].next(), T.jc[0].next(true), T.ja[0].next();
+      prior_train = nullptr;
+      f += m + 1, n -= m + 1;
+    }
+    bits0 = tc_bits[0];
+    replay(f, n, *this);
+  }
   void do_process() {
     io_init();
     ErrTrap t;  // (an error: err.inc)
     if (!setjmp(t.jb)) {
       err_push(t);
       rc_Init();
-#define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, jc_##F) :
-#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, jc_##F, ja_##F) :
+#define FT_FAM(F) !strcmp(argv[1], #F) ? run<FtLv::F>(replay<FtLv::F>, tc_fam_of<0, FtLv::F>::type::cells_n(), prior_ref(jp_##F), prior_ref(jc_##F), prior_ref(nullptr), prior_ref(jk_##F)) :
+#define FT_VFAM(F) !strcmp(argv[1], #F) ? run<FtLv::F>(vreplay<FtLv::F>, jv_fam<0, FtLv::F>::cells_n(), prior_ref(jp_##F), prior_ref(jc_##F), prior_ref(ja_##F), prior_ref(jk_##F)) :
       PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
 #undef FT_VFAM
@@ -310,6 +370,6 @@ int main(int argc, char** argv) {
     fprintf(stderr, "famtune: %s\n", r->err);
     return 1;
   }
-  printf("%.3f\n", (double)r->tc_bits[0] / 65536 / 8);
+  printf("%.3f\n", (double)(r->tc_bits[0] - r->bits0) / 65536 / 8);
   return 0;
 }

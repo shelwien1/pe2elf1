@@ -344,14 +344,13 @@ struct jv_fam {
   i32 *wb[3], *wfb;  // (select()) the first three mixers' rows of slot 0, and the final one's
   i16 *pb[3], *pfb;  // and their covariances
   ks_pt* ab[2];      // and the first two SSEs'
-  u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
   // a large table's rows (kPackMin or more) placed from its start as the
   // coder first reaches them: row r of table i (bit i of pkm) at tab[i] +
   // (dir[i][r] - 1) * 16 (dir[i][r] 0: not yet reached), nsl[i] of them
   // placed (dirm: the directories' mapping, dirn its bytes; pkm 0 after
   // unpack(): row r at tab[i] + r * 16, as a smaller table's always). A
   // directory's entries are 16 bits (a table has at most 2^16 rows: its
-  // context hashed to 16 bits at most, cap()), a table reaching 65,535 rows
+  // context hashed to 16 bits at most), a table reaching 65,535 rows
   // placed unpacked alone (place()): half the bytes for the cache, the
   // lookup the time it took (A10 decompressed 2 % faster, a q75 Kodak photo
   // 1.3 to 3 %). The
@@ -605,7 +604,7 @@ struct jv_fam {
                        PARAM = jv_full<typename C::V>::par, HDC = jv_full<typename C::V>::dc;
   u16 lp[16 * 16];  // P(0) of a mantissa bit below the FULL, by exponent and place
 #ifdef PJPG_DUMP
-  // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), M the
+  // (the dump, IDX/famtune.cpp: R as the model starts, C its lay(), M the
   // variables of a value at make_select(), V a value() and what it is given)
   tc_dump dump_;
 #endif
@@ -623,24 +622,78 @@ struct jv_fam {
     pxl = nullptr, pxc = 0, pxd = pxi = 0;
     dry = meter = false, cost = 0;
     zon = pon = false, zx = nullptr, zw = nullptr;
-    ptab = pctab = patab = nullptr;
+    ptab = pctab = patab = nullptr, pcells = nullptr;
+    ck = {nullptr, 0}, laid = false;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
-    for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
 #ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
-  // at most 2^bits rows of each table (a small image touches fewer pages)
-  void cap(int bits) {
-    TC_DUMP(rec('C', bits));
-    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > ((sz)1 << bits) ? bits : C::hc[i]);
+  // (version 153) the counters' start (ptab.inc), where there is one, in the
+  // tables, as the first plane that may take them opens (an archive of no
+  // JPEG image never makes their pages)
+  PriorRef<u16> ck;
+  bool laid;
+  void lay() {
+    if (laid) return;
+    TC_DUMP(rec('C', 16));
+    laid = true;
+    if (ck.p) cells_start();
+  }
+  NOINLINE void cells_start() {
+    int i = 0;
+    sz o = 0, was = (sz)-1;  // (table i's first row of all; the last row, at c)
+    u32* c = nullptr;
+    cells_each(ck, cells_n(), C::name(), [&](sz k, u32 P, u32 n) {
+      const sz r = k >> 4;
+      if (r != was) {
+        was = r;
+        while (r - o >= C::kc[i]) o += C::kc[i++];
+        u32 a = (u32)(r - o);
+        if (pkm >> i & 1) a = place(i, a) - 1;
+        c = tab[i] + (sz)a * 16;
+      }
+      c[k & 15] = (P << 16 | (n < (u32)C::lim ? n : (u32)C::lim)) ^ JV_X1;
+    });
+  }
+  static sz kRows() {
+    sz n = 0;
+    for (int i = 0; i < 16; i++) n += C::kc[i];
+    return n;
+  }
+  static sz cells_n() { return kRows() * 16; }
+  template <class U>
+  void prime_cells(PriorRef<U> p) {
+    ck = {nullptr, 0};
+    if constexpr (sizeof(U) == 2) ck = p;
+  }
+  // (pjpg p, ptab.inc) the counters' as the model ends, told to table t (the
+  // model's tables whole, and started plain: PriorTrain::cells)
+  PriorCells* pcells;
+  void learn_cells(PriorCells* t) {
+    if (prior_train->learn && prior_train->cells && t->cells) pcells = t;
+  }
+  NOINLINE void told_cells() {
+    sz o = 0;
+    for (int i = 0; laid && i < 16; o += C::kc[i++])
+      for (sz r = 0; r < C::kc[i]; r++) {
+        sz a = r;
+        if (pkm >> i & 1) {
+          if (!dir[i][r]) continue;
+          a = (sz)dir[i][r] - 1;
+        }
+        const u32* const c = tab[i] + a * 16;
+        for (int j = 0; j < 16; j++)
+          if (c[j]) pcells->told((o + r) * 16 + (sz)j, (c[j] ^ JV_X1) >> 16, ((c[j] ^ JV_X1) & 1023) - 1, 3);
+      }
   }
   void Quit() {
 #ifdef PJPG_DUMP
     dump_.Quit();
 #endif
     if (ENC && ptab) told(true), ptab = pctab = patab = nullptr;
+    if (ENC && pcells) prior_train->g.lock(), told_cells(), prior_train->g.unlock(), pcells = nullptr;
     for (int i = 0; i < 4; i++) {
       mem_free(W[i]), W[i] = nullptr;
       if (P[i]) tc_unmap(P[i], mix_rows(i) * sizeof(i16) * JV_NIN * JV_NIN), P[i] = nullptr;
@@ -769,7 +822,7 @@ struct jv_fam {
   // ends (the predictions' weights in their places: zmode())
   PriorTab *ptab, *pctab, *patab;
   void learn(PriorTab* m, PriorTab* c, PriorTab* a) {
-    if (prior_train->learn) ptab = m, pctab = c, patab = a, told(false);
+    if (prior_train->learn && !prior_train->cells) ptab = m, pctab = c, patab = a, told(false);
   }
   NOINLINE void told(bool end) {
     constexpr bool TM = jv_full<typename C::V>::tm;
@@ -810,7 +863,7 @@ struct jv_fam {
   // the counters' rows of a value to come, on their way into the cache
   INLINE void pre(const jvx& X) const {
     for (int i = 0; i < 16; i++) {
-      u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
+      u32 r = C::hc[i] ? tc_hrow((u32)X.c[i], C::hc[i]) : (u32)X.c[i];
       if (pkm >> i & 1) {
         const u32 d = dir[i][r];
         if (!d) continue;
@@ -853,7 +906,7 @@ struct jv_fam {
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
     for (int i = 0; i < 16; i++) {
-      u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
+      u32 r = C::hc[i] ? tc_hrow((u32)X.c[i], C::hc[i]) : (u32)X.c[i];
       if (pkm >> i & 1) {
         u32 d = dir[i][r];
         if (!d) d = place(i, r);
@@ -885,6 +938,12 @@ struct jv_fam {
     const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
     const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
     const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
+#ifdef PJ_CELLS_ONLY
+    if (prior_train && prior_train->cells) {
+      for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
+      return b;
+    }
+#endif
     // the three SSEs' rows of slot n (17 points of 8 bytes, three lines),
     // fetched as the decision starts: the points its d picks are read at the
     // end of the chain from the counters through the mixers
