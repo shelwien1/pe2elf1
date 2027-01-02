@@ -13,11 +13,10 @@ struct Geom {
   float bx[8][16], by[8][16];
   Geom(int W, int H) : w(W), h(H), n(W * H), nrm(float(W * H) / 64) {
     for(int u = 0; u < 8; u++) {
-      double a = u ? 0.5 : sqrt(0.125);
       for(int x = 0; x < w; x++)
-        bx[u][x] = float(a * cos((2 * x + 1) * u * M_PI / (2 * w)));
+        bx[u][x] = w == 16 ? dct_f16[u][x] : dct_f8[u][x];
       for(int y = 0; y < h; y++)
-        by[u][y] = float(a * cos((2 * y + 1) * u * M_PI / (2 * h)));
+        by[u][y] = h == 16 ? dct_f16[u][y] : dct_f8[u][y];
     }
     for(int v = 0; v < 8; v++)
       for(int u = 0; u < 8; u++)

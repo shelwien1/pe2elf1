@@ -73,7 +73,7 @@ class Search {
     std::vector<byte> s(A.px, A.px + size_t(A.W0) * A.H0 * A.nc), p(s.size());
     for(int y = 0; y < A.H0; y++)
       memcpy(&p[size_t(y) * A.W0 * A.nc], &A.pred[(size_t(y + A.oy) * A.P.W + A.ox) * A.nc], size_t(A.W0) * A.nc);
-    M.residual(s, p, A.W0, A.H0, A.nc, A.ox, A.oy);
+    M.plain(s, p, A.W0, A.H0, A.nc, A.ox, A.oy);
     C.flush();
     return write_jpeg(J, Bytes()).size() + o.size();
   }

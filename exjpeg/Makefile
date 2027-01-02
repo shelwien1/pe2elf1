@@ -9,6 +9,10 @@ exjpeg: exjpeg.cpp $(INCS)
 	$(CXX) $(CXXFLAGS) exjpeg.cpp -o $@ $(LDFLAGS)
 test/modelcheck: test/modelcheck.cpp $(INCS)
 	$(CXX) $(CXXFLAGS) test/modelcheck.cpp -o $@ $(LDFLAGS)
+# tables.inc is part of the source: every build has to use the same numbers, so it's only made on request
+tables: gen/tables.cpp
+	$(CXX) -std=c++17 -O1 gen/tables.cpp -o gen/tables
+	gen/tables > tables.inc
 clean:
-	rm -f exjpeg test/modelcheck
-.PHONY: all clean
+	rm -f exjpeg test/modelcheck gen/tables
+.PHONY: all clean tables

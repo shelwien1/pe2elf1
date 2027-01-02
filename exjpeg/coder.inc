@@ -6,7 +6,7 @@ struct LogTab {
   s16 st[4096];
   LogTab() {
     for(int i = 0; i < 4096; i++)
-      sq[i] = int(65536.0 / (1.0 + exp(-(i - 2048) / 256.0)) + 0.5);
+      sq[i] = squash_tab[i];
     int p = 0;
     for(int i = 0; i < 4096; i++) {
       while(p < 4095 && sq[p] < i * 16 + 8)

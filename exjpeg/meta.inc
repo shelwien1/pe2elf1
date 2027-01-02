@@ -1,6 +1,6 @@
 // exjpeg - serialization of everything the JPEG does not carry: decoder model, BMP layout, residual
 
-enum { META_VERSION = 1 };
+enum { META_VERSION = 2 }; // 1: residual coded without prediction
 
 struct Meta {
   int ox = 0, oy = 0;
@@ -102,8 +102,17 @@ public:
     }
   }
 
-  // residual px-pred; contexts come from already coded neighbours and the other channels of the pixel
-  void residual(std::vector<byte> &px, const std::vector<byte> &pred, int W, int H, int nc, int ox, int oy) {
+  // residual px-pred, for a window at ox,oy of the decoded JPEG
+  void residual(int version, std::vector<byte> &px, const std::vector<byte> &pred, const Params &P, const Coefs *K, int W, int H, int ox, int oy) {
+    if(version == 1)
+      return plain(px, pred, W, H, P.nc, ox, oy);
+    if(C.num(px != pred, n0))
+      ResidualCoder(C).run(px, pred, lost_fraction(P, K, pred, ox, oy, W, H), W, H, P.nc, ox, oy);
+    else
+      px = pred;
+  }
+  // without prediction; contexts come from already coded neighbours and the other channels of the pixel
+  void plain(std::vector<byte> &px, const std::vector<byte> &pred, int W, int H, int nc, int ox, int oy) {
     int any = 0;
     if(enc)
       any = px != pred;

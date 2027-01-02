@@ -18,16 +18,23 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
 
 // the order matters: later files use the earlier ones
 // clang-format off
 #include "common.inc"
+#include "tables.inc"
 #include "model.inc"
 #include "jpegfile.inc"
 #include "solver.inc"
 #include "analyze.inc"
 #include "bmp.inc"
 #include "coder.inc"
+#include "olsdef.inc"
+#include "ols.inc"
+#include "residual.inc"
 #include "meta.inc"
 #include "search.inc"
 // clang-format on
@@ -73,18 +80,26 @@ static void p32(Bytes &b, u32 v) {
 static const byte DIF_MAGIC[4] = {'E', 'X', 'J', 'D'};
 
 // metainfo payload: version, CRC32 of the BMP, coded fields and residual
-static Bytes pack_meta(Params P, Bmp B, Meta M, const std::vector<byte> &samples, const std::vector<byte> &pred, u32 crc) {
-  Bytes o;
-  o.push_back(META_VERSION);
-  p32(o, crc);
-  Coder C(o);
-  MetaCodec K(C);
-  int W = B.W, H = B.H;
-  K.fields(P, B, M);
-  std::vector<byte> s = samples;
-  K.residual(s, pred, W, H, P.nc, M.ox, M.oy);
-  C.flush();
-  return o;
+static Bytes pack_meta(const JpegImage &J, Bmp B, Meta M, const std::vector<byte> &samples, const std::vector<byte> &pred, u32 crc) {
+  // with and without prediction; the latter wins when there is (almost) nothing to correct
+  Bytes best;
+  for(int v = 1; v <= META_VERSION; v++) {
+    Bytes o;
+    o.push_back(byte(v));
+    p32(o, crc);
+    Coder C(o);
+    MetaCodec K(C);
+    Params P = J.P;
+    K.fields(P, B, M);
+    std::vector<byte> s = samples;
+    K.residual(v, s, pred, J.P, J.K, B.W, B.H, M.ox, M.oy);
+    C.flush();
+    if(v == 1 || o.size() < best.size())
+      best.swap(o);
+    if(samples == pred)
+      break;
+  }
+  return best;
 }
 
 static std::vector<byte> crop(const Params &P, const std::vector<byte> &a, int ox, int oy, int W, int H) {
@@ -101,6 +116,7 @@ struct Restored {
   std::vector<byte> pred;
   Bytes file;
   size_t meta = 0;
+  int version = 0;
   u32 crc = 0;
 };
 
@@ -122,9 +138,10 @@ static Restored restore(const Bytes &jpg, const Bytes *dif) {
     if(m.empty())
       fail("no exjpeg metainfo inside of the JPEG (separate .dif file?)");
   }
-  if(m.size() < 6 || m[0] != META_VERSION)
+  if(m.size() < 6 || m[0] < 1 || m[0] > META_VERSION)
     fail("unsupported metainfo version");
   R.meta = m.size();
+  R.version = m[0];
   R.crc = Bmp::g32(&m[1]);
   Coder C(m, 5);
   MetaCodec K(C);
@@ -133,7 +150,7 @@ static Restored restore(const Bytes &jpg, const Bytes *dif) {
   predict(J.P, J.K, full);
   R.pred = crop(J.P, full, M.ox, M.oy, B.W, B.H);
   std::vector<byte> s;
-  K.residual(s, R.pred, B.W, B.H, J.P.nc, M.ox, M.oy);
+  K.residual(m[0], s, R.pred, J.P, J.K, B.W, B.H, M.ox, M.oy);
   if(M.gray3) {
     B.px.resize(s.size() * 3);
     for(size_t i = 0; i < s.size(); i++)
@@ -197,7 +214,7 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
     printf(", %zu bytes after the image", B.suffix.size());
   printf(", crc32 %08x\n", R.crc);
   printf("  jpeg: %dx%d, %d component%s, %.3f bits per pixel\n", P.W, P.H, P.nc, P.nc > 1 ? "s" : "", jpg * 8.0 / (double(P.W) * P.H));
-  printf("  metainfo: %zu bytes, version %d, %s\n", R.meta, META_VERSION, sep ? "separate file" : "inside of the JPEG");
+  printf("  metainfo: %zu bytes, version %d (%s prediction), %s\n", R.meta, R.version, R.version > 1 ? "with" : "without", sep ? "separate file" : "inside of the JPEG");
   for(int c = 0; c < P.nc; c++) {
     const Coefs &K = R.J.K[c];
     size_t nz = 0;
@@ -297,7 +314,7 @@ static int cmd_c(const char *in, const char *out, const char *dif) {
   J.P = A.P;
   for(int c = 0; c < nc; c++)
     J.K[c] = A.K[c];
-  Bytes m = pack_meta(A.P, B, M, s, crop(A.P, A.pred, A.ox, A.oy, B.W, B.H), crc32(f.data(), f.size())), jpg, d;
+  Bytes m = pack_meta(J, B, M, s, crop(A.P, A.pred, A.ox, A.oy, B.W, B.H), crc32(f.data(), f.size())), jpg, d;
   if(dif) {
     jpg = write_jpeg(J, Bytes());
     d.assign(DIF_MAGIC, DIF_MAGIC + 4);
@@ -305,7 +322,8 @@ static int cmd_c(const char *in, const char *out, const char *dif) {
     d.insert(d.end(), m.begin(), m.end());
   } else
     jpg = write_jpeg(J, m);
-  if(A.evidence < 1.0 && (A.bad > total / 2 || jpg.size() + d.size() >= f.size()) && !o_force) {
+  // (camera pictures reach 1.4, decoded JPEGs which are mostly wrong have more than 6)
+  if(A.evidence < 3.0 && (A.bad > total / 2 || jpg.size() + d.size() >= f.size()) && !o_force) {
     fprintf(stderr, "exjpeg: %s does not look like a decoded JPEG (use -f to convert it anyway)\n", in);
     return 2;
   }
