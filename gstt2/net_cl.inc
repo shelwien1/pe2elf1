@@ -522,7 +522,10 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
 // word each (rows apart by 4 banks mod 8: a warp's loads of a fragment hit
 // 32 banks).  Activations, errors and partial sums as fwdbwd's; 4 barriers a
 // step forward (fwdbwd: 6) and 3 backward (4): the next step's input x and
-// the errors of O' one step ahead
+// the errors of O' one step ahead.  What waits on no product is out of the
+// steps: the window's symbols and the nodes of their bits in local memory at
+// the start, the partial sums a step adds to (VP, VBP, EP) loaded a phase or
+// a step before (their last writer is the same work-item)
 #define KS (TH/TE)                      // warps a tile of E rows (by inputs)
 #define SWE (E/2+4)                     // a lane's words in local memory of an input of E, of H
 #define SWH (H/2+4)
@@ -620,36 +623,38 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   const float kz = qn ? exp2(LSX[3]) : 1.0f, kr = qn ? exp2(LSX[6]) : 1.0f, kc = qn ? exp2(LSX[9]) : 1.0f, ko = qn ? exp2(LSX[12]) : 1.0f;
   __local uint xsw[2][LB][SWE], hsw[LB][SWH], rhsw[LB][SWH], dysw[2][LB][SWE], dgw[3][LB][SWH];   // dgw: dz dr dc
   __local float hf[LB][H], yp[KS][LB][E], ep[KS][LB][E], gp[LB][4];
-  __local float erb[LB][8], sbb[LB][8], lbb[LB][8], dgb[LB][T];
-  __local int ndb[LB][8], symb[LB][T];
+  __local float erb[LB][8], sbb[LB][8], lbb[LB][8], dgb[LB][T], gq[H];
+  __local int symb[LB][T];
+  __local short syb[LB][T];
+  __local uchar ndb[LB][T][8];
   MMA_LOC
   const uint t0 = w*T;
   const int TT = (int)min((uint)T, cs-t0);
   const int te = wp%TE, ks = wp/TE, R0 = wp*16+2*g, RE = te*16+2*g;
-  // its words of E inputs: lane xl (none if LB), word xw (rows 2xw, 2xw+1),
-  // the lane's bytes and the next step's symbol
-  int xl[NXP], xw[NXP], xs[NXP];
-  uint xi[NXP], xn[NXP];
-  ALL(m, NXP) {
-    const int x = lid+m*2*H;
-    xl[m] = min(x/(E/2), LB); xw[m] = x%(E/2);
-    const uint lane = lo+g0+(uint)xl[m];
-    xi[m] = xl[m]<LB && lane<nl ? lane*cs : 0; xn[m] = xl[m]<LB && lane<nl ? min(cs, n-xi[m]) : 0;
-    xs[m] = t0==0 || t0>xn[m] ? A : IDX[D[xi[m]+t0-1]];
+  // its words of E inputs: lane xl (none if LB), word xw (rows 2xw, 2xw+1)
+  int xl[NXP], xw[NXP];
+  ALL(m, NXP) { const int x = lid+m*2*H; xl[m] = min(x/(E/2), LB); xw[m] = x%(E/2); }
+  // the window's symbols: step t's input (symb, SYM; A: none), its byte (syb,
+  // -1 past the lane's bytes) and the nodes of its bits (ndb; 0xff: none, as
+  // NN <= 255); G
+  for( int q = lid; q<LB*T; q += 2*H ) {
+    const int l = q/T, t = q-l*T;
+    const uint lane = lo+g0+(uint)l, li = lane<nl ? lane*cs : 0, ll = lane<nl ? min(cs, n-li) : 0, u = t0+(uint)t;
+    const int s_ = u<ll && u>0 ? IDX[D[li+u-1]] : A, sy = u<ll ? D[li+u] : -1;
+    symb[l][t] = s_; syb[l][t] = (short)sy;
+    if( t<TT || t==0 ) SYM[ACT(t, g0+l)] = s_;
+    ALL(b, 8) { const int d = sy>=0 ? TID[(sy|256)>>(8-b)] : -1; ndb[l][t][b] = d>=0 ? (uchar)d : (uchar)0xff; }
   }
-  // step t's input x (and its symbol), the next step's symbol
-#define PREP(t) ALL(m, NXP) if( xl[m]<LB ) { \
-    const bool v_ = t0+(t)<xn[m]; \
-    if( !v_ ) xs[m] = A; \
-    xsw[(t)&1][xl[m]][xw[m]] = bf2(Q[xs[m]*E+2*xw[m]], Q[xs[m]*E+2*xw[m]+1]); \
-    if( xw[m]==0 ) { symb[xl[m]][t] = xs[m]; SYM[ACT(t, g0+xl[m])] = xs[m]; } \
-    xs[m] = IDX[v_ ? D[xi[m]+t0+(t)] : 0]; \
-  }
+  for( int q = lid; q<H; q += 2*H ) gq[q] = Q[L.G+q];
+  barrier(CLK_LOCAL_MEM_FENCE);
+  // step t's input x
+#define PREP(t) ALL(m, NXP) if( xl[m]<LB ) { const int s_ = symb[xl[m]][t]; xsw[(t)&1][xl[m]][xw[m]] = bf2(Q[s_*E+2*xw[m]], Q[s_*E+2*xw[m]+1]); }
   // the nodes: work-item lid < 8*LB node nb of lane nv (nb 0: the lane's sums)
   const int nb = lid&7, nv = lid>>3;
   const bool nr = lid<8*LB;
-  uint ni = 0, nn = 0;
-  if( nr ) { const uint lane = lo+g0+nv; ni = lane<nl ? lane*cs : 0; nn = lane<nl ? min(cs, n-ni) : 0; }
+  uint ni = 0;
+  if( nr ) { const uint lane = lo+g0+nv; ni = lane<nl ? lane*cs : 0; }
+  const float gbv = Q[L.GB];
   float h[4];
   ALL(i, 4) {
     const int row = R0+(i>>1), ln = 2*qq+(i&1);
@@ -713,65 +718,71 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
     if( wp==TH-1 ) {
       const int ln = (lid&31)>>2, pt = lid&3;
       float s_ = 0;
-      ALL(k, H/4) s_ += Q[L.G+pt*(H/4)+k]*hf[ln][pt*(H/4)+k];
+      ALL(k, H/4) s_ += gq[pt*(H/4)+k]*hf[ln][pt*(H/4)+k];
       gp[ln][pt] = s_;
     }
     if( t+1<TT ) PREP(t+1)
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(4)
+    // the partial sums this step adds to, loaded now (so that the next phase
+    // waits on none): VP by the words' owners, VBP by the lanes' nb 0
+    float vp[NXP][8][2], vb[8];
+    ALL(m, NXP) if( xl[m]<LB ) ALL(b, 8) {
+      const int nd = ndb[xl[m]][t][b];
+      ALL(j, 2) vp[m][b][j] = nd!=0xff ? VP[((g0+xl[m])*NN+nd)*E+2*xw[m]+j] : 0.0f;
+    }
+    if( nr && nb==0 ) ALL(b, 8) { const int nd = ndb[nv][t][b]; vb[b] = nd!=0xff ? VBP[(g0+nv)*NN+nd] : 0.0f; }
     if( nr ) {
-      int nd = -1;
       float er = 0, sb = 0, lb = 0;
       const uint at = ni+t0+t;
-      const int sy = t0+t<nn ? D[at] : -1;
-      const float ga = Q[L.GB]+gp[nv][0]+gp[nv][1]+gp[nv][2]+gp[nv][3];
+      const int sy = syb[nv][t], nd = ndb[nv][t][nb];
+      const float ga = gbv+gp[nv][0]+gp[nv][1]+gp[nv][2]+gp[nv][3];
       if( nb==0 ) mg = ga>-1.0f && ga<4.0f ? 1.0f : ga>=4.0f ? 2.0f : -2.0f;      // as the host's (train.inc)
-      if( sy>=0 ) {
+      if( nd!=0xff ) {
         const int bit = (sy>>(7-nb))&1;
-        nd = TID[(sy|256)>>(8-nb)];
-        if( nd>=0 ) {
-          float p4 = 0;
-          PRAG(unroll 8) for( int k = 0; k<E; k++ ) {
-            float y = 0;
-            ALL(s_, KS) y += yp[s_][nv][k];
-            p4 += Q[L.V+nd*E+k]*clamp(ko*y, -8.0f, 8.0f);
-          }
-          sb = ST[(size_t)at*8+nb]*(1.0f/256)*alpha;
-          const float p = sigm(clamp(sb*(1.0f+clamp(ga, -1.0f, 4.0f))+Q[L.VB+nd]+p4, -12.0f, 12.0f));
-          lb = -log2(bit ? p : 1.0f-p);
-          er = p-bit;
+        // V's row 4 at a time (16-byte aligned: H, E and the slots' weights
+        // multiples of 16, 16, 4), the sums in fwdbwd's order
+        __global const float4* v4 = (__global const float4*)(Q+L.V+nd*E);
+        float p4 = 0;
+        PRAG(unroll 2) for( int k4 = 0; k4<E/4; k4++ ) {
+          const float4 v = v4[k4];
+          float y[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+          ALL(s_, KS) ALL(j, 4) y[j] += yp[s_][nv][4*k4+j];
+          p4 += v.x*clamp(ko*y[0], -8.0f, 8.0f); p4 += v.y*clamp(ko*y[1], -8.0f, 8.0f);
+          p4 += v.z*clamp(ko*y[2], -8.0f, 8.0f); p4 += v.w*clamp(ko*y[3], -8.0f, 8.0f);
         }
+        sb = ST[(size_t)at*8+nb]*(1.0f/256)*alpha;
+        const float p = sigm(clamp(sb*(1.0f+clamp(ga, -1.0f, 4.0f))+Q[L.VB+nd]+p4, -12.0f, 12.0f));
+        lb = -log2(bit ? p : 1.0f-p);
+        er = p-bit;
       }
-      erb[nv][nb] = er; sbb[nv][nb] = sb; ndb[nv][nb] = nd; lbb[nv][nb] = lb;
+      erb[nv][nb] = er; sbb[nv][nb] = sb; lbb[nv][nb] = lb;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(5)
-    // the partial sums (as fwdbwd's: a lane's old values loaded first)
+    // the partial sums (as fwdbwd's)
     ALL(m, NXP) if( xl[m]<LB ) {
       const int ln = g0+xl[m], r0 = 2*xw[m];
-      float y[2], dy[2] = {0.0f, 0.0f}, vq[8][2], vp[8][2];
+      float y[2], dy[2] = {0.0f, 0.0f}, vq[8][2];
       ALL(j, 2) { float s_ = 0; ALL(k, KS) s_ += yp[k][xl[m]][r0+j]; y[j] = ko*s_; }
+      ALL(b, 8) { const int nd = ndb[xl[m]][t][b]; ALL(j, 2) vq[b][j] = nd!=0xff ? Q[L.V+nd*E+r0+j] : 0.0f; }
       ALL(b, 8) {
-        const int nd = ndb[xl[m]][b];
-        ALL(j, 2) { vq[b][j] = nd>=0 ? Q[L.V+nd*E+r0+j] : 0.0f; vp[b][j] = nd>=0 ? VP[(ln*NN+nd)*E+r0+j] : 0.0f; }
-      }
-      ALL(b, 8) {
-        const int nd = ndb[xl[m]][b];
-        if( nd>=0 ) {
+        const int nd = ndb[xl[m]][t][b];
+        if( nd!=0xff ) {
           const float e_ = erb[xl[m]][b];
-          ALL(j, 2) { dy[j] += e_*vq[b][j]; VP[(ln*NN+nd)*E+r0+j] = vp[b][j]+e_*clamp(y[j], -8.0f, 8.0f); }
+          ALL(j, 2) { dy[j] += e_*vq[b][j]; VP[(ln*NN+nd)*E+r0+j] = vp[m][b][j]+e_*clamp(y[j], -8.0f, 8.0f); }
         }
       }
       ALL(j, 2) STS(ADY+ACT(t, ln)*E+r0+j, dy[j]*(y[j]>-8.0f && y[j]<8.0f ? 1.0f : 0.0f));
     }
     if( nr && nb==0 ) {
       const int ln = g0+nv;
-      float vb[8], dg = 0;
-      ALL(b, 8) vb[b] = ndb[nv][b]>=0 ? VBP[ln*NN+ndb[nv][b]] : 0.0f;
+      float dg = 0;
       ALL(b, 8) {
+        const int nd = ndb[nv][t][b];
         dg += erb[nv][b]*sbb[nv][b];
         lossacc += lbb[nv][b];
-        if( ndb[nv][b]>=0 ) VBP[ln*NN+ndb[nv][b]] = vb[b]+erb[nv][b];
+        if( nd!=0xff ) VBP[ln*NN+nd] = vb[b]+erb[nv][b];
       }
       dgb[nv][t] = mg==1.0f || mg*dg>0.0f ? dg : 0.0f;
     }
@@ -799,14 +810,19 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   LDR(LD_B1 LD_B2 LD_B3)
   barrier(CLK_LOCAL_MEM_FENCE);
   FBT(7)
-  // E's gradient: the X matrices' parts of step tt added up, into EP
-#define EPADD(tt) ALL(m, NXP) if( xl[m]<LB ) { \
-    __global float* e_ = EP+((g0+xl[m])*(A+1)+symb[xl[m]][tt])*E+2*xw[m]; \
+  // E's gradient: the X matrices' parts of step tt added up, into EP; its
+  // old values loaded a step before (EPLD after the last EPST: the same
+  // symbol's)
+#define EPAT(tt) (EP+((g0+xl[m])*(A+1)+symb[xl[m]][tt])*E+2*xw[m])
+#define EPLD(tt) ALL(m, NXP) if( xl[m]<LB ) { __global const float* e_ = EPAT(tt); eo[m][0] = e_[0]; eo[m][1] = e_[1]; }
+#define EPST(tt) ALL(m, NXP) if( xl[m]<LB ) { \
+    __global float* e_ = EPAT(tt); \
     float s0_ = 0, s1_ = 0; \
     ALL(k_, KS) { s0_ += ep[k_][xl[m]][2*xw[m]]; s1_ += ep[k_][xl[m]][2*xw[m]+1]; } \
-    const float o0_ = e_[0], o1_ = e_[1]; \
-    e_[0] = o0_+s0_; e_[1] = o1_+s1_; \
+    e_[0] = eo[m][0]+s0_; e_[1] = eo[m][1]+s1_; \
   }
+  float eo[NXP][2];
+  if( TT<1 ) EPLD(0)
   for( int t = TT-1; t>=0; t-- ) {
     const int tb = t&1;
     float z1[4], c1[4], hp1[4], rr1[4];
@@ -818,7 +834,8 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
       ALL(i, 4) { const int al = a+(2*qq+(i&1))*H+R0+(i>>1); z[i] = AZ[al]; c[i] = AC[al]; hp[i] = AH[al]; rr[i] = AR[al]; mk[i] = AMK[al]; }
       ALL(m, NXP) if( xl[m]<LB ) { const int ay = ACT(t-1, g0+xl[m])*E+2*xw[m]; yd[m][0] = ADY[ay]; yd[m][1] = ADY[ay+1]; }
     }
-    if( t<TT-1 ) EPADD(t+1)
+    if( t<TT-1 ) EPST(t+1)
+    EPLD(t)
     float dhn[4], dz[4], dc[4], drh[4], dr[4];
     {
       LDP(LD_B1)
@@ -869,7 +886,7 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(11)
   }
-  EPADD(0)
+  EPST(0)
   ALL(i, 4) {
     __global float* b = BP+(g0+2*qq+(i&1))*4*H+R0+(i>>1);
     b[0] = bz[i]; b[H] = br[i]; b[2*H] = bc[i]; b[3*H] = bg[i];

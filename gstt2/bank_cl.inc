@@ -318,7 +318,7 @@ __kernel WGSIZE(W*LG)
 void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar* D8, __global const uint* CODE, __global uchar* OUT, __global ushort* DUMP,
              __global const int4* TAB, __global uint* MRK, __global const short* MST, __global uint* MACC,
              __global const int4* WS, __global const int4* W2, __global int* GR, __global int* G2, __global uint* CNT, __global const ushort* APM,
-             __global const uint* MHT, __global ushort* I1, __global ushort* I2,
+             __global uint* MHT, __global ushort* I1, __global ushort* I2,
              __global const ushort* SQ, __global const short* ST, __global const uchar* PQ, __global const ushort* NQ, __global const short* SGT,
              __global const short* TID, __global const char* FORCE, __global const uchar* SYM,
              __global const i64* NX, __global const int4* NH, __global const int4* NO, __global const int4* NV, __global const i64* NC,

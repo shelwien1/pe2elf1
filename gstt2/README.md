@@ -1509,17 +1509,33 @@ the epochs that are printed or may stop the training:
   takes 40 `mma` a step (bf16's rate is fp16's: on a 3090, by
   `tools/mmabench.cpp`'s peak, one every 31 clocks or so of a
   sub-partition); forward, 4 barriers a step (`net_fwdbwd` 6: the next
-  step's x goes in with O), backward 3 (4: the errors of O' are in place a step ahead). Each
-  phase's fragments are loaded as it starts, 80 KB a work-group and step
-  from the caches (`net_fwdbwd` loads 160): then clang's PTX for sm_86
-  needs 168 registers without spills, and a compute unit holds 3
-  work-groups (enwik8's 232 on a 3090 in one round). Kept in registers for
-  the window (`GSTT2_CL_MMAREG=1`) they spill at 168 (uncapped: 240, and 226
-  the default way). So its cap is 168 by default (`GSTT2_CL_FBREGS=N` sets it,
-  0: none). Its sums are bf16's, so the model is not `net_fwdbwd`'s to the
-  last bits, nor worse: through the stand-in below on Intel's OpenCL, book1
+  step's x goes in with O), backward 3 (4: the errors of O' are in place a
+  step ahead). Each phase's fragments are loaded as it starts, 80 KB a
+  work-group and step from the caches (`net_fwdbwd` loads 160): then
+  NVIDIA's compiler gives it 166 registers (clang's PTX for sm_86: 226,
+  without spills at 168), and a compute unit holds 3 work-groups (enwik8's
+  232 on a 3090 in one round). Kept in registers for the window
+  (`GSTT2_CL_MMAREG=1`) they take 232 and spill 224 bytes at 168. So its
+  cap is 168 by default, where it is over (`GSTT2_CL_FBREGS=N` sets it, 0:
+  none). Its sums are bf16's, so the model is not `net_fwdbwd`'s to the last
+  bits, nor worse: through the stand-in below on Intel's OpenCL, book1
   192,853 bytes (`net_fwdbwd` 192,858), wcc386 209,966 (210,267), both
-  decoded. Not yet timed on a GPU. `GSTT2_CL_MMA=0` turns it off; `GSTT2_CL_MMA=2` runs
+  decoded. enwik8 on a 3090 (driver 581.57): 21,275,584 bytes
+  (`net_fwdbwd` 21,274,892), 164.5 s (253.1 s), training 99.7 s (188.3 s),
+  565 µs a window (1,623); `GSTT2_CL_MMAREG=1` 637 µs. Its clocks a step
+  there (`GSTT2_CL_FBPROF=1`, work-item 0's) were 30,600: the products'
+  phases 2,100 to 4,500 each, but 8,000 for the nodes' probabilities and
+  5,200 for the partial sums, loads that wait on one another between two
+  barriers (a byte, then its node, then V's row; the old partial sums,
+  then the new). So what waits on no product is out of the steps: at a
+  window's start its symbols, bytes and their bits' nodes go to local
+  memory (2.5 KB more, 20 KB a work-group), V's rows are read 4 floats at a
+  time, and the old partial sums are loaded a phase (VP, VBP) or a step
+  (EP) before they are added to: the last write of each is the same
+  work-item's, so it is in place. The same operations in the same order:
+  the stand-in's outputs are the earlier ones to the bit (h 32 to 128, 3 to
+  64 lanes, two windows), and so should the archives be. `GSTT2_CL_MMA=0`
+  turns it off; `GSTT2_CL_MMA=2` runs
   the same through local memory on any device, a test (a CPU's with
   `GSTT2_CL_CPUK=0 GSTT2_CL_LB=8 GSTT2_CL_LP=2`): every buffer it writes is
   `net_fwdbwd`'s within bf16's rounding (0.1 to 0.5%, h 32 to 256, e 16 to
@@ -1623,7 +1639,10 @@ the epochs that are printed or may stop the training:
   options, the device and the driver, so another version of gstt2 or of
   the driver writes new files. Later runs load the binary instead of
   compiling the source; if it does not build, the source is compiled and
-  the file written again. On NVIDIA the PTX with `.maxnreg` is written
+  the file written again. A program built from its PTX need not log its
+  registers again (the driver may have the machine code already), so a
+  loaded one's log is the `.txt`'s: `-v` says them, and the register caps
+  (`GSTT2_CL_FBREGS`) act, as at the first build. On NVIDIA the PTX with `.maxnreg` is written
   too (`…-maxnreg168-…`, with ptxas' log) but is made again from the
   program's PTX at each run. `gstt2 l -v` with it writes every shape the
   listing builds. `-v` prints the directory, marks loaded kernels "(from

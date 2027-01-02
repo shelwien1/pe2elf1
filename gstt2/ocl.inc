@@ -234,6 +234,7 @@ struct OclDev {
   int cache_hits = 0, cache_saved = 0;
   bool cache_err = false, cache_nobin = false, cached = false;   // cached: the last Program came from the cache
   std::vector<cl_program> loaded;               // the programs that did
+  std::map<cl_program, std::string> saved_log;  // their logs when they were built (the cache's .txt)
   // a failure's report: the last launch, and how many since the host last
   // waited for the device (a kernel's fault shows at the next wait)
   const std::string* last = 0;
@@ -324,6 +325,7 @@ struct OclDev {
     for( auto& p : progs ) if( p.second ) p_clReleaseProgram(p.second);
     progs.clear();
     loaded.clear();
+    saved_log.clear();
     if( q ) p_clReleaseCommandQueue(q);
     if( ctx ) p_clReleaseContext(ctx);
     q = 0; ctx = 0; ok = 0;
@@ -515,7 +517,18 @@ struct OclDev {
       for( size_t r; (r = fread(buf, 1, sizeof(buf), h))>0; ) s.append(buf, r);
       fclose(h);
       if( !b ) s += '\0';                         // (a .ptx is written without it)
-      if( cl_program p = FromBinary(s, opts) ) return p;
+      if( cl_program p = FromBinary(s, opts) ) {
+        // the log of its first build, for what a build from the binary may
+        // not say again (NVIDIA's registers)
+        if( FILE* g = fopen((f+".txt").c_str(), "rb") ) {
+          std::string t;
+          for( size_t r; (r = fread(buf, 1, sizeof(buf), g))>0; ) t.append(buf, r);
+          fclose(g);
+          const size_t k = t.find("\nbuild log:\n");
+          if( k!=std::string::npos ) saved_log[p] = t.substr(k+12);
+        }
+        return p;
+      }
       say("gstt2: opencl: kernel cache: %s does not build; the source is compiled\n", n.c_str());
     }
     return 0;
@@ -587,13 +600,18 @@ struct OclDev {
     return p;
   }
 
-  // a built program's log (with -cl-nv-verbose: NVIDIA's register use)
+  // a built program's log (with -cl-nv-verbose: NVIDIA's register use);
+  // one from the kernel cache: then the log of its first build
   std::string Log(cl_program p) {
+    const auto it = p ? saved_log.find(p) : saved_log.end();
+    std::string log;
     size_t n = 0;
-    if( !p || p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, 0, &n)!=CL_SUCCESS || n<2 ) return "";
-    std::string log(n, 0);
-    p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, n, &log[0], 0);
-    return log;
+    if( p && p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, 0, &n)==CL_SUCCESS && n>=2 ) {
+      log.assign(n, 0);
+      p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, n, &log[0], 0);
+      log.resize(strlen(log.c_str()));
+    }
+    return it==saved_log.end() ? log : log+"\n"+it->second;
   }
 
   // the registers of a kernel, from NVIDIA's log; 0: it does not say
