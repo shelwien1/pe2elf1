@@ -49,6 +49,12 @@ inline void std_table( const byte* b, int quality, bool baseline, u16* q ) {
   for( int i=0; i<64; i++ ) q[i]=u16(iclamp((b[i]*s+50)/100, 1, baseline?255:32767));
 }
 
+// quality of a standard table, 0 = it's none; comp = preferred one of the two tables
+inline int std_quality( const u16* q, int comp ) {
+  for( int i=0; i<400; i++ ) { u16 t[64]; std_table(((i/100&1)!=0)!=(comp>0)?std_chroma:std_luma, 100-i%100, i<200, t); if( !memcmp(t, q, sizeof t) ) return 100-i%100; }
+  return 0;
+}
+
 struct Analyzer {
   int W0, H0, nc; const byte* px;           // BMP samples
   Params P; int ox=0, oy=0;                // JPEG parameters and position of the BMP inside of the JPEG image

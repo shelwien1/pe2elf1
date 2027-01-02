@@ -15,10 +15,12 @@ software ignores.
     -e<0..3>  search effort (default 1)
     -f        convert even if the image does not look like a decoded JPEG
     -t<n>     number of threads
-    -v        show details of the analysis
+    -v        show details: of the analysis (c), of the image (d)
 
 `c` always decodes its own result and compares it with the input before it writes anything. `d` checks a CRC32 of
-the restored BMP. Exit codes: 0 = ok, 1 = error, 2 = the input doesn't look like a decoded JPEG, nothing written.
+the restored BMP. Both print the sizes, the decoder model and the number of differing samples; `d -v` adds the
+BMP and JPEG properties, coefficient statistics, quantization tables and the size of the differences.
+Exit codes: 0 = ok, 1 = error, 2 = the input doesn't look like a decoded JPEG, nothing written.
 
 Build with `make` (g++ or clang, C++17). The default is AVX2 code; `make CXXFLAGS=-O2` works everywhere, and the
 files are compatible.
