@@ -4,15 +4,36 @@
 // sample observations: value must lie in [lo,hi], t = best guess, wt = 1 for exact samples
 struct ObsPlane {
   int w = 0, h = 0;
-  std::vector<float> lo, hi, t, wt;
-  void init(int W, int H) {
+  float *lo = nullptr, *hi = nullptr, *t = nullptr, *wt = nullptr;
+  Buf<float> m; // memory of all four
+  void resize(int W, int H) {
     w = W;
     h = H;
     size_t n = size_t(W) * H;
-    lo.assign(n, -INF);
-    hi.assign(n, INF);
-    t.assign(n, 128);
-    wt.assign(n, 0);
+    m.resize(n * 4);
+    lo = m.p;
+    hi = lo + n;
+    t = hi + n;
+    wt = t + n;
+  }
+  void init(int W, int H) {
+    resize(W, H);
+    for(size_t i = 0, n = size_t(W) * H; i < n; i++)
+      lo[i] = -INF, hi[i] = INF, t[i] = 128, wt[i] = 0;
+  }
+  void copy(const ObsPlane &A) {
+    resize(A.w, A.h);
+    memcpy(m.p, A.m.p, m.n * sizeof(float));
+  }
+  // are all samples of a block known exactly?
+  bool known(int x0, int y0, int bw, int bh) const {
+    for(int y = 0; y < bh; y++) {
+      const float *p = wt + size_t(y0 + y) * w + x0;
+      for(int x = 0; x < bw; x++)
+        if(p[x] < 0.9f)
+          return false;
+    }
+    return true;
   }
   void block(int x0, int y0, int bw, int bh, Obs &o) const {
     for(int y = 0; y < bh; y++) {
@@ -84,6 +105,18 @@ struct YccInv {
     return false;
   }
 };
+static const YccInv ycc_invs[6] = {YccInv(COL_YCC6), YccInv(COL_YCC9), YccInv(COL_STB), YccInv(COL_FFS), YccInv(COL_FFF), YccInv(COL_FFC)};
+inline const YccInv &ycc_inv(int color) { return ycc_invs[color_index(color)]; }
+
+// set of blocks of one component
+struct BlockSet {
+  byte m[MAX_BLOCKS * MAX_BLOCKS / 8];
+  void clear(size_t n) { memset(m, 0, (n + 7) / 8); }
+  void add(size_t i) { m[i >> 3] |= byte(1 << (i & 7)); }
+  bool has(size_t i) const { return m[i >> 3] >> (i & 7) & 1; }
+};
+static BlockSet g_wrong[4]; // blocks with wrong pixels; for solve_chroma
+static Coefs g_best[4];     // best coefficients so far, same use
 
 static const byte std_luma[64] = {16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99};
 static const byte std_chroma[64] = {17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99};
@@ -113,7 +146,7 @@ inline int near_quality(const u16 *q, int comp) {
     std_table(comp > 0 ? std_chroma : std_luma, ql, true, t);
     double d = 0;
     for(int k = 0; k < 64; k++)
-      d += std::abs(std::log(double(q[k]) / t[k]));
+      d += fabs(log(double(q[k]) / t[k]));
     if(d < bd)
       bd = d, best = ql;
   }
@@ -121,39 +154,70 @@ inline int near_quality(const u16 *q, int comp) {
 }
 
 // "90 luma / ~98 chroma"; ql, qc: quality, 0 = custom table (~ the nearest standard one), -1 = any, nothing depends on it
-inline std::string quality_text(const Params &P, int ql, int qc) {
-  auto one = [&](int c, int q) { return q > 0 ? std::to_string(q) : q < 0 ? std::string("any") : "~" + std::to_string(near_quality(P.q[c], c)); };
-  return P.nc == 3 && P.color != COL_RGB ? one(0, ql) + " luma / " + one(1, qc) + " chroma" : one(0, ql);
-}
+struct QualityText {
+  char s[64];
+  QualityText(const Params &P, int ql, int qc) {
+    char t[2][16];
+    for(int c = 0; c < 2; c++) {
+      const int q = c ? qc : ql;
+      q < 0 ? snprintf(t[c], sizeof t[c], "any") : snprintf(t[c], sizeof t[c], "%s%d", q ? "" : "~", q ? q : near_quality(P.q[c], c));
+      if(P.nc == 1 || P.color == COL_RGB) {
+        memcpy(s, t[0], sizeof t[0]);
+        return;
+      }
+    }
+    snprintf(s, sizeof s, "%s luma / %s chroma", t[0], t[1]);
+  }
+};
 
-struct Analyzer {
-  int W0, H0, nc;
-  const byte *px; // BMP samples
-  Params P;
+struct AnalyzerState {
+  int W0 = 0, H0 = 0, nc = 0;
+  const byte *px = nullptr; // BMP samples
+  Params P = {};
   int ox = 0, oy = 0; // JPEG parameters and position of the BMP inside of the JPEG image
+  int quality[3] = {-1, -1, -1};
+  double evidence = 0;
+  size_t bad = 0; // BMP samples the final prediction gets wrong
+  float pv[3][64] = {};
+  double conf[3][64] = {}; // prior variances; evidence for each quantizer step
+  int effort = 1;
+  const YccInv *yi = nullptr, *yt = nullptr; // inverse colour tables: normal lines, last lines of swscale
+  bool fast = false;                         // steps follow the integer AAN scaling
+  float dcb = 0;                             // DC shift of decoders which truncate instead of rounding
+  enum { MAX_UNS = 3000 };
+  int unsolved[3] = {}, uns[3][MAX_UNS]; // unsolved blocks: number, the first ones
+  int want_idct = -1, hint_idct = -1;
+  List<int, IDCT_N> idcts; // flavours which fit about as well
+  bool want_ones[2] = {false, false}, hint_ones[2] = {false, false};
+  List<int, COL_N> similar; // colour models which fit almost as well as the best one
+};
+
+static double g_start = now();
+
+struct Analyzer : AnalyzerState {
   Coefs K[3];
   ObsPlane F[3]; // full-resolution observations
   ObsPlane O[3]; // component-resolution observations
-  int quality[3] = {-1, -1, -1};
-  double evidence = 0;
-  bool ijg = false;
-  double member = 0;
-  size_t bad = 0; // BMP samples the final prediction gets wrong
-  std::vector<byte> pred;
-  float pv[3][64];
-  double conf[3][64] = {}; // prior variances; evidence for each quantizer step
-  int effort = 1;
-  std::unique_ptr<YccInv> yi, yt; // inverse colour tables: normal lines, last lines of swscale
-  const YccInv *inv_of(int y) const { return yt && P.tail(y) ? yt.get() : yi.get(); }
+  Buf<byte> pred;
+
+  const YccInv *inv_of(int y) const { return yt && P.tail(y) ? yt : yi; }
   bool half_known() const { return P.color == COL_FFX || P.color == COL_FFH; } // integer luma, fractional chroma
 
-  Analyzer(int w, int h, int n, const byte *p) : W0(w), H0(h), nc(n), px(p) { memset(&P, 0, sizeof P); }
+  // forget everything except for the memory
+  void start(int w, int h, int n, const byte *p) {
+    (AnalyzerState &)*this = AnalyzerState();
+    W0 = w;
+    H0 = h;
+    nc = n;
+    px = p;
+    for(Coefs &k : K)
+      k.clear();
+  }
 
-  std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
   void log(const char *f, ...) const __attribute__((format(printf, 2, 3))) {
     if(!g_verbose)
       return;
-    fprintf(stderr, "[%6.2f] ", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    fprintf(stderr, "[%6.2f] ", now() - g_start);
     va_list a;
     va_start(a, f);
     vfprintf(stderr, f, a);
@@ -163,19 +227,19 @@ struct Analyzer {
   // ---- colour --------------------------------------------------------------------------------
 
   double member_rate(int color, size_t &cnt) const {
-    YccInv I(color);
-    std::vector<size_t> ok(H0, 0), all(H0, 0);
+    const YccInv &I = ycc_inv(color);
+    size_t a = 0, b = 0;
     parfor(H0, [&](int y) {
+      size_t ok = 0, all = 0;
       const byte *s = px + size_t(y) * W0 * 3;
       for(int x = 0; x < W0; x++, s += 3) {
         int o[3];
         if(s[0] - 1u < 254u && s[1] - 1u < 254u && s[2] - 1u < 254u)
-          all[y]++, ok[y] += I.inv(s[0], s[1], s[2], o);
+          all++, ok += I.inv(s[0], s[1], s[2], o);
       }
+      add_to(a, ok);
+      add_to(b, all);
     });
-    size_t a = 0, b = 0;
-    for(int y = 0; y < H0; y++)
-      a += ok[y], b += all[y];
     cnt = a;
     return b ? double(a) / b : 0;
   }
@@ -185,8 +249,8 @@ struct Analyzer {
     int w = (cdiv(ox + W0, 32) + 1) * 32, h = (cdiv(oy + H0, 32) + 1) * 32;
     for(int c = 0; c < P.nc; c++)
       F[c].init(w, h);
-    yi.reset(P.nc == 3 && P.color > COL_RGB && !chroma_frac(P.color) ? new YccInv(P.color) : nullptr);
-    yt.reset(P.nc == 3 && (P.color == COL_FFS || P.color == COL_FFH) ? new YccInv(COL_FFC) : nullptr);
+    yi = P.nc == 3 && P.color > COL_RGB && !chroma_frac(P.color) ? &ycc_inv(P.color) : nullptr;
+    yt = P.nc == 3 && (P.color == COL_FFS || P.color == COL_FFH) ? &ycc_inv(COL_FFC) : nullptr;
     parfor(H0, [&](int y) {
       const byte *s = px + size_t(y) * W0 * nc;
       size_t i = size_t(y + oy) * w + ox;
@@ -217,7 +281,7 @@ struct Analyzer {
           if(luma_range(s, a, b2)) {
             const float f = 1.0f / float(1 << chroma_frac(P.color));
             int l, h;
-            F[0].t[i] = a == b2 ? float(a) : std::min(std::max(v[0] + 0.79f, float(a)), float(b2));
+            F[0].t[i] = a == b2 ? float(a) : min(max(v[0] + 0.79f, float(a)), float(b2));
             F[0].wt[i] = 1;
             F[0].lo[i] = a - 0.5f;
             F[0].hi[i] = b2 + 0.5f;
@@ -252,8 +316,8 @@ struct Analyzer {
   static void bound(int lo, int hi, int k, long long r, int sh, int &l, int &h) {
     auto fl = [](long long a, long long b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
     long long A = lo * (1ll << sh) - r, B = (hi + 1) * (1ll << sh) - 1 - r, a = k > 0 ? -fl(-A, k) : -fl(B, -k), b = k > 0 ? fl(B, k) : fl(-A, -k);
-    l = int(std::max<long long>(l, a));
-    h = int(std::min<long long>(h, b));
+    l = int(max<long long>(l, a));
+    h = int(min<long long>(h, b));
   }
   // possible luma values of an unclipped pixel
   bool luma_range(const byte *s, int &a, int &b) const {
@@ -261,7 +325,7 @@ struct Analyzer {
     static const ColorTab T{};
     a = 1;
     b = 0;
-    for(int y = std::max(0, y0 - 2); y <= std::min(255, y0 + 3); y++) {
+    for(int y = max(0, y0 - 2); y <= min(255, y0 + 3); y++) {
       int vl, vh, ul, uh, o[3];
       linear(2, s[0] - y, vl, vh);
       linear(1, s[2] - y, ul, uh);
@@ -282,23 +346,63 @@ struct Analyzer {
 
   // ---- lattice statistics ----------------------------------------------------------------------
 
+  // coefficients of (a sample of) the exactly known blocks: absolute values, sorted
   struct Stat {
-    u16 q[64];
-    double ll[64];
-    double sum = 0;
-    int blocks = 0;
-    std::vector<std::vector<float>> d;
-    double blockarea = 64;
+    float *v = nullptr; // memory for 64 * cap values
+    int cap = 0;        // even
+    int n[64] = {}, blocks = 0;
+    int seen[64] = {}, every[64]; // number of values, every how many of them was kept: the rare ones all stay
+    void use(float *mem, int c) {
+      v = mem;
+      cap = c;
+      clear();
+    }
+    void clear() {
+      for(int k = 0; k < 64; k++)
+        n[k] = seen[k] = 0, every[k] = 1;
+      blocks = 0;
+    }
+    float *d(int k) const { return v + size_t(k) * cap; }
+    void add(int k, float x) {
+      if(seen[k]++ % every[k])
+        return;
+      float *p = d(k);
+      if(n[k] == cap) { // full: drop half of them
+        n[k] /= 2;
+        every[k] *= 2;
+        for(int i = 0; i < n[k]; i++)
+          p[i] = p[2 * i];
+      }
+      p[n[k]++] = x;
+    }
+    void done(bool threads) {
+      auto f = [this](int k) { sort(d(k), n[k], [](float a, float b) { return a < b; }); };
+      if(threads)
+        return parfor(64, f);
+      for(int k = 0; k < 64; k++)
+        f(k);
+    }
   };
-  enum { MAXQ = 2047 };
+  // one or more of them which share a table
+  struct Stats {
+    const Stat *s[3];
+    int n;
+    Stats(const Stat *a, const Stat *b = nullptr, const Stat *c = nullptr) : s{a, b, c}, n(c ? 3 : b ? 2 : 1) {}
+    const Stat *const *begin() const { return s; }
+    const Stat *const *end() const { return s + n; }
+  };
+  enum { MAXQ = 2047, MAX_STAT = 96000, MAX_GATHER = 200000 };
+  static float *stat_mem(int i) { // for find_quant and requant
+    static float m[4][64 * MAX_STAT];
+    return m[i];
+  }
 
   // log-likelihood of samples under a lattice of step q relative to a continuous distribution
   struct Dens { // residual -> density of (wrapped) noise
-    float sigma;
-    std::vector<float> g;
-    enum { R = 32 };
-    explicit Dens(float s) : sigma(s), g(R * 40, 0) {
-      for(size_t i = 0; i < g.size(); i++) {
+    enum { R = 32, N = R * 40 };
+    float sigma, g[N];
+    explicit Dens(float s) : sigma(s) {
+      for(int i = 0; i < N; i++) {
         double x = double(i) / R;
         auto n = [&](double sd) { return exp(-x * x / (2 * sd * sd)) / (sd * 2.5066283); };
         g[i] = float(0.96 * n(s) + 0.04 * n(3 * s));
@@ -306,16 +410,18 @@ struct Analyzer {
     }
     float at(float r) const {
       int i = int(fabsf(r) * R + 0.5f);
-      return size_t(i) < g.size() ? g[i] : 0;
+      return u32(i) < u32(N) ? g[i] : 0;
     }
-    double ll(const std::vector<float> &d, float q, float thr) const {
+    double ll(const Stat &S, int k, float q, float thr) const {
+      const float *d = S.d(k);
+      const int n = S.n[k];
       double s = 0;
       float iq = 1.0f / q;
       bool small = q < 6 * sigma * 3;
       // d is sorted; noise of zero coefficients must not count against large steps
-      thr = std::max(thr, std::min(0.35f * q, 7 * sigma));
-      size_t b = std::lower_bound(d.begin(), d.end(), thr) - d.begin(), step = std::max<size_t>(1, (d.size() - b) / 1500);
-      for(size_t i = b + step / 2; i < d.size(); i += step) {
+      thr = max(thr, min(0.35f * q, 7 * sigma));
+      const int b = first(d, n, thr), step = max(1, (n - b) / 1500);
+      for(int i = b + step / 2; i < n; i += step) {
         float v = d[i];
         float m = rintf(v * iq);
         float p = m > 0 ? at(v - m * q) : 0;
@@ -327,65 +433,71 @@ struct Analyzer {
           }
         s += ::log(0.98 * q * p + 0.02);
       }
-      return s * double(step);
+      return s * double(step) * S.every[k];
+    }
+    // number of sorted values below thr
+    static int first(const float *d, int n, float thr) {
+      int a = 0;
+      while(n > 0) {
+        const int h = n / 2;
+        d[a + h] < thr ? (a += h + 1, n -= h + 1) : n = h;
+      }
+      return a;
     }
   };
 
-  void gather(const ObsPlane &A, const Geom &G, Stat &S, int maxblk = 200000, float dcb = 0) const {
-    int bw = A.w / G.w, bh = A.h / G.h;
-    std::vector<int> full, flat;
-    for(int by = 0; by < bh; by++)
-      for(int bx = 0; bx < bw; bx++) {
-        bool ok = true;
-        for(int y = 0; y < G.h && ok; y++) {
-          const float *w = &A.wt[size_t(by * G.h + y) * A.w + bx * G.w];
-          for(int x = 0; x < G.w; x++)
-            if(w[x] < 0.9f) {
-              ok = false;
-              break;
-            }
-        }
-        if(!ok)
-          continue;
-        // rounding errors are only independent if neither all rows nor all columns are alike
-        const float *t = &A.t[size_t(by * G.h) * A.w + bx * G.w];
-        bool r = true, c = true;
-        for(int y = 0; y < G.h; y++)
-          for(int x = 0; x < G.w; x++)
-            r &= t[size_t(y) * A.w + x] == t[x], c &= t[size_t(y) * A.w + x] == t[size_t(y) * A.w];
-        (r || c ? flat : full).push_back(by * bw + bx);
-      }
-    if(full.size() < 8 && flat.size() > full.size())
-      full.insert(full.end(), flat.begin(), flat.end());
-    size_t step = std::max<size_t>(1, full.size() / maxblk);
-    S.d.assign(64, {});
-    S.blocks = 0;
-    S.blockarea = G.n;
-    for(size_t i = step / 2; i < full.size(); i += step) {
-      float s[256], D[64];
-      int bx = full[i] % bw, by = full[i] / bw;
+  // about maxblk blocks of the grid at dx,dy
+  void gather(const ObsPlane &A, const Geom &G, Stat &S, int maxblk = MAX_GATHER, float dcb = 0, int dx = 0, int dy = 0) const {
+    const int bw = (A.w - dx) / G.w, bh = (A.h - dy) / G.h;
+    // 0: not known, 1: normal, 2: all rows or all columns are alike, so the rounding errors aren't independent
+    auto kind = [&](int bx, int by) {
+      const int x0 = bx * G.w + dx, y0 = by * G.h + dy;
+      if(!A.known(x0, y0, G.w, G.h))
+        return 0;
+      const float *t = &A.t[size_t(y0) * A.w + x0];
+      bool r = true, c = true;
       for(int y = 0; y < G.h; y++)
         for(int x = 0; x < G.w; x++)
-          s[y * G.w + x] = A.t[size_t(by * G.h + y) * A.w + bx * G.w + x] - 128;
-      G.fdct(s, D);
-      D[0] += dcb;
-      for(int k = 0; k < 64; k++)
-        if(fabsf(D[k]) >= 0.6f)
-          S.d[k].push_back(fabsf(D[k]));
-      S.blocks++;
-    }
-    for(auto &v : S.d)
-      std::sort(v.begin(), v.end());
+          r &= t[size_t(y) * A.w + x] == t[x], c &= t[size_t(y) * A.w + x] == t[size_t(y) * A.w];
+      return r || c ? 2 : 1;
+    };
+    int num[3] = {};
+    for(int by = 0; by < bh; by++)
+      for(int bx = 0; bx < bw; bx++)
+        num[kind(bx, by)]++;
+    const int kinds = num[1] < 8 && num[2] > num[1] ? 2 : 1, all = num[1] + (kinds > 1 ? num[2] : 0);
+    const int step = max(1, all / maxblk);
+    S.clear();
+    int i = 0, next = step / 2;
+    for(int k = 1; k <= kinds; k++)
+      for(int by = 0; by < bh; by++)
+        for(int bx = 0; bx < bw; bx++) {
+          if(kind(bx, by) != k || i++ != next)
+            continue;
+          next += step;
+          float s[256], D[64];
+          for(int y = 0; y < G.h; y++)
+            for(int x = 0; x < G.w; x++)
+              s[y * G.w + x] = A.t[size_t(by * G.h + dy + y) * A.w + bx * G.w + dx + x] - 128;
+          G.fdct(s, D);
+          D[0] += dcb;
+          for(int j = 0; j < 64; j++)
+            if(fabsf(D[j]) >= 0.6f)
+              S.add(j, fabsf(D[j]));
+          S.blocks++;
+        }
+    S.done(all > 10000);
   }
 
-  static int max_cand(const std::vector<float> &d, float thr) {
+  static int max_cand(const Stat &S, int k, float thr) {
     float mn = 1e9f, mx = 0;
-    for(float v : d) {
-      mx = std::max(mx, v);
+    for(int i = 0; i < S.n[k]; i++) {
+      const float v = S.d(k)[i];
+      mx = max(mx, v);
       if(v >= thr)
-        mn = std::min(mn, v);
+        mn = min(mn, v);
     }
-    return std::min<int>(mn > 200 && mn < 1e8f ? int(MAXQ) : 255, int(mx + 2));
+    return min<int>(mn > 200 && mn < 1e8f ? int(MAXQ) : 255, int(mx + 2));
   }
 
   // best quantizer step per coefficient; several planes may share the table
@@ -403,7 +515,7 @@ struct Analyzer {
         s += a * ::log(double(q[j]));
         w += a;
         if(d2 <= 8)
-          n++, cnt[std::min<int>(q[j], 2047)]++;
+          n++, cnt[min<int>(q[j], 2047)]++;
       }
       g[k] = w > 0 ? float(s / w) : 2.5f;
       mode[k] = 0;
@@ -413,11 +525,9 @@ struct Analyzer {
     }
   }
 
-  bool fast = false; // steps follow the integer AAN scaling
-  float dcb = 0;     // DC shift of decoders which truncate instead of rounding
   bool fast_of(int c) const { return fast && !(c && P.ups == UPS_DCT && P.hs * P.vs > 1); }
 
-  void fit_q(std::vector<Stat *> S, float sigma, float thr, u16 *q, double *ll, bool fs, const float *g = nullptr, const int *mode = nullptr) const {
+  void fit_q(Stats S, float sigma, float thr, u16 *q, double *ll, bool fs, const float *g = nullptr, const int *mode = nullptr) const {
     Dens N(sigma);
     parfor(64, [&](int k) {
       q[k] = 0;
@@ -425,14 +535,14 @@ struct Analyzer {
       int mq = 0;
       double best = g ? -1e30 : 0;
       for(auto s : S)
-        mq = std::max(mq, max_cand(s->d[k], thr));
+        mq = max(mq, max_cand(*s, k, thr));
       for(int c = 1; c <= mq; c++) {
         float e = eff_step(fs, c, k);
         if(e > 1e5f)
           continue;
         double l = 0;
         for(auto s : S)
-          l += N.ll(s->d[k], e, thr);
+          l += N.ll(*s, k, e, thr);
         double p = l;
         if(g) {
           double z = (::log(double(c)) - g[k]) / 0.25;
@@ -449,35 +559,39 @@ struct Analyzer {
   }
 
   // evidence (nats per sample of the plane) that the plane is a JPEG component on this grid
-  double lattice(const ObsPlane &A, const Geom &G, float sigma, int maxblk = 800) const {
+  double lattice(const ObsPlane &A, const Geom &G, float sigma, int dx = 0, int dy = 0, int maxblk = 800) const {
+    enum { CAP = 1600 };
+    float mem[64 * CAP];
     Stat S;
-    gather(A, G, S, maxblk);
+    S.use(mem, CAP);
+    gather(A, G, S, maxblk, 0, dx, dy);
     if(!S.blocks)
       return 0;
     u16 q[64];
     double ll[64];
-    fit_q({&S}, sigma, sigma * 3.4f, q, ll, false);
+    fit_q(&S, sigma, sigma * 3.4f, q, ll, false);
     double s = 0;
     for(int k = 0; k < 64; k++)
-      s += std::max(0.0, ll[k] - 3);
+      s += max(0.0, ll[k] - 3);
     return s / S.blocks;
   }
   float sigma_of(int c) const { return P.color == COL_THOR ? 0.2f : P.color == COL_FFH ? 0.36f : 0.31f + 0 * c; }
 
   // offset of the 8x8 grid by the number of vanishing high frequencies
-  void find_grid(const ObsPlane &A, int &gx, int &gy, int lim = 8) const {
-    const Geom &G = Geom::get(8, 8);
+  void find_grid(const ObsPlane &A, int &gx, int &gy) const {
+    enum { lim = 8 };
+    const Geom &G = get_geom(8, 8);
     double e0 = lattice(A, G, sigma_of(0));
     log("grid: evidence at (0,0) %.3f\n", e0);
     gx = gy = 0;
     if(e0 > 4)
       return;
-    std::vector<double> sc(lim * lim, 0);
+    double sc[lim * lim];
     parfor(lim * lim, [&](int o) {
       int dx = o % lim, dy = o / lim;
       double z = 0, n = 0;
       int bw = (A.w - dx) / 8, bh = (A.h - dy) / 8;
-      int step = std::max(1, bw * bh / 1500);
+      int step = max(1, bw * bh / 1500);
       for(int i = step / 2; i < bw * bh; i += step) {
         float s[64], D[64];
         int x0 = i % bw * 8 + dx, y0 = i / bw * 8 + dy;
@@ -502,34 +616,20 @@ struct Analyzer {
       }
       sc[o] = n > 0 ? z / n : 0;
     });
-    std::vector<int> id(lim * lim);
+    int id[lim * lim];
     for(int i = 0; i < lim * lim; i++)
       id[i] = i;
-    std::sort(id.begin(), id.end(), [&](int a, int b) { return sc[a] != sc[b] ? sc[a] > sc[b] : a < b; });
+    sort(id, lim * lim, [&](int a, int b) { return sc[a] != sc[b] ? sc[a] > sc[b] : a < b; });
     double be = e0;
     for(int j = 0; j < 4 && j < lim * lim; j++) {
       int o = id[j];
       if(!o)
         continue;
-      ObsPlane B;
-      shift(A, o % lim, o / lim, B);
-      double e = lattice(B, G, sigma_of(0));
+      double e = lattice(A, G, sigma_of(0), o % lim, o / lim);
       log("grid: (%d,%d) zeros %.3f vs %.3f, evidence %.3f\n", o % lim, o / lim, sc[o], sc[0], e);
       if(e > be * 1.3 + 0.3)
         be = e, gx = o % lim, gy = o / lim;
     }
-  }
-  // B(x,y)=A(x+dx,y+dy)
-  static void shift(const ObsPlane &A, int dx, int dy, ObsPlane &B) {
-    B.init(A.w, A.h);
-    for(int y = 0; y + dy < A.h; y++)
-      for(int x = 0; x + dx < A.w; x++) {
-        size_t i = size_t(y) * A.w + x, j = size_t(y + dy) * A.w + x + dx;
-        B.t[i] = A.t[j];
-        B.wt[i] = A.wt[j];
-        B.lo[i] = A.lo[j];
-        B.hi[i] = A.hi[j];
-      }
   }
 
   // ---- chroma resampling ---------------------------------------------------------------------------
@@ -537,8 +637,9 @@ struct Analyzer {
   // merge cells of rh x rv replicated samples; returns cells with contradicting / varying exact samples
   void merge(const ObsPlane &A, int rh, int rv, ObsPlane &C, size_t *viol = nullptr, size_t *act = nullptr) const {
     C.init(A.w / rh, A.h / rv);
-    std::vector<size_t> nv(C.h, 0), na(C.h, 0);
+    size_t nv = 0, na = 0;
     parfor(C.h, [&](int y) {
+      size_t n = 0;
       for(int x = 0; x < C.w; x++) {
         float lo = -INF, hi = INF, ts = 0, ws = 0, e = 0;
         bool ex = false, con = false;
@@ -554,14 +655,14 @@ struct Analyzer {
               ex = true;
               e = A.t[p];
             }
-            lo = std::max(lo, A.lo[p]);
-            hi = std::min(hi, A.hi[p]);
+            lo = max(lo, A.lo[p]);
+            hi = min(hi, A.hi[p]);
             ts += w * A.t[p];
             ws += w;
           }
         size_t o = size_t(y) * C.w + x;
         if(con)
-          nv[y]++;
+          n++;
         if(ws <= 0)
           continue;
         if(lo > hi) {
@@ -575,21 +676,19 @@ struct Analyzer {
         else if(hi - lo < 1.01f)
           C.t[o] = (lo + hi) / 2, C.wt[o] = 1;
         else
-          C.t[o] = std::min(std::max(ts / ws, lo), hi), C.wt[o] = std::min(0.5f, ws);
+          C.t[o] = min(max(ts / ws, lo), hi), C.wt[o] = min(0.5f, ws);
       }
+      add_to(nv, n);
     });
     for(int y = 0; y < C.h; y++)
       for(int x = 0; x < C.w; x++) {
         size_t o = size_t(y) * C.w + x;
         if(C.wt[o] < 0.9f)
           continue;
-        na[y] += (x + 1 < C.w && C.wt[o + 1] >= 0.9f && C.t[o + 1] != C.t[o]) || (y + 1 < C.h && C.wt[o + C.w] >= 0.9f && C.t[o + C.w] != C.t[o]);
+        na += (x + 1 < C.w && C.wt[o + 1] >= 0.9f && C.t[o + 1] != C.t[o]) || (y + 1 < C.h && C.wt[o + C.w] >= 0.9f && C.t[o + C.w] != C.t[o]);
       }
-    if(viol) {
-      *viol = *act = 0;
-      for(int y = 0; y < C.h; y++)
-        *viol += nv[y], *act += nv[y] + na[y];
-    }
+    if(viol)
+      *viol = nv, *act = nv + na;
   }
 
   struct Tap {
@@ -606,18 +705,39 @@ struct Analyzer {
       w[n++] = v;
     }
   };
-  struct Ker {
-    std::vector<Tap> t;
-    std::vector<std::vector<std::pair<int, float>>> inv;
-    void init(int N, int n) {
-      t.assign(N, Tap{});
-      inv.assign(n, {});
+  struct Ker { // one direction of an upsampler; the memory comes from the user
+    struct Out {
+      int x;
+      float w;
+    };
+    struct Outs {
+      const Out *b, *e;
+      const Out *begin() const { return b; }
+      const Out *end() const { return e; }
+    };
+    int N = 0, n = 0;     // number of output and input samples
+    Tap *t = nullptr;     // N: inputs of each output sample
+    int *first = nullptr; // n+1: invert() lists the output samples each input sample is used for
+    Out *out = nullptr;   // 8*N
+    void init(int outputs, int inputs) {
+      N = outputs;
+      n = inputs;
+      for(int x = 0; x < N; x++)
+        t[x].n = 0;
     }
-    void done() {
-      for(int x = 0; x < int(t.size()); x++)
+    void invert() {
+      for(int i = 0; i <= n; i++)
+        first[i] = 0;
+      for(int x = 0; x < N; x++)
         for(int j = 0; j < t[x].n; j++)
-          inv[t[x].i[j]].push_back({x, t[x].w[j]});
+          first[t[x].i[j]]++;
+      for(int i = 0; i < n; i++)
+        first[i + 1] += first[i];
+      for(int x = N - 1; x >= 0; x--)
+        for(int j = t[x].n - 1; j >= 0; j--)
+          out[--first[t[x].i[j]]] = {x, t[x].w[j]};
     }
+    Outs of(int i) const { return {out + first[i], out + first[i + 1]}; }
   };
   static void make_ker(int ups, bool horz, int s, int N, int n, Ker &k, bool h2v1 = false) {
     k.init(N, n);
@@ -630,7 +750,6 @@ struct Analyzer {
       k.t[x].add(a, w);
       k.t[x].add(b, 1 - w);
     } // (a==b at the edges)
-    k.done();
   }
   static void make_ker(const SwsUp &S, int W, int H, Ker &kx, Ker &ky) {
     kx.init(W, S.cw);
@@ -647,45 +766,68 @@ struct Analyzer {
         if(t.c[j])
           ky.t[y].add(S.sy(t.pos + j), float(t.c[j]) / 4096);
     }
-    kx.done();
-    ky.done();
   }
 
   // invert an interpolating upsampler: weighted least squares, then (integer decoders) exact rounding repair.
   // init: decoded plane to start from, only the surroundings of contradicting pixels are changed then
   void deconv(const ObsPlane &A, const Params &Q, ObsPlane &C, const Plane *init = nullptr, size_t *viol = nullptr, size_t *act = nullptr, double *rms = nullptr) const {
     const int W = Q.W, H = Q.H, cw = Q.cw(1), ch = Q.ch(1);
+    const bool sws = Q.ups == UPS_SWF || Q.ups == UPS_SWH;
+    const size_t ns = size_t(cw) * ch, no = size_t(W) * H; // samples before and after upsampling
     Ker kx, ky;
-    std::unique_ptr<SwsUp> sw;
-    if(Q.ups == UPS_SWF || Q.ups == UPS_SWH)
-      sw.reset(new SwsUp(Q)), make_ker(*sw, W, H, kx, ky);
+    SwsUp S;
+    const SwsUp *sw = sws ? &S : nullptr;
+    Taps *th, *tv;
+    float *c, *u, *den;
+    char *todo, *kind;
+    int *hraw, *acc;
+    struct {
+      int *d, w;
+      int *row(int y) const { return d + size_t(y) * w; }
+    } I;       // integer samples
+    Block mem; // (this also runs in several threads at once)
+    mem.add(kx.t, W);
+    mem.add(ky.t, H);
+    mem.add(kx.first, cw + 1);
+    mem.add(ky.first, ch + 1);
+    mem.add(kx.out, size_t(W) * 8);
+    mem.add(ky.out, size_t(H) * 8);
+    mem.add(c, ns);
+    mem.add(den, ns);
+    mem.add(u, no);
+    mem.add(todo, ns);
+    mem.add(I.d, ns);
+    mem.add(th, sws ? Q.fw() : 0);
+    mem.add(tv, sws ? Q.fh() : 0);
+    mem.add(hraw, sws ? size_t(W) * ch : 0);
+    mem.add(acc, sws ? no : 0);
+    mem.add(kind, H);
+    mem.get();
+    I.w = cw;
+    if(sws)
+      S.init(Q, th, tv), make_ker(S, W, H, kx, ky);
     else
       make_ker(Q.ups, true, Q.hs, W, cw, kx, Q.hs == 2 && Q.vs == 1), make_ker(Q.ups, false, Q.vs, H, ch, ky);
+    kx.invert();
+    ky.invert();
     const float fs = 1.0f / float(1 << chroma_frac(Q.color));
     const bool hk = Q.color == COL_FFX || Q.color == COL_FFH;
     // average rounding error of truncated intermediate results
     auto bias = [&](int y) { return !sw || !sw->mode || (sw->mode == 3 && y + sw->py >= sw->end) ? 0.f : sw->mode == 9 ? -0.5f / 128 : sw->ty(y).n == 1 ? (Q.hs > 2 ? -0.5f / 8 : 0.f) : 0.5f - float(ky.t[y].n) * 0.5f / 8; };
-    std::vector<float> c(size_t(cw) * ch), u(size_t(W) * H), den(c.size(), 0);
     const bool integ = Q.color != COL_THOR;
     const float sc = integ ? 1.0f : 1.0f / 16;
-    std::vector<char> todo(c.size(), 1);
+    for(size_t k = 0; k < ns; k++)
+      den[k] = 0, todo[k] = !init;
     auto infl = [&](int x, int y, auto &&f) {
-      for(auto &v : ky.inv[y])
-        for(auto &h : kx.inv[x])
-          f(h.first, v.first, v.second * h.second);
+      for(auto &v : ky.of(y))
+        for(auto &h : kx.of(x))
+          f(h.x, v.x, v.w * h.w);
     };
-    Plane I;
-    I.init(cw, ch);
     // state of swscale's filters for the samples I: horizontal and vertical sums, updated incrementally
-    std::vector<int> hraw, acc;
-    std::vector<char> kind;
     auto part = [](int k, int c, int h) { return k == 1 ? (c * h) >> 16 : k == 2 ? h >> 4 : c * h; };
     auto sync = [&]() {
       if(!sw)
         return;
-      hraw.assign(size_t(W) * ch, 0);
-      acc.assign(size_t(W) * H, 0);
-      kind.assign(H, 0);
       for(int y = 0; y < ch; y++)
         for(int x = 0; x < W; x++) {
           const Tap &t = kx.t[x];
@@ -699,12 +841,13 @@ struct Analyzer {
         const int k = kind[y] = char(sw->mode == 9 ? 0 : sw->mode == 0 || y + sw->py >= sw->end ? 3 : sw->ty(y).n == 1 ? 2 : 1);
         int *a = &acc[size_t(y) * W];
         static const int z[4] = {1 << 9, 4, 0, 1 << 18};
-        std::fill(a, a + W, z[k]);
+        for(int x = 0; x < W; x++)
+          a[x] = z[k];
         for(int j = 0; j < t.n; j++) {
           const int c = int(lrintf(t.w[j] * 4096));
           const int *h = &hraw[size_t(t.i[j]) * W];
           for(int x = 0; x < W; x++)
-            a[x] += part(k, c, std::min(h[x] >> 7, 32767));
+            a[x] += part(k, c, min(h[x] >> 7, 32767));
         }
       }
     };
@@ -723,9 +866,9 @@ struct Analyzer {
       int &v = I.row(y)[x];
       if(!sw) {
         v += d;
-        for(auto &b : ky.inv[y]) {
-          for(auto &a : kx.inv[x])
-            m += miss(a.first, b.first);
+        for(auto &b : ky.of(y)) {
+          for(auto &a : kx.of(x))
+            m += miss(a.x, b.x);
           if(m && !all)
             break;
         }
@@ -733,14 +876,14 @@ struct Analyzer {
         return m;
       }
       const int *hr = &hraw[size_t(y) * W];
-      for(auto &a : kx.inv[x]) {
-        const int X = a.first, h0 = std::min(hr[X] >> 7, 32767), h1 = std::min((hr[X] + d * int(lrintf(a.second * 16384))) >> 7, 32767);
-        for(auto &b : ky.inv[y]) {
-          const int Y = b.first;
+      for(auto &a : kx.of(x)) {
+        const int X = a.x, h0 = min(hr[X] >> 7, 32767), h1 = min((hr[X] + d * int(lrintf(a.w * 16384))) >> 7, 32767);
+        for(auto &b : ky.of(y)) {
+          const int Y = b.x;
           size_t p = size_t(Y) * A.w + X;
           if(A.wt[p] < 0.9f)
             continue;
-          const int k = kind[Y], c = int(lrintf(b.second * 4096));
+          const int k = kind[Y], c = int(lrintf(b.w * 4096));
           m += off(p, Y, acc[size_t(Y) * W + X] + part(k, c, h1) - part(k, c, h0));
         }
         if(m && !all)
@@ -753,13 +896,13 @@ struct Analyzer {
       if(!sw)
         return;
       int *hr = &hraw[size_t(y) * W];
-      for(auto &a : kx.inv[x]) {
-        const int X = a.first, h0 = std::min(hr[X] >> 7, 32767);
-        hr[X] += d * int(lrintf(a.second * 16384));
-        const int h1 = std::min(hr[X] >> 7, 32767);
-        for(auto &b : ky.inv[y]) {
-          const int k = kind[b.first], c = int(lrintf(b.second * 4096));
-          acc[size_t(b.first) * W + X] += part(k, c, h1) - part(k, c, h0);
+      for(auto &a : kx.of(x)) {
+        const int X = a.x, h0 = min(hr[X] >> 7, 32767);
+        hr[X] += d * int(lrintf(a.w * 16384));
+        const int h1 = min(hr[X] >> 7, 32767);
+        for(auto &b : ky.of(y)) {
+          const int k = kind[b.x], c = int(lrintf(b.w * 4096));
+          acc[size_t(b.x) * W + X] += part(k, c, h1) - part(k, c, h0);
         }
       }
     };
@@ -771,8 +914,8 @@ struct Analyzer {
           continue;
         }
         float s = 0, w = 0, s2 = 0, w2 = 0;
-        for(int j = y * Q.vs; j < std::min(H, (y + 1) * Q.vs); j++)
-          for(int i = x * Q.hs; i < std::min(W, (x + 1) * Q.hs); i++) {
+        for(int j = y * Q.vs; j < min(H, (y + 1) * Q.vs); j++)
+          for(int i = x * Q.hs; i < min(W, (x + 1) * Q.hs); i++) {
             size_t p = size_t(j) * A.w + i;
             if(A.wt[p] >= 0.9f)
               s += A.t[p], w++;
@@ -799,9 +942,8 @@ struct Analyzer {
         u[size_t(y) * W + x] = up(x, y) + b;
     }
     if(init) {
-      std::fill(todo.begin(), todo.end(), 0);
       if(integ) {
-        for(size_t k = 0; k < c.size(); k++)
+        for(size_t k = 0; k < ns; k++)
           I.d[k] = init->row(int(k / cw))[k % cw];
         sync();
       }
@@ -884,7 +1026,7 @@ struct Analyzer {
         }
       return;
     }
-    for(size_t k = 0; k < c.size(); k++)
+    for(size_t k = 0; k < ns; k++)
       if(todo[k])
         I.d[k] = iclamp(int(lrintf(c[k])), 0, 255);
     sync();
@@ -955,7 +1097,7 @@ struct Analyzer {
             C.exact(o, float(v), true);
             continue;
           }
-          C.soft(o, std::min(std::max(c[i], float(r[0])), float(r[1])), r[1] - r[0] < 2 ? 0.92f : 0.5f); /* >=0.9: good enough for statistics */
+          C.soft(o, min(max(c[i], float(r[0])), float(r[1])), r[1] - r[0] < 2 ? 0.92f : 0.5f); /* >=0.9: good enough for statistics */
           if(r[0] > -1000 && r[0] > v - 8)
             C.lo[o] = r[0] - 0.5f;
           if(r[1] < 1000 && r[1] < v + 8)
@@ -972,22 +1114,23 @@ struct Analyzer {
     if(ups_interpolates(P.ups, P.hs, P.vs) && P.ups != UPS_DCT)
       deconv(F[c], P, C);
     else if(P.rh() * P.rv() == 1)
-      C = F[c];
+      C.copy(F[c]);
     else
       merge(F[c], P.rh(), P.rv(), C);
   }
-  const Geom &geom(int c) const { return Geom::get(P.ibw(c), P.ibh(c)); }
+  const Geom &geom(int c) const { return get_geom(P.ibw(c), P.ibh(c)); }
 
   // liveliest window of the image in units of 64 pixels (JPEG coordinates); false = take all of it
   bool window(int &bx, int &by, int &w, int &h, int mx = 10, int my = 7) const {
-    const int T = 64, tw = std::min(P.W / T, mx), th = std::min(P.H / T, my);
+    const int T = 64, tw = min(P.W / T, mx), th = min(P.H / T, my);
     bx = by = 0;
     w = P.W;
     h = P.H;
     if(size_t(P.W) * P.H <= size_t(T * T) * mx * my * 3 / 2 || !tw || !th)
       return false;
     const int nx = P.W / T, ny = P.H / T;
-    std::vector<int> a(size_t(nx) * ny, 0);
+    static int a[(MAX_SIZE / T) * (MAX_SIZE / T)];
+    memset(a, 0, size_t(nx) * ny * sizeof(int));
     parfor(ny, [&](int y) {
       for(int x = 0; x < nx; x++)
         for(int j = 0; j < T; j++)
@@ -1021,11 +1164,13 @@ struct Analyzer {
   };
 
   // plausible chroma layouts, best guess first; dx,dy = extra offset of the chroma grid (in steps of 8 pixels)
-  std::vector<Layout> rank_chroma(bool all = false) const {
-    std::vector<Layout> L;
+  typedef List<Layout, 16> Layouts;
+  Layouts rank_chroma(bool all = false) const {
+    Layouts R;
+    List<Layout, 256> L;
     if(P.nc == 1 || P.color == COL_RGB) {
-      L.push_back({1, 1, UPS_REPL, 0, 0});
-      return L;
+      R.add({1, 1, UPS_REPL, 0, 0});
+      return R;
     }
     int bx, by, ww, wh;
     window(bx, by, ww, wh);
@@ -1039,29 +1184,29 @@ struct Analyzer {
               if(phases != (dx || dy))
                 continue;
               if(P.color == COL_THOR) {
-                L.push_back({s[0], s[1], n > 1 ? int(UPS_THOR) : int(UPS_REPL), dx, dy});
+                L.add({s[0], s[1], n > 1 ? int(UPS_THOR) : int(UPS_REPL), dx, dy});
                 continue;
               }
               if(P.color >= COL_FFC && !phases && s[1] <= 2 && n <= 4) { // swscale: its filters start at the edge of the image
                 if(P.color == COL_FFX && n > 1)
-                  L.push_back({s[0], s[1], UPS_SWF, 0, 0});
+                  L.add({s[0], s[1], UPS_SWF, 0, 0});
                 if(P.color != COL_FFX && s[0] > 1 && n > 2)
-                  L.push_back({s[0], s[1], UPS_SWH, 0, 0});
+                  L.add({s[0], s[1], UPS_SWH, 0, 0});
               }
               if(half_known())
                 continue;
-              L.push_back({s[0], s[1], UPS_REPL, dx, dy});
+              L.add({s[0], s[1], UPS_REPL, dx, dy});
               if(n == 1 || P.color >= COL_FFS)
                 continue;
               if(s[0] <= 2 && s[1] <= 2) {
-                L.push_back({s[0], s[1], UPS_IJG, dx, dy});
-                L.push_back({s[0], s[1], UPS_STB, dx, dy});
+                L.add({s[0], s[1], UPS_IJG, dx, dy});
+                L.add({s[0], s[1], UPS_STB, dx, dy});
               }
-              L.push_back({s[0], s[1], UPS_DCT, dx, dy});
+              L.add({s[0], s[1], UPS_DCT, dx, dy});
             }
     };
-    auto eval = [&](size_t from) {
-      parfor(int(L.size() - from), [&](int i) {
+    auto eval = [&](int from) {
+      parfor(L.n - from, [&](int i) {
         Layout &k = L[from + i];
         Params Q = P;
         Q.W = ww + k.dx;
@@ -1071,8 +1216,8 @@ struct Analyzer {
         Q.ups = k.ups;
         if(bx | by)
           Q.px = bx, Q.py = by, Q.pw = P.W, Q.ph = P.H;
+        ObsPlane V, C;
         for(int c = 1; c < 3; c++) {
-          ObsPlane V, C;
           size_t v = 0, a = 0;
           double r = 0;
           int pw = cdiv(Q.W, 32) * 32 + 32, ph = cdiv(Q.H, 32) * 32 + 32;
@@ -1085,6 +1230,7 @@ struct Analyzer {
               V.lo[o] = F[c].lo[j];
               V.hi[o] = F[c].hi[j];
             }
+          const ObsPlane *B = &C;
           if(k.hs * k.vs == 1) {
             k.a += 1;
             lat(k, Q, V);
@@ -1100,7 +1246,7 @@ struct Analyzer {
             k.a += double(a);
           } else if(k.ups == UPS_DCT) {
             if(Q.rh() * Q.rv() == 1)
-              C = V;
+              B = &V;
             else {
               merge(V, Q.rh(), Q.rv(), C, &v, &a);
               k.v += double(v);
@@ -1114,10 +1260,10 @@ struct Analyzer {
             k.a += double(a);
           }
           if(k.v <= 0.3 * k.a)
-            lat(k, Q, C);
+            lat(k, Q, *B);
         }
       });
-      for(size_t i = from; i < L.size(); i++) {
+      for(int i = from; i < L.n; i++) {
         Layout &k = L[i];
         if(!from || k.score() > 0.2)
           log("chroma %dx%d %-10s +%d,%d contradictions %.4f evidence %.3f\n", k.hs, k.vs, ups_name[k.ups], k.dx, k.dy, k.rate(), k.ev);
@@ -1136,26 +1282,25 @@ struct Analyzer {
     }
     // a cropped image, or nothing fits well: try other positions of the chroma grid
     if(all || (ox | oy) || (e1 < 1 && (e2 < 0.5 || er > 0.02))) {
-      size_t n = L.size();
+      const int n = L.n;
       add(true);
       eval(n);
     }
-    std::vector<Layout> R;
     auto take = [&](const Layout *k) {
       if(!k)
         return;
       for(auto &x : R)
         if(x.hs == k->hs && x.vs == k->vs && x.ups == k->ups && x.dx == k->dx && x.dy == k->dy)
           return;
-      R.push_back(*k);
+      R.add(*k);
     };
-    std::vector<const Layout *> Z;
+    List<const Layout *, 256> Z;
     for(auto &k : L)
       if(k.score() >= 0)
-        Z.push_back(&k);
-    std::stable_sort(Z.begin(), Z.end(), [](const Layout *a, const Layout *b) { return a->score() > b->score(); });
+        Z.add(&k);
+    sort(Z.a, Z.n, [](const Layout *a, const Layout *b) { return a->score() != b->score() ? a->score() > b->score() : a < b; });
     // coarse grids also fit every finer one, where they just look like stronger evidence: prefer the coarsest certain one
-    double re = Z.empty() ? 0 : Z[0]->score();
+    double re = Z.n ? Z[0]->score() : 0;
     const Layout *rb = nullptr, *ib = nullptr, *cb = nullptr;
     double i2 = 1;
     for(auto k : Z) {
@@ -1175,7 +1320,7 @@ struct Analyzer {
             i2 = ib->rate();
           ib = k;
         } else if(ib->hs != k->hs || ib->vs != k->vs || ib->ups != k->ups)
-          i2 = std::min(i2, k->rate());
+          i2 = min(i2, k->rate());
       }
     const Layout *first = nullptr;
     for(auto k : Z) {
@@ -1207,21 +1352,21 @@ struct Analyzer {
     take(rb);
     take(cb);
     for(auto k : Z) {
-      if(R.size() >= 12)
+      if(R.n >= 12)
         break;
       if(k->score() > 0.05 || k->hs * k->vs == 1)
         take(k);
     }
-    if(R.empty())
+    if(!R.n)
       take(&L[0]);
     return R;
   }
   template <class Cd> void lat(Cd &k, const Params &Q, const ObsPlane &C) const {
-    const Geom &G = Geom::get(Q.ibw(1), Q.ibh(1));
+    const Geom &G = get_geom(Q.ibw(1), Q.ibh(1));
     if(G.n > 64) { // energy above the 8 lowest frequencies must be rounding noise only
       double s = 0;
       int n = 0;
-      int bw = C.w / G.w, bh = C.h / G.h, step = std::max(1, bw * bh / 2000);
+      int bw = C.w / G.w, bh = C.h / G.h, step = max(1, bw * bh / 2000);
       for(int i = step / 2; i < bw * bh; i += step) {
         float o[256], D[64];
         double e = 0, l = 0;
@@ -1249,13 +1394,13 @@ struct Analyzer {
         return;
       }
     }
-    k.ev += lattice(C, G, sigma_of(1), 500) * 64 / (G.n * Q.rh() * Q.rv() * (Q.ups == UPS_DCT ? 1 : 1)) / 2;
+    k.ev += lattice(C, G, sigma_of(1), 0, 0, 500) * 64 / (G.n * Q.rh() * Q.rv() * (Q.ups == UPS_DCT ? 1 : 1)) / 2;
   }
 
   // ---- quantization tables ----------------------------------------------------------------------------
 
   // replace a fitted table by an IJG one if that explains the data (almost) as well
-  int match_std(std::vector<Stat *> S, float sigma, float thr, u16 *q, const double *ll, bool chroma, bool fs, int prefer = 0) const {
+  int match_std(Stats S, float sigma, float thr, u16 *q, const double *ll, bool chroma, bool fs, int prefer = 0) const {
     Dens N(sigma);
     double tot = 0;
     int det = 0;
@@ -1265,12 +1410,13 @@ struct Analyzer {
     }
     if(g_verbose > 1)
       for(int k = 0; k < 64; k++)
-        fprintf(stderr, "%4d:%-6.0f/%-5zu%s", q[k], ll[k], S[0]->d[k].end() - std::lower_bound(S[0]->d[k].begin(), S[0]->d[k].end(), thr), (k & 7) == 7 ? "\n" : " ");
+        fprintf(stderr, "%4d:%-6.0f/%-5d%s", q[k], ll[k], S.s[0]->n[k] - Dens::first(S.s[0]->d(k), S.s[0]->n[k], thr), (k & 7) == 7 ? "\n" : " ");
     double bs = -1e30;
     int bq = -1;
     u16 bt[64];
-    std::vector<double> sc(400, -1e30);
+    double sc[400];
     parfor(400, [&](int i) {
+      sc[i] = -1e30;
       int ql = 100 - i % 100;
       bool ch = (i / 100 & 1) != 0, bl = i < 200;
       if(ql >= 25 && !bl)
@@ -1283,8 +1429,8 @@ struct Analyzer {
           continue;
         double l = 0;
         for(auto p : S)
-          l += N.ll(p->d[k], eff_step(fs, t[k], k), thr);
-        l = std::max(l, 0.0);
+          l += N.ll(*p, k, eff_step(fs, t[k], k), thr);
+        l = max(l, 0.0);
         loss += ll[k] - l;
         if(l < ll[k] / 2)
           hard += ll[k] - l;
@@ -1319,12 +1465,14 @@ struct Analyzer {
 
   void find_quant() {
     for(int c = 0; c < P.nc; c++)
-      c ? comp_obs(c, O[c]) : void(O[0] = F[0]);
-    Stat S[3];
+      c ? comp_obs(c, O[c]) : O[0].copy(F[0]);
+    Stat st[4], *S[4];
+    for(int i = 0; i < 4; i++)
+      S[i] = &st[i], S[i]->use(stat_mem(i), MAX_STAT);
     dcb = 0;
     for(int c = 0; c < P.nc; c++)
-      gather(O[c], geom(c), S[c]);
-    auto fit = [&](std::vector<Stat *> s, u16 *q, double *ll, float &sg, bool fs) {
+      gather(O[c], geom(c), *S[c]);
+    auto fit = [&](Stats s, u16 *q, double *ll, float &sg, bool fs) {
       double t = 0, t2 = 0;
       sg = sigma_of(0);
       fit_q(s, sg, sg * 3.4f, q, ll, fs);
@@ -1346,13 +1494,13 @@ struct Analyzer {
     };
     double ll[64];
     float sg;
-    evidence = fit({&S[0]}, P.q[0], ll, sg, false);
+    evidence = fit(S[0], P.q[0], ll, sg, false);
     fast = false;
     if(color_idct(P.color) < 0) {
       u16 q2[64];
       double l2[64];
       float s2;
-      double e = fit({&S[0]}, q2, l2, s2, true);
+      double e = fit(S[0], q2, l2, s2, true);
       log("evidence for plain steps %.1f, scaled steps %.1f\n", evidence, e);
       if(e > evidence * 1.002 + 2) {
         fast = true;
@@ -1360,61 +1508,59 @@ struct Analyzer {
         sg = s2;
         memcpy(P.q[0], q2, sizeof q2);
         memcpy(ll, l2, sizeof l2);
-        Stat T;
-        gather(O[0], geom(0), T, 200000, 4);
-        e = fit({&T}, q2, l2, s2, true);
+        gather(O[0], geom(0), *S[3], MAX_GATHER, 4);
+        e = fit(S[3], q2, l2, s2, true);
         log("evidence with truncation %.1f\n", e);
         if(e > evidence) {
           evidence = e;
           sg = s2;
           memcpy(P.q[0], q2, sizeof q2);
           memcpy(ll, l2, sizeof l2);
-          S[0] = std::move(T);
+          swap(S[0], S[3]);
           dcb = 4;
           for(int c = 1; c < P.nc; c++)
             if(fast_of(c))
-              S[c] = Stat(), gather(O[c], geom(c), S[c], 200000, 4);
+              gather(O[c], geom(c), *S[c], MAX_GATHER, 4);
         }
       }
     }
-    blocks = S[0].blocks;
-    if(blocks)
-      evidence /= blocks;
+    if(S[0]->blocks)
+      evidence /= S[0]->blocks;
     if(P.color == COL_RGB) {
       double lr[3];
       u16 qa[3][64];
       double la[3][64];
       float s3[3];
       for(int c = 0; c < 3; c++)
-        lr[c] = fit({&S[c]}, qa[c], la[c], s3[c], fast);
-      double all = fit({&S[0], &S[1], &S[2]}, P.q[0], ll, sg, fast);
+        lr[c] = fit(S[c], qa[c], la[c], s3[c], fast);
+      double all = fit({S[0], S[1], S[2]}, P.q[0], ll, sg, fast);
       if(all >= (lr[0] + lr[1] + lr[2]) * 0.98 - 5) {
-        quality[0] = match_std({&S[0], &S[1], &S[2]}, sg, sg * 3.4f, P.q[0], ll, false, fast);
+        quality[0] = match_std({S[0], S[1], S[2]}, sg, sg * 3.4f, P.q[0], ll, false, fast);
         for(int c = 1; c < 3; c++)
           memcpy(P.q[c], P.q[0], sizeof P.q[0]), quality[c] = quality[0];
       } else
         for(int c = 0; c < 3; c++) {
           memcpy(P.q[c], qa[c], sizeof qa[c]);
-          quality[c] = match_std({&S[c]}, s3[c], s3[c] * 3.4f, P.q[c], la[c], false, fast);
+          quality[c] = match_std(S[c], s3[c], s3[c] * 3.4f, P.q[c], la[c], false, fast);
         }
     } else {
-      quality[0] = match_std({&S[0]}, sg, sg * 3.4f, P.q[0], ll, false, fast);
+      quality[0] = match_std(S[0], sg, sg * 3.4f, P.q[0], ll, false, fast);
       if(P.nc == 3) {
         double l1, l2, l3;
         u16 q1[64], q2[64], q3[64];
         double a1[64], a2[64], a3[64];
         float s1, s2, s3;
         bool fs = fast_of(1);
-        l1 = fit({&S[1]}, q1, a1, s1, fs);
-        l2 = fit({&S[2]}, q2, a2, s2, fs);
-        l3 = fit({&S[1], &S[2]}, q3, a3, s3, fs);
+        l1 = fit(S[1], q1, a1, s1, fs);
+        l2 = fit(S[2], q2, a2, s2, fs);
+        l3 = fit({S[1], S[2]}, q3, a3, s3, fs);
         if(l3 >= (l1 + l2) * 0.98 - 5) {
-          quality[1] = quality[2] = match_std({&S[1], &S[2]}, s3, s3 * 3.4f, q3, a3, true, fs, quality[0]);
+          quality[1] = quality[2] = match_std({S[1], S[2]}, s3, s3 * 3.4f, q3, a3, true, fs, quality[0]);
           memcpy(P.q[1], q3, sizeof q3);
           memcpy(P.q[2], q3, sizeof q3);
         } else {
-          quality[1] = match_std({&S[1]}, s1, s1 * 3.4f, q1, a1, true, fs, quality[0]);
-          quality[2] = match_std({&S[2]}, s2, s2 * 3.4f, q2, a2, true, fs, quality[0]);
+          quality[1] = match_std(S[1], s1, s1 * 3.4f, q1, a1, true, fs, quality[0]);
+          quality[2] = match_std(S[2], s2, s2 * 3.4f, q2, a2, true, fs, quality[0]);
           memcpy(P.q[1], q1, sizeof q1);
           memcpy(P.q[2], q2, sizeof q2);
         }
@@ -1426,9 +1572,10 @@ struct Analyzer {
     }
     if(quality[0] < 0)
       std_table(std_luma, 75, true, P.q[0]);
+    const Dens N(sg);
     for(int c = 0; c < P.nc; c++)
       for(int k = 0; k < 64; k++)
-        conf[c][k] = quality[c] > 0 ? 1e9 : Dens(sg).ll(S[c].d[k], eff_step(fast_of(c), P.q[c][k], k), sg * 3.4f);
+        conf[c][k] = quality[c] > 0 ? 1e9 : N.ll(*S[c], k, eff_step(fast_of(c), P.q[c][k], k), sg * 3.4f);
   }
 
   // Second look at quantizer steps without solid evidence: decode the unsolved blocks with these
@@ -1439,49 +1586,48 @@ struct Analyzer {
     for(int k = 0; k < 64; k++) {
       double e = 0;
       for(int c = c0; c <= c1; c++)
-        e += std::max(0.0, conf[c][k]);
+        e += max(0.0, conf[c][k]);
       nf += fr[k] = e < 7;
     }
     if(!nf)
       return false;
     Stat S;
-    S.d.assign(64, {});
+    S.use(stat_mem(0), MAX_STAT);
     for(int c = c0; c <= c1; c++) {
       const Geom &G = geom(c);
       Solver V = solver(c);
       memcpy(V.pv, pv[c], sizeof V.pv);
       for(int k = 0; k < 64; k++)
         if(fr[k])
-          V.pv[k] = std::max(V.pv[k], 400.f);
-      int bw = P.bw(c), n = int(unsolved[c].size());
-      std::vector<std::vector<float>> mu(n);
-      parfor(std::min(n, 3000), [&](int j) {
-        int i = unsolved[c][j];
+          V.pv[k] = max(V.pv[k], 400.f);
+      int bw = P.bw(c), n = min(unsolved[c], int(MAX_UNS));
+      static float mu[MAX_UNS][64];
+      static bool ok[MAX_UNS];
+      parfor(n, [&](int j) {
+        int i = uns[c][j];
         Obs o;
         O[c].block(i % bw * G.w, i / bw * G.h, G.w, G.h, o);
         int kn = 0;
         for(int x = 0; x < G.n; x++)
           kn += o.wt[x] >= 0.9f;
-        if(kn < G.n * 5 / 8)
+        if(!(ok[j] = kn >= G.n * 5 / 8))
           return;
-        mu[j].resize(64);
         s16 t[64];
-        V.kbest(o, t, 16, 1.f, nullptr, fr, mu[j].data());
+        V.kbest(o, t, 16, 1.f, nullptr, fr, mu[j]);
       });
-      for(auto &m : mu)
-        if(!m.empty())
+      for(int j = 0; j < n; j++)
+        if(ok[j])
           for(int k = 0; k < 64; k++)
-            if(fr[k] && fabsf(m[k]) > 0.6f)
-              S.d[k].push_back(fabsf(m[k]));
+            if(fr[k] && fabsf(mu[j][k]) > 0.6f)
+              S.add(k, fabsf(mu[j][k]));
     }
-    for(auto &v : S.d)
-      std::sort(v.begin(), v.end());
+    S.done(false);
     u16 q[64];
     double ll[64];
     float g[64];
     int md[64];
     guess_q(P.q[c0], fr, g, md);
-    fit_q({&S}, 0.5f, 2.0f, q, ll, fast_of(c0), g, md);
+    fit_q(&S, 0.5f, 2.0f, q, ll, fast_of(c0), g, md);
     bool ch = false;
     for(int k = 0; k < 64; k++)
       if(fr[k] && q[k])
@@ -1494,8 +1640,6 @@ struct Analyzer {
           }
     return ch;
   }
-  std::vector<int> unsolved[3];
-  int blocks = 0;
 
   // ---- IDCT flavour -------------------------------------------------------------------------------------
 
@@ -1515,114 +1659,111 @@ struct Analyzer {
       P.idct = want_idct;
       return;
     }
-    // blocks without any uncertainty, in all planes which are not interpolated
+    // blocks without any uncertainty, in all planes which are not interpolated: every step-th of them
     struct Bl {
       int c, i;
     };
-    std::vector<Bl> full;
-    for(int c = 0; c < (P.nc == 3 && P.ups != UPS_DCT && !interp() ? 3 : 1); c++) {
-      const ObsPlane &A = O[c];
-      int bw = A.w / 8, bh = A.h / 8;
-      for(int i = 0; i < bw * bh; i++) {
-        bool ok = true;
-        for(int y = 0; y < 8 && ok; y++)
-          for(int x = 0; x < 8; x++)
-            if(A.wt[size_t(i / bw * 8 + y) * A.w + i % bw * 8 + x] < 0.9f) {
-              ok = false;
-              break;
-            }
-        if(ok)
-          full.push_back({c, i});
+    enum { MAX_BL = 120000 };
+    static Bl bl[MAX_BL];
+    const int planes = P.nc == 3 && P.ups != UPS_DCT && !interp() ? 3 : 1;
+    size_t full = 0, step = 1, m = 0;
+    auto pick = [&](size_t lim) { // about lim of them, the number is m <= 2*lim
+      step = max<size_t>(1, full / lim);
+      m = (full + step - 1) / step;
+      size_t n = 0;
+      for(int c = 0; c < planes; c++) {
+        const ObsPlane &A = O[c];
+        const int bw = A.w / 8, bh = A.h / 8;
+        for(int i = 0; i < bw * bh; i++)
+          if(A.known(i % bw * 8, i / bw * 8, 8, 8)) {
+            if(full && n % step == 0)
+              bl[n / step] = {c, i};
+            n++;
+          }
       }
-    }
+      full = n;
+    };
+    pick(1); // counts them
     double sc[IDCT_N] = {}, mx = 0;
     int b = 0;
-    std::vector<int> cand;
+    List<int, IDCT_N> cand;
     for(int pass = 0; pass < 2; pass++) {
-      size_t lim = pass ? 60000 : 3000, step = std::max<size_t>(1, full.size() / lim), m = (full.size() + step - 1) / step;
+      pick(pass ? MAX_BL / 2 : 3000);
       for(int id = 0; id < IDCT_N; id++) {
         if(id == IDCT_THOR && P.color > COL_RGB)
           continue;
         if(pass && sc[id] < mx - 0.02)
           continue;
         P.idct = id;
-        std::vector<Solver> S;
-        for(int c = 0; c < P.nc; c++)
-          S.push_back(solver(c));
-        std::vector<int> ok(m, 0);
+        const Solver S[3] = {solver(0), solver(min(1, P.nc - 1)), solver(min(2, P.nc - 1))};
+        size_t ok = 0;
         parfor(int(m), [&](int j) {
-          Bl q = full[j * step];
+          const Bl q = bl[j];
           const ObsPlane &A = O[q.c];
           int bw = A.w / 8;
           Obs o;
           s16 c[64];
           A.block(q.i % bw * 8, q.i / bw * 8, 8, 8, o);
-          ok[j] = 64 - S[q.c].direct(o, c, 2);
+          add_to(ok, 64 - S[q.c].direct(o, c, 2));
         });
-        double s = 0;
-        for(int v : ok)
-          s += v;
-        sc[id] = m ? s / double(m) / 64 : 0;
+        sc[id] = m ? double(ok) / double(m) / 64 : 0;
       }
-      mx = *std::max_element(sc, sc + IDCT_N);
+      mx = 0;
+      for(double v : sc)
+        mx = max(mx, v);
     }
     for(int id = 0; id < IDCT_N; id++) {
       log("idct %-10s %.5f\n", idct_name[id], sc[id]);
       if(sc[id] > sc[b] + 1e-9)
         b = id;
       if(sc[id] >= mx - 0.004 && !(id == IDCT_THOR && P.color > COL_RGB))
-        cand.push_back(id);
+        cand.add(id);
     }
-    if(cand.size() > 1 && mx < 0.995) { // small steps: simple rounding is not reliable, count blocks solved by a short search
+    if(cand.n > 1 && mx < 0.995) { // small steps: simple rounding is not reliable, count blocks solved by a short search
       double be = -1;
       for(int deep = 0; deep < 2 && be < 0.5; deep++) {
         be = -1;
-        size_t step = std::max<size_t>(1, full.size() / (deep ? 300 : 2500)), m = (full.size() + step - 1) / step;
+        pick(deep ? 300 : 2500);
         for(int id : cand) {
           P.idct = id;
-          std::vector<Solver> S;
-          for(int c = 0; c < P.nc; c++)
-            S.push_back(solver(c));
-          std::vector<char> ok(m, 0);
+          const Solver S[3] = {solver(0), solver(min(1, P.nc - 1)), solver(min(2, P.nc - 1))};
+          size_t ok = 0;
           parfor(int(m), [&](int j) {
-            Bl q = full[j * step];
+            const Bl q = bl[j];
             const ObsPlane &A = O[q.c];
             int bw = A.w / 8;
             Obs o;
             s16 c[64];
             A.block(q.i % bw * 8, q.i / bw * 8, 8, 8, o);
-            ok[j] = !S[q.c].direct(o, c, 2) || !(deep ? S[q.c].hard(o, c, 0) : S[q.c].dfs(o, c, 500));
+            add_to(ok, !S[q.c].direct(o, c, 2) || !(deep ? S[q.c].hard(o, c, 0) : S[q.c].dfs(o, c, 500)));
           });
-          double n = 0;
-          for(char v : ok)
-            n += v;
-          sc[id] = n / double(m);
+          sc[id] = double(ok) / double(m);
           log("idct %-10s solves %.4f of the blocks\n", idct_name[id], sc[id]);
           if(sc[id] > be + 1e-9)
             be = sc[id], b = id;
         }
       }
-      std::vector<int> c2;
+      int n = 0;
       for(int id : cand)
         if(sc[id] > be - 0.01)
-          c2.push_back(id);
-      cand = c2;
+          cand[n++] = id;
+      cand.n = n;
     }
-    if(interp() && cand.size() > 1) { // flavours which only differ in rounding of ties: let the chroma decide
+    if(interp() && cand.n > 1) { // flavours which only differ in rounding of ties: let the chroma decide
       double be = 1e30;
       for(int c = 1; c < 3; c++)
         deconv(F[c], P, O[c]);
       for(int id : cand) {
         P.idct = id;
-        double e = (1 - sc[id]) * double(full.size()) * 64;
+        double e = (1 - sc[id]) * double(full) * 64;
         for(int c = 1; c < 3; c++) {
-          Plane C, U;
-          K[c].d.clear();
+          Plane &C = g_work.C, &U = g_work.U[c];
+          K[c].clear();
           solve(c, 0, nullptr, true);
           decode_plane(P, c, K[c], C);
           upsample(P, C, P.cw(c), P.ch(c), U);
           e += double(contradictions(c, U, nullptr));
-          K[c].d.clear();
+          K[c].clear();
         }
         log("idct %-10s %.0f contradictions\n", idct_name[id], e);
         if(e < be - 0.5)
@@ -1632,19 +1773,16 @@ struct Analyzer {
     P.idct = b;
     idcts = cand;
   }
-  int want_idct = -1, hint_idct = -1;
-  std::vector<int> idcts; // preset by the caller; flavours which fit about as well
-  bool want_ones[2] = {false, false}, hint_ones[2] = {false, false};
 
   // known samples of F[c] the upsampled plane U does not reproduce; fl = flags of the blocks around them
-  size_t contradictions(int c, const Plane &U, std::vector<char> *fl) const {
+  size_t contradictions(int c, const Plane &U, BlockSet *fl) const {
     const ObsPlane &A = F[c];
     const int cf = chroma_frac(P.color), rr = P.ups == UPS_SWF || P.ups == UPS_SWH ? 3 : 1;
     const float fs = 1.0f / float(1 << cf), e = cf == 4 ? 0.02f : cf ? 1e-4f : 0.f;
     int bw = P.bw(c), bh = P.bh(c);
     size_t m = 0;
     if(fl)
-      fl->assign(size_t(bw) * bh, 0);
+      fl->clear(size_t(bw) * bh);
     for(int y = oy; y < P.H; y++)
       for(int x = ox; x < P.W; x++) {
         size_t p = size_t(y) * A.w + x;
@@ -1657,48 +1795,40 @@ struct Analyzer {
         if(fl)
           for(int dy = -rr; dy <= rr; dy += rr)
             for(int dx = -rr; dx <= rr; dx += rr)
-              (*fl)[size_t(iclamp((y + dy) / (8 * P.vs), 0, bh - 1)) * bw + iclamp((x + dx) / (8 * P.hs), 0, bw - 1)] = 1;
+              fl->add(size_t(iclamp((y + dy) / (8 * P.vs), 0, bh - 1)) * bw + iclamp((x + dx) / (8 * P.hs), 0, bw - 1));
       }
     return m;
   }
 
   // share of (a sample of) the fully known blocks of plane c which can be solved with the current parameters
-  double solvable(int c, size_t lim = 300) const {
+  double solvable(int c, int lim = 300) const {
     const ObsPlane &A = O[c];
     const Geom &G = geom(c);
     Solver S = solver(c);
     int bw = A.w / G.w, bh = A.h / G.h;
-    std::vector<int> full;
-    for(int i = 0; i < bw * bh; i++) {
-      bool ok = true;
-      for(int y = 0; y < G.h && ok; y++)
-        for(int x = 0; x < G.w; x++)
-          if(A.wt[size_t(i / bw * G.h + y) * A.w + i % bw * G.w + x] < 0.9f) {
-            ok = false;
-            break;
-          }
-      if(ok)
-        full.push_back(i);
-    }
-    if(full.size() < 16)
+    int full = 0, m = 0, sel[300];
+    for(int i = 0; i < bw * bh; i++)
+      full += A.known(i % bw * G.w, i / bw * G.h, G.w, G.h);
+    if(full < 16)
       return 1;
-    size_t m = std::min(full.size(), lim), n = 0;
-    std::vector<char> ok(m, 0);
-    parfor(int(m), [&](int j) {
-      int i = full[j * full.size() / m];
+    lim = min(min(lim, 300), full);
+    for(int i = 0, j = 0; m < lim; i++)
+      if(A.known(i % bw * G.w, i / bw * G.h, G.w, G.h) && j++ == int(size_t(m) * full / lim))
+        sel[m++] = i;
+    size_t ok = 0;
+    parfor(m, [&](int j) {
+      int i = sel[j];
       Obs o;
       s16 k[64];
       A.block(i % bw * G.w, i / bw * G.h, G.w, G.h, o);
-      ok[j] = !S.direct(o, k) || !S.hard(o, k, 0);
+      add_to(ok, !S.direct(o, k) || !S.hard(o, k, 0));
     });
-    for(char v : ok)
-      n += v;
-    return double(n) / double(m);
+    return double(ok) / double(m);
   }
   // A JPEG recompressed with much smaller steps still shows the lattice of its previous life. If the fitted
   // tables do not work out, see if all steps = 1 do.
   void check_quant(int from, int to) {
-    for(int c = from; c < std::min(to, P.color >= COL_YCC6 ? 2 : 1); c++) {
+    for(int c = from; c < min(to, P.color >= COL_YCC6 ? 2 : 1); c++) {
       double a = solvable(c);
       log("plane %d: %.3f of the blocks solvable\n", c, a);
       if(a > (hint_ones[c] ? 0.8 : 0.3) && !want_ones[c])
@@ -1734,19 +1864,20 @@ struct Analyzer {
   }
 
   // solve all (or the flagged) blocks of a component; returns number of unsolved blocks
-  int solve(int c, int eff, std::vector<char> *only = nullptr, bool quick = false) {
+  int solve(int c, int eff, const BlockSet *only = nullptr, bool quick = false) {
     const Geom &G = geom(c);
     Solver S = solver(c);
     int bw = P.bw(c), bh = P.bh(c), n = bw * bh;
-    bool first = K[c].d.empty();
+    bool first = !K[c].d.n;
     if(first)
       K[c].init(bw, bh);
-    std::vector<int> st(n, 0);
+    static bool st[MAX_BLOCKS * MAX_BLOCKS]; // unsolved blocks
     parfor(n, [&](int i) {
       int bx = i % bw, by = i / bw;
+      st[i] = false;
       if(!inside(c, bx, by))
         return;
-      if(only && !(*only)[i])
+      if(only && !only->has(i))
         return;
       Obs o;
       O[c].block(bx * G.w, by * G.h, G.w, G.h, o);
@@ -1758,7 +1889,7 @@ struct Analyzer {
         memcpy(k, t, sizeof t);
       else
         e = f;
-      st[i] = e;
+      st[i] = e != 0;
     });
     if(first) { // prior from the blocks that came out exactly
       double v[64] = {};
@@ -1776,52 +1907,53 @@ struct Analyzer {
       }
     }
     memcpy(S.pv, pv[c], sizeof S.pv);
-    std::vector<int> todo;
-    if(!quick)
-      for(int i = 0; i < n; i++)
-        if(st[i])
-          todo.push_back(i);
-    if(todo.size() > 1000) { // don't waste time if the parameters are wrong: try some of them first
-      const size_t m = 192;
-      for(size_t j = 0; j < m; j++)
-        std::swap(todo[j], todo[j * todo.size() / m]);
-      parfor(int(m), [&](int j) {
-        int i = todo[j], bx = i % bw, by = i / bw;
-        Obs o;
-        O[c].block(bx * G.w, by * G.h, G.w, G.h, o);
-        st[i] = S.hard(o, K[c].at(bx, by), std::min(eff, 0));
-      });
-      size_t ok = 0;
-      for(size_t j = 0; j < m; j++)
-        ok += !st[todo[j]];
-      if(ok * 20 < m) {
-        log("plane %d: no luck with %zu of %zu blocks, giving up\n", c, m - ok, m);
-        todo.clear();
-      }
-    }
-    parfor(int(todo.size()), [&](int j) {
-      int i = todo[j], bx = i % bw, by = i / bw;
-      Obs o;
-      O[c].block(bx * G.w, by * G.h, G.w, G.h, o);
-      st[i] = S.hard(o, K[c].at(bx, by), eff);
-    });
-    // blocks outside of the image repeat the previous DC
     int un = 0;
     for(int i = 0; i < n; i++)
-      un += st[i] != 0;
-    unsolved[c].clear();
+      un += st[i];
+    if(un > 1000 && !quick) { // don't waste time if the parameters are wrong: try some of them first
+      enum { TRY = 192 };
+      int sel[TRY], m = 0;
+      for(int i = 0, j = 0; m < TRY; i++)
+        if(st[i] && j++ == int(size_t(m) * un / TRY))
+          sel[m++] = i;
+      size_t ok = 0;
+      parfor(m, [&](int j) {
+        int i = sel[j], bx = i % bw, by = i / bw;
+        Obs o;
+        O[c].block(bx * G.w, by * G.h, G.w, G.h, o);
+        st[i] = S.hard(o, K[c].at(bx, by), min(eff, 0)) != 0;
+        add_to(ok, !st[i]);
+      });
+      if(ok * 20 < TRY) {
+        log("plane %d: no luck with %d of %d blocks, giving up\n", c, m - int(ok), m);
+        quick = true;
+      }
+    }
+    if(!quick && un)
+      parfor(n, [&](int i) {
+        if(!st[i])
+          return;
+        int bx = i % bw, by = i / bw;
+        Obs o;
+        O[c].block(bx * G.w, by * G.h, G.w, G.h, o);
+        st[i] = S.hard(o, K[c].at(bx, by), eff) != 0;
+      });
+    un = 0;
     for(int i = 0; i < n; i++)
-      if(st[i] && (!only || (*only)[i]))
-        unsolved[c].push_back(i);
-    return un;
+      if(st[i]) {
+        if(un < MAX_UNS)
+          uns[c][un] = i;
+        un++;
+      }
+    return unsolved[c] = un;
   }
 
   bool interp() const { return P.nc == 3 && P.ups != UPS_DCT && ups_interpolates(P.ups, P.hs, P.vs); }
 
   // (re)solve chroma plane c from F[c]; with interpolating upsamplers only blocks touching contradicting pixels
   // get the full treatment. U = resulting full-resolution plane
-  void solve_chroma(int c, int eff, std::vector<char> *only, Plane &U) {
-    Plane C;
+  void solve_chroma(int c, int eff, const BlockSet *only, Plane &U) {
+    Plane &C = g_work.C;
     if(!interp()) {
       comp_obs(c, O[c]);
       int a = solve(c, eff, only);
@@ -1831,28 +1963,27 @@ struct Analyzer {
       upsample(P, C, P.cw(c), P.ch(c), U);
       return;
     }
-    bool first = K[c].d.empty();
-    if(first) {
+    if(!K[c].d.n) {
       deconv(F[c], P, O[c]);
       solve(c, 0, nullptr, true);
     }
     size_t last = ~size_t(0);
-    Coefs best;
+    Coefs &best = g_best[3];
+    BlockSet &fl = g_wrong[3];
     for(int it = 0; it < 4; it++) {
       decode_plane(P, c, K[c], C);
       upsample(P, C, P.cw(c), P.ch(c), U);
-      std::vector<char> fl;
       int bw = P.bw(c), bh = P.bh(c);
       size_t m = contradictions(c, U, &fl);
       int nf = 0;
-      for(char f : fl)
-        nf += f;
+      for(int i = 0; i < bw * bh; i++)
+        nf += fl.has(i);
       log("plane %d: %zu chroma contradictions in %d of %d blocks\n", c, m, nf, bw * bh);
       if(m < last) {
         last = m;
-        best = K[c];
+        best.copy(K[c]);
       } else if(m > last) {
-        K[c] = best;
+        K[c].swap(best);
         decode_plane(P, c, K[c], C);
         upsample(P, C, P.cw(c), P.ch(c), U);
         break;
@@ -1892,9 +2023,9 @@ struct Analyzer {
           for(int c = 0; c < 3; c++) {
             int v = s[c];
             if(v > 0)
-              l = std::max(l, v - d[c]);
+              l = max(l, v - d[c]);
             if(v < 255)
-              h = std::min(h, v - d[c]);
+              h = min(h, v - d[c]);
           }
           if(l > h || h < 0 || l > 255) {
             if(F[0].wt[i] >= 0.9f)
@@ -1910,9 +2041,9 @@ struct Analyzer {
           for(int c = 0; c < 3; c++) {
             int v = s[c];
             if(v > 0)
-              l = std::max(l, (v * 131072 - 65536 - d[c] + 8191) >> 13);
+              l = max(l, (v * 131072 - 65536 - d[c] + 8191) >> 13);
             if(v < 255)
-              h = std::min(h, ((v + 1) * 131072 - 65536 - d[c] - 1) >> 13);
+              h = min(h, ((v + 1) * 131072 - 65536 - d[c] - 1) >> 13);
           }
           if(l > h) {
             A.t[i] = F[0].t[i];
@@ -1932,9 +2063,9 @@ struct Analyzer {
           A.t[i] = (lo + hi) / 2;
           A.wt[i] = hi - lo < 1.07f ? 1.f : 0.8f;
         } else if(lo > -INF)
-          A.t[i] = std::max(lo + 0.5f, 255.f), A.wt[i] = 0.5f;
+          A.t[i] = max(lo + 0.5f, 255.f), A.wt[i] = 0.5f;
         else if(hi < INF)
-          A.t[i] = std::min(hi - 0.5f, 0.f), A.wt[i] = 0.5f;
+          A.t[i] = min(hi - 0.5f, 0.f), A.wt[i] = 0.5f;
         else
           A.t[i] = 128, A.wt[i] = 0;
       }
@@ -1979,7 +2110,7 @@ struct Analyzer {
             } else {
               F[c].lo[i] = l <= 0 ? -INF : l - 0.5f;
               F[c].hi[i] = h >= 255 ? INF : h + 0.5f;
-              F[c].t[i] = std::min(std::max(F[c].t[i], float(l)), float(h));
+              F[c].t[i] = min(max(F[c].t[i], float(l)), float(h));
               F[c].wt[i] = 0.5f;
             }
           }
@@ -2001,7 +2132,7 @@ struct Analyzer {
             if(a && b && float(h - l) * sc < 1.5f)
               F[c].t[i] = (F[c].lo[i] + F[c].hi[i]) / 2, F[c].wt[i] = 1;
             else
-              F[c].t[i] = std::min(std::max(F[c].t[i], F[c].lo[i]), F[c].hi[i]), F[c].wt[i] = 0.5f;
+              F[c].t[i] = min(max(F[c].t[i], F[c].lo[i]), F[c].hi[i]), F[c].wt[i] = 0.5f;
           }
         } else {
           int Y = uy[x] * 8192 + 65536, cb = ub[x] - 2048, cr = ur[x] - 2048;
@@ -2013,9 +2144,9 @@ struct Analyzer {
             if(v < 255)
               h = fl((v + 1) * 131072ll - 1 - Y, k);
             if(g < 255)
-              l = std::max(l, -fl(-(go - (g + 1) * 131072ll + 1), kg));
+              l = max(l, -fl(-(go - (g + 1) * 131072ll + 1), kg));
             if(g > 0)
-              h = std::min(h, fl(go - g * 131072ll, kg));
+              h = min(h, fl(go - g * 131072ll, kg));
             if(l > h)
               continue;
             float lo = l > -(1 << 20) ? (l - 0.5f) / 16 + 128 : -INF, hi = h < (1 << 20) ? (h + 0.5f) / 16 + 128 : INF;
@@ -2024,7 +2155,7 @@ struct Analyzer {
             if(lo > -INF && hi < INF)
               F[c].t[i] = (lo + hi) / 2, F[c].wt[i] = 1;
             else
-              F[c].t[i] = std::min(std::max(F[c].t[i], lo), hi), F[c].wt[i] = 0.5f;
+              F[c].t[i] = min(max(F[c].t[i], lo), hi), F[c].wt[i] = 0.5f;
           }
         }
       }
@@ -2032,7 +2163,7 @@ struct Analyzer {
   }
 
   void planes(Plane *U) const {
-    Plane C;
+    Plane &C = g_work.C;
     for(int c = 0; c < P.nc; c++) {
       decode_plane(P, c, K[c], c ? C : U[0]);
       if(c)
@@ -2040,38 +2171,44 @@ struct Analyzer {
     }
   }
 
-  size_t compare(const Plane *U, std::vector<char> *fl) {
+  // number of wrong samples; fl: blocks with wrong pixels
+  size_t compare(const Plane *U, BlockSet *fl) {
     render(P, U, pred);
-    std::vector<size_t> n(H0, 0);
-    std::vector<std::vector<int>> cols(H0);
-    parfor(H0, [&](int y) {
-      const byte *a = px + size_t(y) * W0 * nc, *b = &pred[(size_t(y + oy) * P.W + ox) * nc];
-      for(int x = 0; x < W0; x++) {
-        int m = 0;
-        for(int c = 0; c < nc; c++)
-          m += a[x * nc + c] != b[x * nc + c];
-        if(m)
-          n[y] += m, cols[y].push_back(x);
-      }
-    });
+    static bool row[MAX_SIZE]; // rows with any
     size_t s = 0;
-    for(size_t v : n)
-      s += v;
+    auto rows = [&](int y, const byte *&a, const byte *&b) { a = px + size_t(y) * W0 * nc, b = &pred[(size_t(y + oy) * P.W + ox) * nc]; };
+    parfor(H0, [&](int y) {
+      const byte *a, *b;
+      rows(y, a, b);
+      int m = 0;
+      for(int i = 0; i < W0 * nc; i++)
+        m += a[i] != b[i];
+      row[y] = m != 0;
+      add_to(s, m);
+    });
     if(fl)
       for(int c = 0; c < P.nc; c++) {
         int bw = P.bw(c), bh = P.bh(c);
-        fl[c].assign(size_t(bw) * bh, 0);
+        fl[c].clear(size_t(bw) * bh);
         int sx = c ? 8 * P.hs : 8, sy = c ? 8 * P.vs : 8;
         int mg = c && P.hs * P.vs > 1 && P.ups != UPS_DCT && P.ups != UPS_REPL ? P.ups == UPS_SWF || P.ups == UPS_SWH ? 3 : 1 : 0;
-        for(int y = 0; y < H0; y++)
-          for(int x : cols[y])
+        for(int y = 0; y < H0; y++) {
+          if(!row[y])
+            continue;
+          const byte *a, *b;
+          rows(y, a, b);
+          for(int x = 0; x < W0; x++) {
+            if(!memcmp(a + x * nc, b + x * nc, nc))
+              continue;
             for(int dy = -mg; dy <= mg; dy++)
               for(int dx = -mg; dx <= mg; dx++) {
                 int X = x + ox + dx, Y = y + oy + dy;
                 if(X < 0 || Y < 0 || X >= P.W || Y >= P.H)
                   continue;
-                fl[c][size_t(Y / sy) * bw + X / sx] = 1;
+                fl[c].add(size_t(Y / sy) * bw + X / sx);
               }
+          }
+        }
       }
     return s;
   }
@@ -2079,7 +2216,7 @@ struct Analyzer {
   void solve_all() {
     P.W = ox + W0;
     P.H = oy + H0;
-    Plane U[3];
+    Plane *U = g_work.U;
     const bool ycc = P.color >= COL_YCC6;
     if(ycc) {
       for(int c = 1; c < 3; c++)
@@ -2107,9 +2244,9 @@ struct Analyzer {
 
   // alternate between chroma and luma, working on the blocks around wrong pixels only
   void refine(int eff, int passes) {
-    Plane U[3];
-    std::vector<char> fl[3];
-    Coefs best[3];
+    Plane *U = g_work.U;
+    BlockSet *fl = g_wrong;
+    Coefs *best = g_best;
     size_t bb = ~size_t(0), last = bb;
     const bool ycc = P.color >= COL_YCC6;
     for(int it = 0;; it++) {
@@ -2119,12 +2256,12 @@ struct Analyzer {
       if(bad < bb) {
         bb = bad;
         for(int c = 0; c < P.nc; c++)
-          best[c] = K[c];
+          best[c].copy(K[c]);
       }
       if(!bad || it >= passes || (it && bad > last - last / 8))
         break;
       last = bad;
-      const int ef = unsolved[0].size() * 4 > size_t(P.bw(0)) * P.bh(0) ? 0 : eff; // hopeless cases don't get more time
+      const int ef = size_t(unsolved[0]) * 4 > size_t(P.bw(0)) * P.bh(0) ? 0 : eff; // hopeless cases don't get more time
       if(!ycc) {
         if(!ef)
           break;
@@ -2140,7 +2277,7 @@ struct Analyzer {
     }
     if(bad != bb) {
       for(int c = 0; c < P.nc; c++)
-        K[c] = best[c];
+        K[c].swap(best[c]);
       planes(U);
       bad = compare(U, nullptr);
     }
@@ -2148,22 +2285,24 @@ struct Analyzer {
 
   // ---- top level ------------------------------------------------------------------------------------------------
 
-  std::vector<int> similar; // colour models which fit almost as well as the best one
   // colour models worth a try, best first; leaves the last one tried active
-  std::vector<int> colours() {
+  List<int, 8> colours() {
+    List<int, 8> R;
     P.nc = nc;
     P.hs = P.vs = 1;
     P.ups = UPS_REPL;
     P.W = W0;
     P.H = H0;
-    if(nc == 1)
-      return {COL_GRAY};
-    std::vector<int> cand;
+    if(nc == 1) {
+      R.add(COL_GRAY);
+      return R;
+    }
     double bm = 0;
     size_t bn = 0;
     int bc = COL_YCC6;
     double rate[COL_N] = {};
-    for(int c : {COL_YCC6, COL_YCC9, COL_STB, COL_FFS, COL_FFF, COL_FFC}) {
+    static const int integer[] = {COL_YCC6, COL_YCC9, COL_STB, COL_FFS, COL_FFF, COL_FFC};
+    for(int c : integer) {
       size_t n;
       double m = member_rate(c, n);
       log("colour %s: %.4f of unclipped pixels have an exact preimage\n", col_name[c], m);
@@ -2171,34 +2310,38 @@ struct Analyzer {
       if(n > bn)
         bn = n, bm = m, bc = c;
     }
-    similar.clear();
+    similar.n = 0;
     for(int c = COL_YCC6; c < COL_N; c++)
       if(c != bc && rate[c] > bm - 0.01 && bm > 0.75)
-        similar.push_back(c);
-    member = bm;
-    if(bm > 0.75)
-      return {bc};
+        similar.add(c);
     if(bm > 0.35)
-      cand = {bc, COL_THOR, COL_FFX, COL_RGB};
-    else
-      cand = {COL_THOR, COL_FFX, COL_RGB};
+      R.add(bc);
+    if(bm > 0.75)
+      return R;
+    R.add(COL_THOR);
+    R.add(COL_FFX);
+    R.add(COL_RGB);
     if(!(W0 & 1))
-      cand.push_back(COL_FFH);
-    std::vector<std::pair<double, int>> e;
-    for(int c : cand) {
+      R.add(COL_FFH);
+    double e[8];
+    for(int i = 0; i < R.n; i++) {
+      const int c = R[i];
       P.color = c;
       make_full();
       int gx, gy;
       find_grid(F[0], gx, gy);
-      ObsPlane B;
-      shift(F[0], gx, gy, B);
-      e.push_back({lattice(B, Geom::get(8, 8), sigma_of(0)), c});
-      log("colour %s: luma evidence %.3f\n", col_name[c], e.back().first);
+      const double v = lattice(F[0], get_geom(8, 8), sigma_of(0), gx, gy);
+      log("colour %s: luma evidence %.3f\n", col_name[c], v);
+      // in front of the first one which is clearly worse
+      int j = 0;
+      while(j < i && !(v > e[j] * 1.05))
+        j++;
+      for(int k = i; k > j; k--)
+        e[k] = e[k - 1], R[k] = R[k - 1];
+      e[j] = v;
+      R[j] = c;
     }
-    std::stable_sort(e.begin(), e.end(), [](auto &a, auto &b) { return a.first > b.first * 1.05; });
-    for(size_t i = 0; i < e.size(); i++)
-      cand[i] = e[i].second;
-    return cand;
+    return R;
   }
   void set_colour(int c, bool grid) {
     ox = oy = 0;
@@ -2232,14 +2375,15 @@ struct Analyzer {
     P.W = ox + W0;
     P.H = oy + H0;
     for(Coefs &k : K)
-      k = Coefs();
+      k.clear();
     make_full();
     find_quant();
     P.idct = color_idct(P.color) >= 0 ? color_idct(P.color) : want_idct >= 0 ? want_idct : hint_idct >= 0 ? hint_idct : P.color >= COL_FFS ? IDCT_FF : fast ? IDCT_FAST : IDCT_SLOW;
     if(want_idct < 0 && color_idct(P.color) < 0) { // the right tables need about the right flavour too
       double be = -1;
       int b = P.idct;
-      for(int id : {P.idct, int(IDCT_SLOW), int(IDCT_FLTC), int(IDCT_THOR), int(IDCT_STB), int(IDCT_FAST), int(IDCT_FAST9), int(IDCT_FLT6), int(IDCT_FF)}) {
+      const int ids[] = {P.idct, IDCT_SLOW, IDCT_FLTC, IDCT_THOR, IDCT_STB, IDCT_FAST, IDCT_FAST9, IDCT_FLT6, IDCT_FF};
+      for(int id : ids) {
         if(id == IDCT_THOR && P.color > COL_RGB)
           continue;
         P.idct = id;

@@ -17,7 +17,8 @@ struct JpegImage {
 struct HuffEnc {
   u32 freq[257];
   byte bits[17];
-  std::vector<byte> vals;
+  byte vals[256];
+  int nv; // number of vals
   u16 code[256];
   byte len[256];
   HuffEnc() { memset(this->freq, 0, sizeof freq); }
@@ -69,11 +70,11 @@ struct HuffEnc {
       n[i]--; // drop the reserved all-ones code
     for(int k = 0; k <= 16; k++)
       bits[k] = byte(n[k]);
-    vals.clear();
+    nv = 0;
     for(int k = 1; k < 258; k++)
       for(int s = 0; s < 256; s++)
         if(cs[s] == k)
-          vals.push_back(byte(s));
+          vals[nv++] = byte(s);
     memset(len, 0, sizeof len);
     int c = 0, p = 0;
     for(int k = 1; k <= 16; k++, c <<= 1)
@@ -94,9 +95,9 @@ struct BitWriter {
     while(n >= 8) {
       byte b = byte(a >> (n - 8));
       n -= 8;
-      o.push_back(b);
+      o.push(b);
       if(b == 0xFF)
-        o.push_back(0);
+        o.push(0);
     }
   }
   void flush() {
@@ -135,10 +136,9 @@ template <class DC, class AC> void code_block(const s16 *b, int &pred, DC dc, AC
     ac(0, 0, 0);
 }
 
-inline Bytes write_jpeg(const JpegImage &J, const Bytes &meta) {
-  const Params &P = J.P;
-  Bytes o;
-  auto w8 = [&](int v) { o.push_back(byte(v)); };
+// meta: n bytes of metainfo
+inline void write_jpeg(const Params &P, const Coefs *K, const byte *meta, size_t mn, Bytes &o) {
+  auto w8 = [&](int v) { o.push(v); };
   auto w16 = [&](int v) {
     w8(v >> 8);
     w8(v);
@@ -153,16 +153,14 @@ inline Bytes write_jpeg(const JpegImage &J, const Bytes &meta) {
   bool rgb = P.color == COL_RGB;
   if(rgb) {
     mark(0xEE, 14);
-    for(char c : {'A', 'd', 'o', 'b', 'e'})
-      w8(c);
+    o.add("Adobe", 5);
     w16(100);
     w16(0);
     w16(0);
     w8(0);
   } else {
     mark(0xE0, 16);
-    for(char c : {'J', 'F', 'I', 'F', '\0'})
-      w8(c);
+    o.add("JFIF", 5);
     w16(0x0101);
     w8(0);
     w16(1);
@@ -171,11 +169,11 @@ inline Bytes write_jpeg(const JpegImage &J, const Bytes &meta) {
     w8(0);
   }
   const size_t CH = 65533 - 8;
-  for(size_t i = 0; i < meta.size(); i += CH) {
-    size_t n = std::min(CH, meta.size() - i);
+  for(size_t i = 0; i < mn; i += CH) {
+    size_t n = min(CH, mn - i);
     mark(META_MARKER, int(n + 10));
-    o.insert(o.end(), META_TAG, META_TAG + 8);
-    o.insert(o.end(), meta.begin() + i, meta.begin() + i + n);
+    o.add(META_TAG, 8);
+    o.add(meta + i, n);
   }
   // quant tables, shared when equal
   int qi[3] = {0, 0, 0}, nq = 0, first[3];
@@ -219,18 +217,18 @@ inline Bytes write_jpeg(const JpegImage &J, const Bytes &meta) {
           int h = (c || P.nc == 1) ? 1 : P.hs, v = (c || P.nc == 1) ? 1 : P.vs;
           for(int y = 0; y < v; y++)
             for(int x = 0; x < h; x++)
-              fn(J.K[c].at(mx * h + x, my * v + y), pred[c], (c && !rgb) ? 2 : 0);
+              fn(K[c].at(mx * h + x, my * v + y), pred[c], (c && !rgb) ? 2 : 0);
         }
   };
   scan([&](const s16 *b, int &p, int t) { code_block(b, p, [&](int s, int, int) { H[t].freq[s]++; }, [&](int s, int, int) { H[t + 1].freq[s]++; }); });
   int nh = P.nc > 1 && !rgb ? 4 : 2;
   for(int k = 0; k < nh; k++) {
     H[k].build();
-    mark(0xC4, int(19 + H[k].vals.size()));
+    mark(0xC4, 19 + H[k].nv);
     w8((k & 1) << 4 | k >> 1);
     for(int i = 1; i <= 16; i++)
       w8(H[k].bits[i]);
-    o.insert(o.end(), H[k].vals.begin(), H[k].vals.end());
+    o.add(H[k].vals, H[k].nv);
   }
   mark(0xDA, 6 + 2 * P.nc);
   w8(P.nc);
@@ -255,7 +253,6 @@ inline Bytes write_jpeg(const JpegImage &J, const Bytes &meta) {
   B.flush();
   w8(0xFF);
   w8(0xD9);
-  return o;
 }
 
 // ---- reader (baseline / extended sequential Huffman) ----------------------------------------------
@@ -266,11 +263,10 @@ struct HuffDec {
   bool ok = false;
 };
 
-inline JpegImage read_jpeg(const Bytes &f) {
-  JpegImage J;
+inline void read_jpeg(const byte *f, size_t n, JpegImage &J) {
   Params &P = J.P;
   memset(&P, 0, sizeof P);
-  size_t i = 0, n = f.size();
+  size_t i = 0;
   auto g8 = [&]() -> int {
     if(i >= n)
       fail("jpeg: unexpected end of file");
@@ -350,7 +346,7 @@ inline JpegImage read_jpeg(const Bytes &f) {
     else if(m == 0xEE && len >= 14 && !memcmp(&f[i], "Adobe", 5))
       adobe = f[i + 11];
     else if(m == META_MARKER && len >= 10 && !memcmp(&f[i], META_TAG, 8))
-      J.meta.insert(J.meta.end(), f.begin() + i + 8, f.begin() + e);
+      J.meta.add(f + i + 8, e - i - 8);
     else if(m == 0xDA) {
       if(!sof)
         fail("jpeg: SOS before SOF");
@@ -458,7 +454,7 @@ inline JpegImage read_jpeg(const Bytes &f) {
               }
           }
         }
-      return J;
+      return;
     }
     i = e;
   }

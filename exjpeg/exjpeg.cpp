@@ -1,27 +1,23 @@
 // exjpeg - lossless conversion of decoded-JPEG BMPs back to JPEG + difference metainfo
 //   exjpeg c [options] input.bmp output.jpg [output.dif]
 //   exjpeg d [options] output.jpg [output.dif] restored.bmp
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cmath>
-#include <cstdarg>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <new>
-#include <string>
+#include <math.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
-#include <thread>
-#include <type_traits>
-#include <vector>
+#include <time.h>
+#include <unistd.h>
 #ifdef __AVX2__
 #include <immintrin.h>
 #endif
+
+// All of the code is local to this file. (Without that the static arrays inside of inline functions would be
+// stored in Windows executables, instead of just getting reserved.)
+namespace {
 
 // the order matters: later files use the earlier ones
 // clang-format off
@@ -42,136 +38,138 @@
 
 const char g_name[] = "exjpeg";
 const int g_error = 1;
-int g_threads = int(std::min(16u, std::max(1u, std::thread::hardware_concurrency())));
+static int cpus() {
+#ifdef _WIN32
+  return pthread_num_processors_np(); // (winpthreads)
+#else
+  return int(sysconf(_SC_NPROCESSORS_ONLN));
+#endif
+}
+int g_threads = iclamp(cpus(), 1, 16);
 int g_verbose = 0;
 static int o_effort = 1;
 static bool o_force = false;
 
-static Bytes load(const char *name) {
+static bool is_file(const char *name, struct stat &s) { return !stat(name, &s) && (s.st_mode & S_IFMT) == S_IFREG; }
+
+static void load(const char *name, Bytes &b) {
   FILE *f = fopen(name, "rb");
   if(!f)
     fail("cannot open ", name);
-  Bytes b;
-  b.resize(1 << 16);
-  size_t n = 0, k;
-  while((k = fread(&b[n], 1, b.size() - n, f)) > 0)
-    if((n += k) == b.size())
-      b.resize(n * 2);
+  struct stat s;
+  b.reserve(is_file(name, s) ? size_t(s.st_size) + 1 : 1 << 16); // (one more: no second allocation to find the end)
+  for(size_t k; (k = fread(b.p + b.n, 1, b.cap - b.n, f)) > 0;)
+    if((b.n += k) == b.cap)
+      b.reserve(b.cap * 2);
   bool e = ferror(f) != 0;
   fclose(f);
   if(e)
     fail("cannot read ", name);
-  b.resize(n);
-  return b;
 }
-static void save(const char *name, const Bytes &b) {
+static void save(const char *name, const byte *p, size_t n) {
   FILE *f = fopen(name, "wb");
   if(!f)
     fail("cannot create ", name);
-  bool ok = fwrite(b.data(), 1, b.size(), f) == b.size();
+  bool ok = fwrite(p, 1, n, f) == n;
   ok &= fclose(f) == 0;
   if(!ok) {
     struct stat s;
-    if(!stat(name, &s) && (s.st_mode & S_IFMT) == S_IFREG) // (not a device)
+    if(is_file(name, s)) // (not a device)
       remove(name);
     fail("cannot write ", name);
   }
 }
-static void p32(Bytes &b, u32 v) {
-  for(int i = 0; i < 4; i++)
-    b.push_back(byte(v >> (i * 8)));
-}
 
+// .dif file: header (magic, CRC32 of the JPEG), then the metainfo
 static const byte DIF_MAGIC[4] = {'E', 'X', 'J', 'D'};
+enum { DIF_HEADER = 8 };
 
-// metainfo payload: version, CRC32 of the BMP, coded fields and residual
-static Bytes pack_meta(const JpegImage &J, Bmp B, Meta M, const std::vector<byte> &samples, const std::vector<byte> &pred, u32 crc) {
+// metainfo: version, CRC32 of the BMP, coded fields and residual; it's appended to o
+static void pack_meta(const Params &JP, const Coefs *JK, Bmp B, Meta M, byte *samples, const View &pred, u32 crc, Bytes &o) {
   // with and without prediction; the latter wins when there is (almost) nothing to correct
-  Bytes best;
+  const size_t start = o.n;
+  size_t first = 0;
   for(int v = 1; v <= META_VERSION; v++) {
-    Bytes o;
-    o.push_back(byte(v));
-    p32(o, crc);
+    const size_t at = o.n;
+    byte h[5] = {byte(v)};
+    Bmp::p32(h + 1, crc);
+    o.add(h, 5);
     Coder C(o);
     MetaCodec K(C);
-    Params P = J.P;
+    Params P = JP;
     K.fields(P, B, M);
-    std::vector<byte> s = samples;
-    K.residual(v, s, pred, J.P, J.K, B.W, B.H, M.ox, M.oy);
+    K.extra(B);
+    K.residual(v, samples, pred, JP, JK, B.W, B.H, M.ox, M.oy);
     C.flush();
-    if(v == 1 || o.size() < best.size())
-      best.swap(o);
-    if(samples == pred)
+    if(v == 1)
+      first = o.n - at;
+    else if(o.n - at < first) {
+      o.n -= first;
+      memmove(o.p + start, o.p + at, o.n - start);
+    } else
+      o.n = at;
+    bool same = true;
+    for(int y = 0; y < B.H && same; y++)
+      same = !memcmp(samples + size_t(y) * B.W * JP.nc, pred.row(y), size_t(B.W) * JP.nc);
+    if(same)
       break;
   }
-  return best;
-}
-
-static std::vector<byte> crop(const Params &P, const std::vector<byte> &a, int ox, int oy, int W, int H) {
-  std::vector<byte> r(size_t(W) * H * P.nc);
-  for(int y = 0; y < H; y++)
-    memcpy(&r[size_t(y) * W * P.nc], &a[(size_t(y + oy) * P.W + ox) * P.nc], size_t(W) * P.nc);
-  return r;
 }
 
 struct Restored {
   JpegImage J;
   Bmp B;
   Meta M;
-  std::vector<byte> pred;
+  Buf<byte> full, px; // decoded JPEG, samples of the BMP
+  View pred;          // the part of full which belongs to px
   Bytes file;
   size_t meta = 0;
   int version = 0;
   u32 crc = 0;
 };
 
-static Restored restore(const Bytes &jpg, const Bytes *dif) {
-  Restored R;
-  R.J = read_jpeg(jpg);
+// dif: n bytes of a .dif file, or nullptr
+static void restore(const byte *jpg, size_t jn, const byte *dif, size_t n, Restored &R) {
   JpegImage &J = R.J;
   Bmp &B = R.B;
   Meta &M = R.M;
-  Bytes m;
+  read_jpeg(jpg, jn, J);
+  const byte *m = J.meta.p;
+  R.meta = J.meta.n;
   if(dif) {
-    if(dif->size() < 13 || memcmp(dif->data(), DIF_MAGIC, 4))
+    if(n < 13 || memcmp(dif, DIF_MAGIC, 4))
       fail("not an exjpeg .dif file");
-    if(Bmp::g32(&(*dif)[4]) != crc32(jpg.data(), jpg.size()))
+    if(Bmp::g32(dif + 4) != crc32(jpg, jn))
       fail("the .dif file belongs to a different JPEG");
-    m.assign(dif->begin() + 8, dif->end());
-  } else {
-    m = J.meta;
-    if(m.empty())
-      fail("no exjpeg metainfo inside of the JPEG (separate .dif file?)");
-  }
-  if(m.size() < 6 || m[0] < 1 || m[0] > META_VERSION)
+    m = dif + DIF_HEADER;
+    R.meta = n - DIF_HEADER;
+  } else if(!R.meta)
+    fail("no exjpeg metainfo inside of the JPEG (separate .dif file?)");
+  if(R.meta < 6 || m[0] < 1 || m[0] > META_VERSION)
     fail("unsupported metainfo version");
-  R.meta = m.size();
   R.version = m[0];
-  R.crc = Bmp::g32(&m[1]);
-  Coder C(m, 5);
+  R.crc = Bmp::g32(m + 1);
+  Coder C(m, R.meta, 5);
   MetaCodec K(C);
   K.fields(J.P, B, M);
-  std::vector<byte> full;
-  predict(J.P, J.K, full);
-  R.pred = crop(J.P, full, M.ox, M.oy, B.W, B.H);
-  std::vector<byte> s;
-  K.residual(m[0], s, R.pred, J.P, J.K, B.W, B.H, M.ox, M.oy);
-  if(M.gray3) {
-    B.px.resize(s.size() * 3);
-    for(size_t i = 0; i < s.size(); i++)
-      B.px[i * 3] = B.px[i * 3 + 1] = B.px[i * 3 + 2] = s[i];
-  } else
-    B.px.swap(s);
-  R.file = B.build();
-  if(crc32(R.file.data(), R.file.size()) != R.crc)
+  R.file.reserve(B.total());
+  R.file.n = B.total();
+  B.f = R.file.p;
+  K.extra(B);
+  const int nc = J.P.nc;
+  predict(J.P, J.K, R.full);
+  R.pred = {&R.full[(size_t(M.oy) * J.P.W + M.ox) * nc], size_t(J.P.W) * nc};
+  R.px.resize(size_t(B.W) * B.H * nc);
+  K.residual(R.version, R.px.p, R.pred, J.P, J.K, B.W, B.H, M.ox, M.oy);
+  B.put(R.px.p, nc);
+  if(crc32(R.file.p, R.file.n) != R.crc)
     fail("checksum mismatch, the files are damaged");
-  return R;
 }
 
-// one line about the decoder; ql, qc as in quality_text
+// one line about the decoder; ql, qc as in QualityText
 static void print_model(const Params &P, int ql, int qc, int ox, int oy) {
   const bool ycc = P.nc == 3 && P.color != COL_RGB;
-  printf("  %s, quality %s", col_name[P.color], quality_text(P, ql, qc).c_str());
+  printf("  %s, quality %s", col_name[P.color], QualityText(P, ql, qc).s);
   if(ql == 0 || (ycc && qc == 0))
     printf(" (~ = custom table, nearest standard quality)");
   printf(", idct %s", idct_name[P.idct]);
@@ -185,16 +183,17 @@ static void print_model(const Params &P, int ql, int qc, int ox, int oy) {
 // differences between the BMP and the decoded JPEG
 struct Diff {
   size_t n = 0, ch[3] = {0, 0, 0}, size[3] = {0, 0, 0};
-  int max = 0;
+  int most = 0;
   explicit Diff(const Restored &R) {
-    const int nc = R.J.P.nc, st = R.M.gray3 ? 3 : 1;
-    for(size_t i = 0; i < R.pred.size(); i++)
-      if(int d = abs(R.B.px[i * st] - R.pred[i])) {
-        n++;
-        ch[i % nc]++;
-        size[std::min(d, 3) - 1]++;
-        max = std::max(max, d);
-      }
+    const int nc = R.J.P.nc, S = R.B.W * nc;
+    for(int y = 0; y < R.B.H; y++)
+      for(int i = 0; i < S; i++)
+        if(int d = abs(R.px[size_t(y) * S + i] - R.pred.row(y)[i])) {
+          n++;
+          ch[i % nc]++;
+          size[min(d, 3) - 1]++;
+          most = max(most, d);
+        }
   }
 };
 
@@ -203,20 +202,17 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
   const Bmp &B = R.B;
   const bool rgb = P.color == COL_RGB;
   const char *const cn[3] = {rgb ? "R" : "Y", rgb ? "G" : "Cb", rgb ? "B" : "Cr"};
-  printf("  bmp: %dx%d, %d bits%s, %s, header %zu bytes", B.W, B.H, B.bpp, R.M.gray3 ? " (gray, R=G=B)" : "", B.topdown ? "top-down" : "bottom-up", B.prefix.size());
-  if(!B.pad.empty())
+  printf("  bmp: %dx%d, %d bits%s, %s, header %zu bytes", B.W, B.H, B.bpp, R.M.gray3 ? " (gray, R=G=B)" : "", B.topdown ? "top-down" : "bottom-up", B.pre);
+  if(B.padded())
     printf(", nonzero row padding");
-  if(!B.alpha.empty()) {
-    bool same = true;
-    for(byte a : B.alpha)
-      same &= a == B.alpha[0];
-    if(same)
-      printf(", alpha %d", B.alpha[0]);
+  if(B.bpp == 32) {
+    if(B.flat_alpha())
+      printf(", alpha %d", B.row(0)[3]);
     else
       printf(", alpha channel");
   }
-  if(!B.suffix.empty())
-    printf(", %zu bytes after the image", B.suffix.size());
+  if(B.suf)
+    printf(", %zu bytes after the image", B.suf);
   printf(", crc32 %08x\n", R.crc);
   printf("  jpeg: %dx%d, %d component%s, %.3f bits per pixel\n", P.W, P.H, P.nc, P.nc > 1 ? "s" : "", jpg * 8.0 / (double(P.W) * P.H));
   printf("  metainfo: %zu bytes, version %d (%s prediction), %s\n", R.meta, R.version, R.version > 1 ? "with" : "without", sep ? "separate file" : "inside of the JPEG");
@@ -224,14 +220,14 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
     const Coefs &K = R.J.K[c];
     size_t nz = 0;
     int mx = 0;
-    for(s16 v : K.d)
-      if(v)
-        nz++, mx = std::max(mx, abs(v));
-    printf("  %-2s: %dx%d blocks, %zu of %zu coefficients nonzero (%.2f%%), max %d\n", cn[c], K.bw, K.bh, nz, K.d.size(), 100.0 * nz / K.d.size(), mx);
+    for(size_t i = 0; i < K.d.n; i++)
+      if(int v = K.d[i])
+        nz++, mx = max(mx, abs(v));
+    printf("  %-2s: %dx%d blocks, %zu of %zu coefficients nonzero (%.2f%%), max %d\n", cn[c], K.bw, K.bh, nz, K.d.n, 100.0 * nz / K.d.n, mx);
   }
   // quantization tables side by side, equal ones only once
   int t[3], nt = 0, w = 1;
-  std::string name[3];
+  char name[3][16] = {};
   for(int c = 0; c < P.nc; c++) {
     int k = 0;
     while(k < nt && memcmp(P.q[t[k]], P.q[c], sizeof P.q[c]))
@@ -239,15 +235,15 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
     if(k == nt)
       t[nt++] = c;
     else
-      name[k] += ",";
-    name[k] += cn[c];
+      strcat(name[k], ",");
+    strcat(name[k], cn[c]);
     for(int v : P.q[c])
-      w = std::max(w, int(std::to_string(v).size()));
+      w = max(w, snprintf(nullptr, 0, "%d", v));
   }
   printf("  quantization:");
   for(int k = 0; k < nt; k++) {
     const int c = rgb ? 0 : t[k], q = std_quality(P.q[t[k]], c);
-    printf("%s %s %s %d", k ? ";" : "", name[k].c_str(), q ? "quality" : "custom, nearest to quality", q ? q : near_quality(P.q[t[k]], c));
+    printf("%s %s %s %d", k ? ";" : "", name[k], q ? "quality" : "custom, nearest to quality", q ? q : near_quality(P.q[t[k]], c));
   }
   printf("\n");
   for(int y = 0; y < 8; y++) {
@@ -264,84 +260,75 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
     printf("  differences:");
     if(P.nc == 3)
       printf(" R %zu, G %zu, B %zu;", D.ch[0], D.ch[1], D.ch[2]);
-    printf(" by size: 1: %zu, 2: %zu, 3+: %zu, max %d\n", D.size[0], D.size[1], D.size[2], D.max);
+    printf(" by size: 1: %zu, 2: %zu, 3+: %zu, max %d\n", D.size[0], D.size[1], D.size[2], D.most);
   }
 }
 
 static int cmd_d(const char *in, const char *dif, const char *out) {
-  auto t0 = std::chrono::steady_clock::now();
-  Bytes j = load(in), d;
+  Bytes j, d;
+  load(in, j);
   if(dif)
-    d = load(dif);
-  Restored R = restore(j, dif ? &d : nullptr);
-  save(out, R.file);
+    load(dif, d);
+  Restored R;
+  restore(j.p, j.n, d.p, d.n, R);
+  save(out, R.file.p, R.file.n);
   const Params &P = R.J.P;
   const Diff D(R);
-  printf("%s: %zu -> %zu bytes", in, j.size() + d.size(), R.file.size());
+  printf("%s: %zu -> %zu bytes", in, j.n + d.n, R.file.n);
   if(dif)
-    printf(" (jpeg %zu, dif %zu)\n", j.size(), d.size());
+    printf(" (jpeg %zu, dif %zu)\n", j.n, d.n);
   else
     printf(" (metainfo %zu)\n", R.meta);
   print_model(P, std_quality(P.q[0], 0), std_quality(P.q[P.nc > 1], 1), R.M.ox, R.M.oy);
-  printf("  %zu of %zu samples corrected, checksum ok\n", D.n, R.pred.size());
+  printf("  %zu of %zu samples corrected, checksum ok\n", D.n, R.px.n);
   if(g_verbose) {
-    print_info(R, D, j.size(), dif != nullptr);
-    printf("  time: %.3f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    print_info(R, D, j.n, dif != nullptr);
+    printf("  time: %.3f s\n", now() - g_start);
   }
   return 0;
 }
 
 static int cmd_c(const char *in, const char *out, const char *dif) {
-  Bytes f = load(in);
+  Bytes f, jpg, m;
+  load(in, f);
   Bmp B;
-  B.parse(f);
+  B.parse(f.p, f.n);
   Meta M;
-  std::vector<byte> s = B.px;
-  int nc = B.nc;
-  if(nc == 3) {
-    bool g = true;
-    for(size_t i = 0; i < s.size() && g; i += 3)
-      g = s[i] == s[i + 1] && s[i] == s[i + 2];
-    if(g) {
-      M.gray3 = true;
-      nc = 1;
-      for(size_t i = 0; i < s.size() / 3; i++)
-        s[i] = s[i * 3];
-      s.resize(s.size() / 3);
-    }
-  }
-  Found F = Search(B.W, B.H, nc, s.data(), o_effort).run();
-  const Analyzer &A = *F.a;
-  size_t total = s.size();
+  M.gray3 = B.gray();
+  const int nc = M.gray3 ? 1 : B.nc;
+  Buf<byte> s(size_t(B.W) * B.H * nc);
+  B.get(s.p, nc);
+  const Analyzer &A = *Search(B.W, B.H, nc, s.p, o_effort).run().a;
+  const size_t total = s.n;
   M.ox = A.ox;
   M.oy = A.oy;
-  JpegImage J;
-  J.P = A.P;
-  for(int c = 0; c < nc; c++)
-    J.K[c] = A.K[c];
-  Bytes m = pack_meta(J, B, M, s, crop(A.P, A.pred, A.ox, A.oy, B.W, B.H), crc32(f.data(), f.size())), jpg, d;
+  byte h[DIF_HEADER] = {};
+  m.add(h, DIF_HEADER);
+  pack_meta(A.P, A.K, B, M, s.p, {&A.pred[(size_t(A.oy) * A.P.W + A.ox) * nc], size_t(A.P.W) * nc}, crc32(f.p, f.n), m);
+  jpg.reserve(f.n); // (usually enough)
+  write_jpeg(A.P, A.K, m.p + DIF_HEADER, dif ? 0 : m.n - DIF_HEADER, jpg);
   if(dif) {
-    jpg = write_jpeg(J, Bytes());
-    d.assign(DIF_MAGIC, DIF_MAGIC + 4);
-    p32(d, crc32(jpg.data(), jpg.size()));
-    d.insert(d.end(), m.begin(), m.end());
-  } else
-    jpg = write_jpeg(J, m);
+    memcpy(m.p, DIF_MAGIC, 4);
+    Bmp::p32(m.p + 4, crc32(jpg.p, jpg.n));
+  }
+  const size_t size = jpg.n + (dif ? m.n : 0);
   // (camera pictures reach 1.4, decoded JPEGs which are mostly wrong have more than 6)
-  if(A.evidence < 3.0 && (A.bad > total / 2 || jpg.size() + d.size() >= f.size()) && !o_force) {
+  if(A.evidence < 3.0 && (A.bad > total / 2 || size >= f.n) && !o_force) {
     fprintf(stderr, "exjpeg: %s does not look like a decoded JPEG (use -f to convert it anyway)\n", in);
     return 2;
   }
-  if(restore(jpg, dif ? &d : nullptr).file != f)
+  Restored R;
+  restore(jpg.p, jpg.n, dif ? m.p : nullptr, m.n, R);
+  if(R.file.n != f.n || memcmp(R.file.p, f.p, f.n))
     fail("internal error: verification failed, nothing written");
-  save(out, jpg);
+  save(out, jpg.p, jpg.n);
   if(dif)
-    save(dif, d);
-  printf("%s: %zu -> %zu%s", in, f.size(), jpg.size() + d.size(), dif ? "" : " bytes");
+    save(dif, m.p, m.n);
+  printf("%s: %zu -> %zu%s", in, f.n, size, dif ? "" : " bytes");
   if(dif)
-    printf(" bytes (jpeg %zu, dif %zu)", jpg.size(), d.size());
+    printf(" bytes (jpeg %zu, dif %zu)", jpg.n, m.n);
   else
-    printf(" (metainfo %zu)", m.size());
+    printf(" (metainfo %zu)", m.n - DIF_HEADER);
   printf("\n");
   print_model(A.P, A.quality[0], A.quality[1], A.ox, A.oy);
   printf("  %zu of %zu samples differ from the decoded JPEG\n", A.bad, total);
@@ -361,10 +348,12 @@ static int usage() {
   return 1;
 }
 
+} // namespace
+
 int main(int argc, char **argv) {
   if(argc < 2 || strlen(argv[1]) != 1 || !strchr("cd", argv[1][0]))
     return usage();
-  std::vector<const char *> a;
+  List<const char *, 4> a;
   bool opt = true;
   for(int i = 2; i < argc; i++) {
     const char *s = argv[i];
@@ -373,7 +362,9 @@ int main(int argc, char **argv) {
       continue;
     }
     if(!opt || s[0] != '-' || !s[1]) {
-      a.push_back(s);
+      if(a.n == 3)
+        return usage();
+      a.add(s);
       continue;
     }
     if(s[1] == 'v' && !s[2])
@@ -383,16 +374,15 @@ int main(int argc, char **argv) {
     else if(s[1] == 'e' && s[2] >= '0' && s[2] <= '3' && !s[3])
       o_effort = s[2] - '0';
     else if(s[1] == 't' && atoi(s + 2) > 0)
-      g_threads = std::min(256, atoi(s + 2));
+      g_threads = min(int(MAX_THREADS), atoi(s + 2));
     else {
       fprintf(stderr, "exjpeg: unknown option %s\n", s);
       return usage();
     }
   }
-  if(a.size() < 2 || a.size() > 3)
+  if(a.n < 2)
     return usage();
-  std::set_new_handler(no_memory);
   if(argv[1][0] == 'c')
-    return cmd_c(a[0], a[1], a.size() > 2 ? a[2] : nullptr);
-  return cmd_d(a[0], a.size() > 2 ? a[1] : nullptr, a.back());
+    return cmd_c(a[0], a[1], a.n > 2 ? a[2] : nullptr);
+  return cmd_d(a[0], a.n > 2 ? a[1] : nullptr, a[a.n - 1]);
 }

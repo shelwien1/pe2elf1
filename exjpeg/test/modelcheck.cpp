@@ -1,20 +1,11 @@
 // decode a JPEG with every decoder model and report which one reproduces a reference PPM/PGM exactly
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <cstdarg>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <new>
-#include <string>
-#include <thread>
-#include <type_traits>
-#include <vector>
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 // the order matters: later files use the earlier ones
 // clang-format off
@@ -26,39 +17,41 @@
 const char g_name[] = "modelcheck";
 const int g_error = 2; // (1: no model is exact)
 int g_threads = 4, g_verbose = 0;
-static Bytes rd(const char *n) {
+static void rd(const char *n, Bytes &b) {
   FILE *f = fopen(n, "rb");
   if(!f)
     fail("cannot open ", n);
-  Bytes b;
-  byte t[65536];
+  static byte t[65536];
   size_t k;
   while((k = fread(t, 1, 65536, f)) > 0)
-    b.insert(b.end(), t, t + k);
+    b.add(t, k);
   fclose(f);
-  return b;
+  b.add("", 1); // (the end of the text for sscanf)
+  b.n--;
 }
 int main(int ac, char **av) {
   if(ac != 3) {
     puts("modelcheck x.jpg x.ppm");
     return 2;
   }
-  std::set_new_handler(no_memory);
-  JpegImage J = read_jpeg(rd(av[1]));
-  Bytes r = rd(av[2]);
+  Bytes f, r;
+  rd(av[1], f);
+  rd(av[2], r);
+  JpegImage J;
+  read_jpeg(f.p, f.n, J);
   int w, h, mx, p = 0;
   char t;
-  if(sscanf((char *)r.data(), "P%c %d %d %d%n", &t, &w, &h, &mx, &p) < 4)
+  if(sscanf((char *)r.p, "P%c %d %d %d%n", &t, &w, &h, &mx, &p) < 4)
     fail("not a PPM or PGM file");
   p++;
   int nc = t == '6' ? 3 : 1;
   size_t N = size_t(w) * h * nc;
-  if(w != J.P.W || h != J.P.H || r.size() - p != N)
+  if(w != J.P.W || h != J.P.H || r.n - p != N)
     fail("the sizes of both images differ");
   Params P = J.P;
   size_t best = ~size_t(0);
-  std::string bn, exact;
-  std::vector<byte> o;
+  char bn[64] = "", exact[4096] = "";
+  Buf<byte> o;
   for(int id = 0; id < IDCT_N; id++)
     for(int u = 0; u < UPS_N; u++)
       for(int c = 0; c < COL_N; c++) {
@@ -83,16 +76,17 @@ int main(int ac, char **av) {
           int a = P.nc == nc ? o[i] : o[i / 3];
           d += a != r[p + i];
         }
-        std::string nm = std::string(idct_name[id]) + "/" + (P.hs * P.vs > 1 ? ups_name[u] : "444") + "/" + col_name[c];
-        if(!d)
-          exact += " " + nm;
+        char nm[64];
+        snprintf(nm, sizeof nm, " %s/%s/%s", idct_name[id], P.hs * P.vs > 1 ? ups_name[u] : "444", col_name[c]);
+        if(!d && strlen(exact) + strlen(nm) < sizeof exact)
+          strcat(exact, nm);
         if(d < best)
-          best = d, bn = nm;
+          best = d, memcpy(bn, nm, sizeof bn);
       }
   printf("%dx%d sub %dx%d  ", w, h, P.hs, P.vs);
   if(!best)
-    printf("EXACT:%s\n", exact.c_str());
+    printf("EXACT:%s\n", exact);
   else
-    printf("best %s  %zu/%zu differ\n", bn.c_str(), best, N);
+    printf("best%s  %zu/%zu differ\n", bn, best, N);
   return best != 0;
 }

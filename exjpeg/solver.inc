@@ -2,7 +2,7 @@
 // fall into given per-sample intervals. Exact samples give intervals of width 1, clipped
 // samples one-sided intervals, samples outside of the image no constraint at all.
 
-static const float INF = std::numeric_limits<float>::infinity();
+static const float INF = INFINITY;
 
 // Basis functions of a (8|16)x(8|16) IDCT fed with 8x8 coefficients, in sample units
 struct Geom {
@@ -44,11 +44,9 @@ struct Geom {
         D[v * 8 + u] = a[u] * k;
     }
   }
-  static const Geom &get(int w, int h) {
-    static const Geom g[4] = {Geom(8, 8), Geom(16, 8), Geom(8, 16), Geom(16, 16)};
-    return g[(w == 16) + 2 * (h == 16)];
-  }
 };
+static const Geom geoms[4] = {Geom(8, 8), Geom(16, 8), Geom(8, 16), Geom(16, 16)};
+inline const Geom &get_geom(int w, int h) { return geoms[(w == 16) + 2 * (h == 16)]; }
 
 struct Obs {
   alignas(32) float lo[256], hi[256], t[256], wt[256];
@@ -113,7 +111,7 @@ struct Solver {
         break;
       idct_block(D, c, z, G.w, G.h);
       for(int i = 0; i < n; i++) {
-        float t = o.wt[i] >= 1 ? o.t[i] : std::min(std::max(o.wt[i] > 0 && o.lo[i] == -INF && o.hi[i] == INF ? o.t[i] : z[i], o.lo[i]), o.hi[i]);
+        float t = o.wt[i] >= 1 ? o.t[i] : min(max(o.wt[i] > 0 && o.lo[i] == -INF && o.hi[i] == INF ? o.t[i] : z[i], o.lo[i]), o.hi[i]);
         s[i] = t - z[i];
       }
       G.fdct(s, d);
@@ -161,7 +159,7 @@ struct Solver {
     bool full = true;
     // aiming a bit inside of the intervals makes the search converge a lot better
     for(int i = 0; i < n; i++) {
-      float m = std::min(0.12f, 0.2f * (o.hi[i] - o.lo[i]));
+      float m = min(0.12f, 0.2f * (o.hi[i] - o.lo[i]));
       lo[i] = o.lo[i] + m;
       hi[i] = o.hi[i] - m;
       full &= o.wt[i] >= 1 && lo[i] > -INF && hi[i] < INF;
@@ -173,7 +171,7 @@ struct Solver {
     refresh();
     // real-valued estimate; coefficients far from a rounding boundary never move in fully known blocks
     for(int i = 0; i < n; i++)
-      s[i] = (o.wt[i] >= 1 ? o.t[i] : std::min(std::max(z[i], o.lo[i]), o.hi[i])) - z[i];
+      s[i] = (o.wt[i] >= 1 ? o.t[i] : min(max(z[i], o.lo[i]), o.hi[i])) - z[i];
     G.fdct(s, d);
     for(int k = 0; k < 64; k++)
       d[k] = float(c[k]) + d[k] / q[k], qn[k] = q[k] * q[k] * G.nrm;
@@ -196,7 +194,7 @@ struct Solver {
       return check(o, c);
     for(int i = 0; i < m; i++) {
       rev[i] = i;
-      for(int j : {i - 1, i + 1})
+      for(int j = i - 1; j <= i + 1; j += 2)
         if(j >= 0 && j < m && mv[i].k == mv[j].k)
           rev[i] = j;
     }
@@ -229,7 +227,7 @@ struct Solver {
         float a[8], h = 0;
         memcpy(a, &mx, 32);
         for(float v : a)
-          h = std::max(h, v);
+          h = max(h, v);
         if(h < slack || V <= bV * 1.05f) {
           int e = check(o, c);
           if(e < be) {
@@ -270,8 +268,8 @@ struct Solver {
         for(int j = e + 1; j < na; j++)
           if(sc[j] < sc[w])
             w = j;
-        std::swap(sc[e], sc[w]);
-        std::swap(id[e], id[w]);
+        swap(sc[e], sc[w]);
+        swap(id[e], id[w]);
         const Mv &M = mv[id[e]];
         int k = M.k;
         float t = viol(r, G.B(k), M.a * q[k], lo, hi, n), v = t + M.a * (M.l1 * c[k] + M.l0) + 0.5f * M.l1;
@@ -326,18 +324,18 @@ struct Solver {
       float f = d[k] / q[k] - e[k];
       it[k] = {float(q[k]) * q[k] * G.nrm * (1 - 2 * fabsf(f)), k, f > 0 ? float(q[k]) : -float(q[k])};
     }
-    std::sort(it, it + 64, [](const It &a, const It &b) { return a.cost < b.cost; });
+    sort(it, 64, [](const It &a, const It &b) { return a.cost != b.cost ? a.cost < b.cost : a.k < b.k; });
     alignas(32) float lo[256], hi[256];
     for(int i = 0; i < n; i++)
       lo[i] = o.lo[i] - 0.004f, hi[i] = o.hi[i] + 0.004f;
     long cnt = 0;
     bool found = false;
     float blo = 0, bhi = 0;
-    std::vector<float> st(size_t(n) * 66);
-    memcpy(&st[0], z, n * sizeof(float));
+    float st[66 * 256];
+    memcpy(st, z, n * sizeof(float));
     auto rec = [&](auto &self, int p, float b, int lev) -> void {
-      const float *r = &st[size_t(n) * lev];
-      float *w = &st[size_t(n) * (lev + 1)];
+      const float *r = st + n * lev;
+      float *w = st + n * (lev + 1);
       for(; p < 64 && !found; p++) {
         float cc = b + it[p].cost;
         if(cc > bhi || cnt > maxnodes || lev >= 64)
@@ -371,6 +369,7 @@ struct Solver {
 
   // K-best successive lattice decoding with a Gaussian prior, for blocks with missing/clipped samples
   // free: coefficients with unknown quantizer, left real-valued and returned in mu
+  enum { MAX_BEAM = 1024 }; // largest M
   int kbest(const Obs &o, s16 *c, int M, float pscale, const s16 *at = nullptr, const char *free = nullptr, float *mu = nullptr) const {
     // deviation of the real decoder from the linear model around "at" (rounding bias, inexact constants)
     float dev[256];
@@ -388,8 +387,7 @@ struct Solver {
             dev[i] -= a * G.B(k)[i];
         }
     }
-    std::vector<double> A(64 * 64, 0.0);
-    double b[64] = {};
+    double A[64 * 64] = {}, b[64] = {};
     for(int i = 0; i < n; i++) {
       float w = o.wt[i];
       if(w <= 0 && !(o.piv > 0))
@@ -428,7 +426,7 @@ struct Solver {
             A[i * 64 + j] -= f * A[k * 64 + j];
         }
     }
-    std::vector<float> P(64 * 64);
+    float P[64 * 64];
     for(int i = 0; i < 64 * 64; i++)
       P[i] = float(A[i]);
     struct Beam {
@@ -436,7 +434,8 @@ struct Solver {
       float mu[64];
       s16 c[64];
     };
-    std::vector<Beam> B(1), N;
+    Beam beams[2][MAX_BEAM], *B = beams[0], *N = beams[1];
+    int nb = 1;
     B[0].cost = 0;
     memset(B[0].c, 0, sizeof B[0].c);
     for(int k = 0; k < 64; k++) {
@@ -456,7 +455,7 @@ struct Solver {
       int b;
       s16 v;
     };
-    std::vector<Cand> cd;
+    List<Cand, 3 * MAX_BEAM> cd;
     for(int step = 0; step < steps; step++) {
       int k = -1;
       float bp = 1e30f;
@@ -467,25 +466,25 @@ struct Solver {
             bp = r, k = j;
         }
       done[k] = true;
-      float pk = std::max(P[k * 65], 1e-7f), qk = q[k];
-      cd.clear();
-      for(size_t i = 0; i < B.size(); i++) {
+      float pk = max(P[k * 65], 1e-7f), qk = q[k];
+      cd.n = 0;
+      for(int i = 0; i < nb; i++) {
         float x = B[i].mu[k] / qk;
         int r0 = rq(x, k), r1 = x > r0 ? r0 + 1 : r0 - 1;
-        for(int r : {r0, r1, 2 * r0 - r1}) {
+        const int rs[3] = {r0, r1, 2 * r0 - r1};
+        for(int r : rs) {
           float e = (x - r) * qk;
-          cd.push_back({B[i].cost + e * e / pk, int(i), s16(r)});
+          cd.add({B[i].cost + e * e / pk, i, s16(r)});
         }
       }
-      size_t m = std::min(size_t(M), cd.size());
-      std::partial_sort(cd.begin(), cd.begin() + m, cd.end(), [](const Cand &a, const Cand &b) { return a.cost != b.cost ? a.cost < b.cost : a.b != b.b ? a.b < b.b : a.v < b.v; });
+      int m = min(min(M, int(MAX_BEAM)), cd.n);
+      sort_best(cd.a, cd.n, m, [](const Cand &a, const Cand &b) { return a.cost != b.cost ? a.cost < b.cost : a.b != b.b ? a.b < b.b : a.v < b.v; });
       while(m > 1 && cd[m - 1].cost > cd[0].cost + 40)
         m--;
       float g[64];
       for(int j = 0; j < 64; j++)
         g[j] = done[j] && j != k && !(free && free[j]) ? 0 : P[j * 64 + k] / pk;
-      N.resize(m);
-      for(size_t i = 0; i < m; i++) {
+      for(int i = 0; i < m; i++) {
         N[i] = B[cd[i].b];
         N[i].cost = cd[i].cost;
         N[i].c[k] = cd[i].v;
@@ -500,7 +499,8 @@ struct Solver {
             for(int j = 0; j < 64; j++)
               P[i * 64 + j] -= f * P[k * 64 + j];
         }
-      B.swap(N);
+      swap(B, N);
+      nb = m;
     }
     if(mu) {
       memcpy(mu, B[0].mu, sizeof B[0].mu);
@@ -509,7 +509,8 @@ struct Solver {
     int be = 1 << 30;
     s16 best[64];
     float bv = 1e30f;
-    for(auto &x : B) {
+    for(int i = 0; i < nb; i++) {
+      const Beam &x = B[i];
       int e = check(o, x.c);
       float z[256];
       idct_block(D, x.c, z, G.w, G.h);
@@ -575,7 +576,7 @@ struct Solver {
         int x0 = W, x1 = -1, y0 = H, y1 = -1;
         for(int i = 0; i < n; i++)
           if(o.wt[i] > 0)
-            x0 = std::min(x0, i % W), x1 = std::max(x1, i % W), y0 = std::min(y0, i / W), y1 = std::max(y1, i / W);
+            x0 = min(x0, i % W), x1 = max(x1, i % W), y0 = min(y0, i / W), y1 = max(y1, i / W);
         if(x1 >= 0) {
           left = x0 > 0 || y0 > 0;
           for(int i = 0; i < n; i++)
@@ -585,7 +586,7 @@ struct Solver {
             }
           float nv = 0;
           for(int k = 0; k < 64; k++)
-            nv += std::min(q[k] * q[k] / 12, pv[k]) / 64;
+            nv += min(q[k] * q[k] / 12, pv[k]) / 64;
           piv = 1 / (2 * nv + 0.5f + (left ? 200 : 0));
         }
       }
@@ -597,7 +598,7 @@ struct Solver {
     for(int pass = 0; pass < 1 + effort; pass++)
       for(int pad = piv > 0; pad >= 0; pad--) {
         float ps = pass & 1 ? 12.f : 1.f;
-        int M = (8 << effort) << (one ? pass : std::min(pass * 2, 4));
+        int M = (8 << effort) << (one ? pass : min(pass * 2, 4));
         o.piv = pad ? piv : 0;
         for(int r = 0; r < 3; r++) {
           memcpy(at, t, sizeof t);
@@ -610,11 +611,11 @@ struct Solver {
           for(int i = 0; i < n; i++)
             if(in.wt[i] < 1 && in.wt[i] > 0) {
               if(z[i] < in.lo[i] - eps) {
-                o.t[i] = std::min(in.lo[i] + 0.4f, in.hi[i]);
+                o.t[i] = min(in.lo[i] + 0.4f, in.hi[i]);
                 o.wt[i] = 1;
                 ch = true;
               } else if(z[i] > in.hi[i] + eps) {
-                o.t[i] = std::max(in.hi[i] - 0.4f, in.lo[i]);
+                o.t[i] = max(in.hi[i] - 0.4f, in.lo[i]);
                 o.wt[i] = 1;
                 ch = true;
               }

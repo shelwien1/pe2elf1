@@ -48,27 +48,45 @@ struct Params {
 
 struct Coefs {
   int bw = 0, bh = 0;
-  std::vector<s16> d;
+  Buf<s16> d;
   s16 *at(int x, int y) { return &d[(size_t(y) * bw + x) * 64]; }
   const s16 *at(int x, int y) const { return &d[(size_t(y) * bw + x) * 64]; }
   void init(int w, int h) {
     bw = w;
     bh = h;
-    d.assign(size_t(w) * h * 64, 0);
+    d.resize(size_t(w) * h * 64);
+    d.zero();
+  }
+  void clear() { d.n = 0; }
+  void copy(const Coefs &k) {
+    bw = k.bw;
+    bh = k.bh;
+    d.copy(k.d);
+  }
+  void swap(Coefs &k) {
+    ::swap(bw, k.bw);
+    ::swap(bh, k.bh);
+    d.swap(k.d);
   }
 };
 
 struct Plane {
   int w = 0, h = 0;
-  std::vector<int> d;
-  void init(int W, int H, int v = 0) {
+  Buf<int> d;
+  void init(int W, int H) { // (not cleared)
     w = W;
     h = H;
-    d.assign(size_t(W) * H, v);
+    d.resize(size_t(W) * H);
   }
   int *row(int y) { return &d[size_t(y) * w]; }
   const int *row(int y) const { return &d[size_t(y) * w]; }
 };
+
+// planes of the size of the image, used by everything that decodes one: upsampled components, one component
+// before that, half upsampled one. (never by more than one thread)
+static struct {
+  Plane U[3], C, T;
+} g_work;
 
 // ---- 1-D kernels -----------------------------------------------------------------------------
 
@@ -255,6 +273,9 @@ inline void fin(float &o, int v, int s) { o = (float(v) + 0.5f) * (1.0f / float(
 inline void fint(int &o, int v) { o = v >> 12; }
 inline void fint(float &o, int v) { o = float(v >> 12) * (1.0f / 16); }
 
+inline bool is_float(const float *) { return true; }
+inline bool is_float(const int *) { return false; }
+
 // IDCT of one block -> unclamped samples (level-shifted to 0..255, int output of THOR: <<4).
 // bw,bh: output size (8 or 16 per direction)
 template <class T> void idct_block(const DQ &D, const s16 *c, T *o, int bw = 8, int bh = 8) {
@@ -358,7 +379,7 @@ template <class T> void idct_block(const DQ &D, const s16 *c, T *o, int bw = 8, 
       aan8f(g + y * 8, 1, r, 1, D.idct == IDCT_FLTC ? 128.5f : D.idct == IDCT_FLT9 ? 512.5f : 0.0f);
       for(int i = 0; i < 8; i++) {
         int v;
-        if(sizeof(T) == sizeof(int) && std::is_same<T, float>::value) {
+        if(is_float(o)) {
           o[y * 8 + i] = T(r[i] + (D.idct == IDCT_FLTC ? -0.5f : D.idct == IDCT_FLT9 ? -384.5f : 128.0f));
           if(D.idct == IDCT_FLT6)
             o[y * 8 + i] = T(r[i] * 0.125f + 128);
@@ -409,31 +430,32 @@ struct Taps {
   int pos, n;
   int c[8];
 };
-inline std::vector<Taps> sws_filter(int src, int dst, int align, int one) {
+inline void sws_filter(int src, int dst, int align, int one, Taps *R) {
   typedef long long L;
-  std::vector<Taps> R(dst);
   const L inc = ((L(src) << 16) + (dst >> 1)) / dst, fone = 1LL << 54, lim = L(0.002 * double(fone));
   if(llabs(inc - 65536) < 10) {
     for(int i = 0; i < dst; i++)
       R[i] = {i, 1, {one}};
-    return R;
+    return;
   }
-  const int n = std::max(1, std::min(5, src - 2));
-  std::vector<std::array<L, 16>> f(dst);
-  L x = inc - 65536;
-  for(int i = 0; i < dst; i++, x += 2 * inc) {
+  const int n = max(1, min(5, src - 2));
+  // coefficients a[0..15] for output sample i, returns the position of the first one
+  auto bicubic = [&](int i, L *a) {
+    const L x = inc - 65536 + 2 * inc * i;
     L k = (x - (n - 2) * 65536) / 131072;
-    R[i].pos = int(k);
-    f[i].fill(0);
+    const int pos = int(k);
+    for(int j = 0; j < 16; j++)
+      a[j] = 0;
     for(int j = 0; j < n; j++, k++) {
       L d = llabs(k * 131072 - x) << 13, d2 = (d * d) >> 30, d3 = (d2 * d) >> 30, C = 10066329, I = 1 << 24;
-      f[i][j] = d < (1LL << 30) ? (12 * I - 6 * C) * d3 + (6 * C - 18 * I) * d2 + 6 * I * (1LL << 30) : d < (1LL << 31) ? -6 * C * d3 + 30 * C * d2 - 48 * C * d + 24 * C * (1LL << 30) : 0;
+      a[j] = d < (1LL << 30) ? (12 * I - 6 * C) * d3 + (6 * C - 18 * I) * d2 + 6 * I * (1LL << 30) : d < (1LL << 31) ? -6 * C * d3 + 30 * C * d2 - 48 * C * d + 24 * C * (1LL << 30) : 0;
     }
-  }
+    return pos;
+  };
   int m = 0; // drop negligible coefficients, first on the left (keeping the positions monotonic), then on the right
   for(int i = dst - 1; i >= 0; i--) {
-    auto &a = f[i];
-    L s = 0;
+    L a[16], s = 0;
+    R[i].pos = bicubic(i, a);
     for(int j = 0; j < n; j++) {
       s += llabs(a[0]);
       if(s > lim || (i < dst - 1 && R[i].pos >= R[i + 1].pos))
@@ -451,18 +473,21 @@ inline std::vector<Taps> sws_filter(int src, int dst, int align, int one) {
         break;
       k--;
     }
-    m = std::max(m, k);
+    m = max(m, k);
   }
   if(m == 1 && align == 2)
     align = 1;
   m = (m + align - 1) / align * align;
   for(int i = 0; i < dst; i++) {
-    auto &a = f[i];
+    L a[16];
     int &p = R[i].pos;
+    const int drop = p - bicubic(i, a);
+    for(int j = 0; j < n; j++)
+      a[j] = j + drop < n ? a[j + drop] : 0;
     R[i].n = m;
     if(p < 0) {
       for(int j = 1; j < m; j++) {
-        int l = std::max(j + p, 0);
+        int l = max(j + p, 0);
         L v = a[j];
         a[l] += v;
         a[j] -= v;
@@ -470,7 +495,7 @@ inline std::vector<Taps> sws_filter(int src, int dst, int align, int one) {
       p = 0;
     }
     if(p + m > src) {
-      int sh = p + std::min(m - src, 0);
+      int sh = p + min(m - src, 0);
       L acc = 0;
       for(int j = m - 1; j >= 0; j--)
         if(p + j >= src)
@@ -492,19 +517,21 @@ inline std::vector<Taps> sws_filter(int src, int dst, int align, int one) {
       e = v - c * sum;
     }
   }
-  return R;
 }
 // UPS_SWF and UPS_SWH: filters for the given image, one output sample
 struct SwsUp {
-  std::vector<Taps> h, v;
+  Taps *h, *v;
   int cx, cy, px, py, cw, ch, half, mode, end; // mode: fractional bits, 0 = rounded to integer
-  explicit SwsUp(const Params &P) {
+  // th, tv: memory for the filters, P.fw() and P.fh() of them
+  void init(const Params &P, Taps *th, Taps *tv) {
     const int W = P.fw(), H = P.fh();
     half = P.ups == UPS_SWH;
     if(half && P.hs < 2)
       fail("unsupported chroma layout");
-    h = sws_filter(cdiv(W, P.hs), half ? cdiv(W, 2) : W, 4, 1 << 14);
-    v = sws_filter(cdiv(H, P.vs), H, 2, 1 << 12);
+    h = th;
+    v = tv;
+    sws_filter(cdiv(W, P.hs), half ? cdiv(W, 2) : W, 4, 1 << 14, h);
+    sws_filter(cdiv(H, P.vs), H, 2, 1 << 12, v);
     px = P.px;
     py = P.py;
     cx = px / P.hs;
@@ -522,7 +549,7 @@ struct SwsUp {
     int a = 0;
     for(int j = 0; j < t.n; j++)
       a += t.c[j] * s[sx(t.pos + j)];
-    return std::min(a >> 7, 32767);
+    return min(a >> 7, 32767);
   }
   template <class F> int ver(const Taps &t, int y, F &&f) const { // f(j) = row j of the filter
     if(mode == 3 && y + py < end) {
@@ -538,11 +565,8 @@ struct SwsUp {
       a += t.c[j] * f(j);
     return mode == 9 ? a >> 10 : iclamp(a >> 19, 0, 255) << mode;
   }
-  int at(const Plane &C, int x, int y) const {
-    const Taps &a = tx(x), &b = ty(y);
-    return ver(b, y, [&](int j) { return hor(C.row(sy(b.pos + j)), a); });
-  }
 };
+static Taps g_taps[2][MAX_SIZE]; // (as g_work: not for threads)
 
 // combinations which don't exist or are not implemented
 inline bool valid_model(const Params &P) {
@@ -556,7 +580,7 @@ inline bool valid_model(const Params &P) {
 }
 
 // one output sample of the integer interpolating upsamplers (UPS_IJG, UPS_STB with hs,vs<=2)
-inline int ups_at(int ups, int hs, int vs, const Plane &C, int cw, int ch, int x, int y) {
+template <class T> inline int ups_at(int ups, int hs, int vs, const T &C, int cw, int ch, int x, int y) {
   int sx = x / hs, sy = y / vs, ox = hs == 1 ? sx : sx + ((x & 1) ? 1 : -1), oy = iclamp(vs == 1 ? sy : sy + ((y & 1) ? 1 : -1), 0, ch - 1);
   const int *n = C.row(sy), *f = C.row(oy);
   bool e = ox < 0 || ox >= cw;
@@ -598,9 +622,10 @@ inline void upsample(const Params &P, const Plane &C, int cw, int ch, Plane &U) 
     return;
   }
   if(ups == UPS_SWF || ups == UPS_SWH) {
-    const SwsUp S(P);
+    SwsUp S;
+    S.init(P, g_taps[0], g_taps[1]);
     const int st = S.half ? 2 : 1;
-    Plane T;
+    Plane &T = g_work.T;
     T.init(W, ch);
     parfor(ch, [&](int y) {
       const int *s = C.row(y);
@@ -621,9 +646,8 @@ inline void upsample(const Params &P, const Plane &C, int cw, int ch, Plane &U) 
   }
   auto X = [cw](int x) { return iclamp(x, 0, cw - 1); };
   parfor(cdiv(H, 16), [&](int yb) {
-    std::vector<int> tb(cw + 2);
-    int *tmp = &tb[1];
-    for(int y = yb * 16; y < std::min(H, yb * 16 + 16); y++) {
+    int tb[MAX_SIZE], *tmp = tb + 1;
+    for(int y = yb * 16; y < min(H, yb * 16 + 16); y++) {
       int sy = y / vs, ry = y % vs, fy = iclamp(vs == 1 ? sy : ry < vs / 2 ? sy - 1 : sy + 1, 0, ch - 1);
       const int *n = C.row(sy), *f = C.row(fy);
       int *d = U.row(y);
@@ -701,9 +725,9 @@ inline void upsample(const Params &P, const Plane &C, int cw, int ch, Plane &U) 
 struct ColorTab {
   int rr[256], bb[256], gr[256], gb[256];
 };
-inline const ColorTab &color_tab(int color) {
-  static const std::vector<ColorTab> T = [] {
-    std::vector<ColorTab> t(6);
+static const struct ColorTabs {
+  ColorTab t[6];
+  ColorTabs() {
     for(int i = 0; i < 256; i++) {
       int x = i - 128;
       for(int k = 0; k < 2; k++) {
@@ -731,10 +755,11 @@ inline const ColorTab &color_tab(int color) {
       t[5].gr[i] = tab(-46801) * 65536;
       t[5].gb[i] = tab(-22553) * 65536;
     }
-    return t;
-  }();
-  return T[color == COL_YCC6 ? 0 : color == COL_YCC9 ? 1 : color == COL_STB ? 2 : 3 + color - COL_FFS];
-}
+  }
+} color_tabs;
+// index of the integer colour transforms
+inline int color_index(int color) { return color == COL_YCC6 ? 0 : color == COL_YCC9 ? 1 : color == COL_STB ? 2 : 3 + color - COL_FFS; }
+inline const ColorTab &color_tab(int color) { return color_tabs.t[color_index(color)]; }
 
 // unclamped RGB; (wraps around like the original for extreme values of COL_FFX)
 inline void ycc2rgb(int color, const ColorTab &T, int y, int cb, int cr, int *o) {
@@ -786,7 +811,7 @@ inline void decode_plane(const Params &P, int c, const Coefs &K, Plane &C) {
 }
 
 // full-resolution component planes -> interleaved RGB (or gray) samples
-inline void render(const Params &P, const Plane *U, std::vector<byte> &rgb) {
+inline void render(const Params &P, const Plane *U, Buf<byte> &rgb) {
   rgb.resize(size_t(P.W) * P.H * P.nc);
   int fb = idct_frac(P.idct), rb = fb ? 8 : 0;
   const ColorTab *T = P.color >= COL_YCC6 && !chroma_frac(P.color) ? &color_tab(P.color) : nullptr;
@@ -822,14 +847,12 @@ inline void render(const Params &P, const Plane *U, std::vector<byte> &rgb) {
   });
 }
 
-inline void predict(const Params &P, const Coefs *K, std::vector<byte> &rgb) {
-  Plane C[3], U[3];
+inline void predict(const Params &P, const Coefs *K, Buf<byte> &rgb) {
+  Plane *U = g_work.U, &C = g_work.C;
   for(int c = 0; c < P.nc; c++) {
-    decode_plane(P, c, K[c], C[c]);
+    decode_plane(P, c, K[c], c ? C : U[0]);
     if(c)
-      upsample(P, C[c], P.cw(c), P.ch(c), U[c]);
-    else
-      U[c] = std::move(C[c]);
+      upsample(P, C, P.cw(c), P.ch(c), U[c]);
   }
   // luma plane is padded to whole blocks; row() stride follows its own width
   render(P, U, rgb);

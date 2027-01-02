@@ -1,8 +1,8 @@
 // exjpeg - generator of tables.inc (make tables): everything that needs exp, cos or sqrt.
 // These functions may differ in the last bit between C libraries, but the coder and the predictor have to
 // work with exactly the same numbers everywhere, so the program itself only uses the generated file.
-#include <cmath>
-#include <cstdio>
+#include <math.h>
+#include <stdio.h>
 
 static const double PI = 3.14159265358979323846;
 

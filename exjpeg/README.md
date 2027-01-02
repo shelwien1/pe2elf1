@@ -24,8 +24,13 @@ The quality is the one of the IJG standard tables (`cjpeg -quality`), for luma (
 custom table, and 98 is the standard quality with the most similar steps. `any`: no coefficient depends on the table.
 Exit codes: 0 = ok, 1 = error, 2 = the input doesn't look like a decoded JPEG, nothing written.
 
-Build with `make` (g++ or clang, C++17, no exceptions or RTTI needed). The default is AVX2 code; `make CXXFLAGS=-O2` works everywhere, and the
-files are compatible. Files of older versions can still be restored; older versions of the tool can't read new ones.
+Build with `make` (gcc or clang, C++17). The C++ standard library isn't used, neither its headers nor the binary, and no
+exceptions or RTTI; only the C library with pthreads is needed. The default is AVX2 code; `make CXXFLAGS=-O2` works
+everywhere, and the files are compatible. Files of older versions can still be restored; older versions of the tool can't
+read new ones.
+
+Everything with a fixed maximum size is in static arrays (about 225 MB of address space, only the used part takes RAM).
+Only data which grows with the area of the image is allocated: files, samples, coefficients and planes.
 
 ## What is detected
 

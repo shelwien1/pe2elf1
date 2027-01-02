@@ -1,7 +1,9 @@
 // exjpeg - choice of the decoder model: the detectors only propose candidates, the size of the result decides
 
+static Analyzer g_an[3]; // for the whole image; for two attempts, one of them the best so far
+
 struct Found {
-  std::unique_ptr<Analyzer> a;
+  Analyzer *a = nullptr;
   size_t cost = ~size_t(0);
   double err = 1;
 }; // err = share of wrong samples
@@ -14,25 +16,25 @@ class Search {
   int W, H, nc;
   const byte *px;
   int effort;
-  std::vector<byte> win;
+  enum { WIN_W = 4, WIN_H = 3 }; // window for the attempts, in units of 64 pixels
+  const byte *win = nullptr;
   int ww = 0, wh = 0, wx = 0, wy = 0;
   bool whole = true;
-  Analyzer D;
+  Analyzer &D = g_an[0];
 
-  void log(const char *what, const Hyp &h, const Found &f) const { D.log("== %s: %s %dx%d %s, offset %d,%d, idct %s, quality %s: %zu bytes, %.4f%% of the samples wrong\n", what, col_name[h.color], h.hs, h.vs, ups_name[h.ups], h.ox, h.oy, idct_name[f.a->P.idct], quality_text(f.a->P, f.a->quality[0], f.a->quality[1]).c_str(), f.cost, f.err * 100); }
+  void log(const char *what, const Hyp &h, const Found &f) const { D.log("== %s: %s %dx%d %s, offset %d,%d, idct %s, quality %s: %zu bytes, %.4f%% of the samples wrong\n", what, col_name[h.color], h.hs, h.vs, ups_name[h.ups], h.ox, h.oy, idct_name[f.a->P.idct], QualityText(f.a->P, f.a->quality[0], f.a->quality[1]).s, f.cost, f.err * 100); }
 
   // solve with fixed parameters, on the window or on the whole image
-  Found attempt(const Hyp &h, bool full, int eff, bool size, const Analyzer *hint = nullptr) const {
+  Found attempt(Analyzer &A, const Hyp &h, bool full, int eff, bool size, const Analyzer *hint = nullptr) const {
     Found f;
+    f.a = &A;
     int ox = h.ox, oy = h.oy;
     if(!full && wx)
       ox = (wx + h.ox) & 31;
     if(!full && wy)
       oy = (wy + h.oy) & 31;
-    f.a.reset(full ? new Analyzer(W, H, nc, px) : new Analyzer(ww, wh, nc, win.data()));
-    Analyzer &A = *f.a;
+    full ? A.start(W, H, nc, px) : A.start(ww, wh, nc, win);
     A.effort = eff;
-    A.member = D.member;
     A.want_idct = h.idct;
     if(hint) {
       A.hint_idct = hint->P.idct;
@@ -63,71 +65,67 @@ class Search {
   }
   // size of the JPEG + residual
   static size_t bytes(const Analyzer &A) {
-    JpegImage J;
-    J.P = A.P;
-    for(int c = 0; c < A.nc; c++)
-      J.K[c] = A.K[c];
     Bytes o;
+    o.dry = true;
     Coder C(o);
-    MetaCodec M(C);
-    std::vector<byte> s(A.px, A.px + size_t(A.W0) * A.H0 * A.nc), p(s.size());
-    for(int y = 0; y < A.H0; y++)
-      memcpy(&p[size_t(y) * A.W0 * A.nc], &A.pred[(size_t(y + A.oy) * A.P.W + A.ox) * A.nc], size_t(A.W0) * A.nc);
-    M.plain(s, p, A.W0, A.H0, A.nc, A.ox, A.oy);
+    // (coding doesn't change the samples)
+    MetaCodec(C).plain(const_cast<byte *>(A.px), {&A.pred[(size_t(A.oy) * A.P.W + A.ox) * A.nc], size_t(A.P.W) * A.nc}, A.W0, A.H0, A.nc, A.ox, A.oy);
     C.flush();
-    return write_jpeg(J, Bytes()).size() + o.size();
+    write_jpeg(A.P, A.K, nullptr, 0, o);
+    return o.n;
   }
   void cut() {
     int x, y, w, h;
-    whole = !D.window(x, y, w, h, 4, 3);
-    win.clear();
+    whole = !D.window(x, y, w, h, WIN_W, WIN_H);
     if(whole) {
       ww = W;
       wh = H;
       wx = wy = 0;
-      win.assign(px, px + size_t(W) * H * nc);
+      win = px;
       return;
     }
-    wx = std::max(0, x - D.ox);
-    wy = std::max(0, y - D.oy);
-    ww = std::min(w, W - wx);
-    wh = std::min(h, H - wy);
-    win.resize(size_t(ww) * wh * nc);
+    wx = max(0, x - D.ox);
+    wy = max(0, y - D.oy);
+    ww = min(w, W - wx);
+    wh = min(h, H - wy);
+    static byte mem[WIN_W * 64 * WIN_H * 64 * 3];
+    win = mem;
     for(int i = 0; i < wh; i++)
-      memcpy(&win[size_t(i) * ww * nc], &px[(size_t(i + wy) * W + wx) * nc], size_t(ww) * nc);
+      memcpy(mem + i * ww * nc, &px[(size_t(i + wy) * W + wx) * nc], ww * nc);
   }
 
 public:
-  Search(int w, int h, int n, const byte *p, int eff) : W(w), H(h), nc(n), px(p), effort(eff), D(w, h, n, p) {}
+  Search(int w, int h, int n, const byte *p, int eff) : W(w), H(h), nc(n), px(p), effort(eff) { D.start(w, h, n, p); }
 
   Found run() {
     const double good = effort > 1 ? 1e-5 : 1e-3;
-    const size_t maxl = effort < 1 ? 3 : effort < 2 ? 6 : 12;
+    const int maxl = effort < 1 ? 3 : effort < 2 ? 6 : 12;
     Found best;
     Hyp bh{};
-    std::vector<int> col = D.colours();
+    const List<int, 8> col = D.colours();
+    int slot = 1;
     auto attempt_ = [&](const char *what, const Hyp &h) {
-      Found f = attempt(h, false, 0, true);
+      Found f = attempt(g_an[slot], h, false, 0, true);
       log(what, h, f);
       bool b = f.cost + (h.idct >= 0 ? f.cost / 500 : 0) < best.cost;
       if(b)
-        best = std::move(f), bh = h;
+        best = f, bh = h, slot = 3 - slot;
       return b;
     };
-    std::vector<Hyp> done;
+    List<Hyp, 256> done;
     auto known = [&](const Hyp &h) {
       for(auto &d : done)
         if(d.color == h.color && d.ox == h.ox && d.oy == h.oy && d.hs == h.hs && d.vs == h.vs && d.ups == h.ups)
           return true;
-      done.push_back(h);
+      done.add(h);
       return false;
     };
     for(int c : col) {
       D.set_colour(c, true);
       cut();
       for(int all = 0; all < 2; all++) { // if nothing fits, try all positions of the chroma grid
-        std::vector<Analyzer::Layout> L = D.rank_chroma(all != 0);
-        size_t n = 0;
+        const Analyzer::Layouts L = D.rank_chroma(all != 0);
+        int n = 0;
         for(auto &k : L) {
           Hyp h{c, D.ox + k.dx, D.oy + k.dy, k.hs, k.vs, k.ups};
           if(known(h))
@@ -155,7 +153,7 @@ public:
         }
     }
     if(best.err >= good / 4 && effort > 0) { // other IDCT flavours and tables
-      std::vector<int> ids = best.a->idcts;
+      const List<int, IDCT_N> ids = best.a->idcts;
       int cur = best.a->P.idct, n = 0;
       for(int id : ids)
         if(id != cur && n++ < effort + 1) {
@@ -171,10 +169,8 @@ public:
             attempt_("steps 1", h);
           }
     }
-    if(!whole) {
-      Found f = attempt(bh, true, 0, false, best.a.get());
-      best = std::move(f);
-    }
+    if(!whole) // (the detector isn't needed any more, its memory has the right size)
+      best = attempt(D, bh, true, 0, false, best.a);
     if(effort > 0 && best.a->bad)
       best.a->refine(effort, effort + 2);
     best.err = double(best.a->bad) / (double(W) * H * nc);

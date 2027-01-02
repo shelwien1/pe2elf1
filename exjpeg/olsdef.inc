@@ -19,10 +19,15 @@ inline u64 q_abs64(i64 x) { return x < 0 ? -u64(x) : u64(x); }
 // division by an invariant divisor: no tricks here
 inline u64 j_divm(u32) { return 0; }
 inline u64 j_div(u64 a, u32 d, u64) { return a / d; }
+// a fit takes less than 35 KB; at most 15 are in use (ResidualCoder), and all of them are released together
+alignas(64) static byte ols_mem[15][36 << 10];
+static int ols_used = 0;
 inline void *mem_alloc(sz n) {
-  void *p = malloc(n);
-  if(!p)
+  if(ols_used == 15 || n > sizeof ols_mem[0])
     no_memory();
-  return p;
+  return ols_mem[ols_used++];
 }
-inline void mem_free(void *p) { free(p); }
+inline void mem_free(void *p) {
+  if(p)
+    ols_used--;
+}
