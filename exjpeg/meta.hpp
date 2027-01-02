@@ -18,8 +18,8 @@ public:
     auto num=[&]( int& v, Coder::Ctx& x ) { v=int(C.num(u32(v),x)); };
     int v;
     num(P.idct,n0); num(P.ups,n0); num(P.color,n0);
-    if( P.idct>=IDCT_N || P.ups>=UPS_N || P.color>=COL_N || (P.idct==IDCT_THOR)!=(P.color==COL_THOR||(P.color<=COL_RGB&&P.idct==IDCT_THOR)) ) fail("damaged metainfo");
-    if( (P.nc==1)!=(P.color==COL_GRAY) || (P.ups==UPS_THOR && P.idct!=IDCT_THOR) ) fail("metainfo does not match the JPEG");
+    if( P.idct>=IDCT_N || P.ups>=UPS_N || P.color>=COL_N || !valid_model(P) ) fail("damaged metainfo");
+    if( (P.nc==1)!=(P.color==COL_GRAY) ) fail("metainfo does not match the JPEG");
     num(M.ox,n1); num(M.oy,n1); v=P.W-M.ox-B.W; num(v,n1); B.W=P.W-M.ox-v; v=P.H-M.oy-B.H; num(v,n1); B.H=P.H-M.oy-v;
     if( B.W<=0 || B.H<=0 || M.ox<0 || M.oy<0 || M.ox+B.W>P.W || M.oy+B.H>P.H ) fail("damaged metainfo");
     v=B.bpp/8-1; num(v,n0); B.bpp=v*8+8; if( v!=0 && v!=2 && v!=3 ) fail("damaged metainfo");

@@ -54,7 +54,9 @@ struct Analyzer {
   std::vector<byte> pred;
   float pv[3][64]; double conf[3][64]={};  // prior variances; evidence for each quantizer step
   int effort=1;
-  std::unique_ptr<YccInv> yi;
+  std::unique_ptr<YccInv> yi,yt;           // inverse colour tables: normal lines, last lines of swscale
+  const YccInv* inv_of( int y ) const { return yt && P.tail(y) ? yt.get() : yi.get(); }
+  bool half_known() const { return P.color==COL_FFX || P.color==COL_FFH; }   // integer luma, fractional chroma
 
   Analyzer( int w, int h, int n, const byte* p ) : W0(w),H0(h),nc(n),px(p) { memset(&P,0,sizeof P); }
 
@@ -75,18 +77,41 @@ struct Analyzer {
   void make_full() {
     int w=(cdiv(ox+W0,32)+1)*32, h=(cdiv(oy+H0,32)+1)*32;
     for( int c=0; c<P.nc; c++ ) F[c].init(w,h);
-    yi.reset(P.nc==3 && P.color!=COL_RGB && P.color!=COL_THOR ? new YccInv(P.color) : nullptr);
+    yi.reset(P.nc==3 && P.color>COL_RGB && !chroma_frac(P.color) ? new YccInv(P.color) : nullptr);
+    yt.reset(P.nc==3 && (P.color==COL_FFS || P.color==COL_FFH) ? new YccInv(COL_FFC) : nullptr);
     parfor( H0, [&]( int y ) {
-      const byte* s=px+size_t(y)*W0*nc; size_t i=size_t(y+oy)*w+ox;
+      const byte* s=px+size_t(y)*W0*nc; size_t i=size_t(y+oy)*w+ox; const YccInv* yi=inv_of(y+oy); const bool hk=half_known() && !yi;
       for( int x=0; x<W0; x++, s+=nc, i++ ) {
         if( P.color<=COL_RGB ) { for( int c=0; c<P.nc; c++ ) F[c].exact(i,s[c],true); continue; }
         int r=s[0], g=s[1], b=s[2]; bool in = r-1u<254u && g-1u<254u && b-1u<254u;
         float v[3]; v[0]=0.299f*r+0.587f*g+0.114f*b; v[1]=128+(b-v[0])*(1/1.772f); v[2]=128+(r-v[0])*(1/1.402f);
         if( yi ) { int o[3]; if( yi->inv(r,g,b,o) ) { for( int c=0; c<3; c++ ) in ? F[c].exact(i,float(o[c]),true) : F[c].soft(i,float(o[c]),0.5f); }
                    else for( int c=0; c<3; c++ ) F[c].soft(i,v[c],in?0.05f:0.02f); }
+        else if( hk && in ) { int a,b2; if( luma_range(s,a,b2) ) { const float f=1.0f/float(1<<chroma_frac(P.color)); int l,h;
+            F[0].t[i] = a==b2 ? float(a) : std::min(std::max(v[0]+0.79f,float(a)),float(b2)); F[0].wt[i]=1; F[0].lo[i]=a-0.5f; F[0].hi[i]=b2+0.5f;
+            for( int c=1; c<3; c++ ) { int l2,h2, k=c==1?2:0; linear(c,s[k]-b2,l,h2); linear(c,s[k]-a,l2,h); const float y0=(s[k]+(P.color==COL_FFH?0.5f:0.f)-F[0].t[i])/(c==1?1.772f:1.402f)+128;
+              F[c].lo[i]=(l-0.5f)*f+128; F[c].hi[i]=(h+0.5f)*f+128; F[c].t[i] = a==b2 ? (F[c].lo[i]+F[c].hi[i])/2 : y0; F[c].wt[i]=1; } }
+          else for( int c=0; c<3; c++ ) F[c].soft(i,v[c],0.05f); }
         else for( int c=0; c<3; c++ ) in ? F[c].exact(i,v[c],false) : F[c].soft(i,v[c],0.05f);
       }
     } );
+  }
+
+  // half_known(): range of (fractional, zero-centered) chroma c for a given difference of its main channel to the luma
+  void linear( int c, int d, int& l, int& h ) const { const int sh=P.color==COL_FFX?22:16, r=P.color==COL_FFX?1<<21:0, k=c==1?14516:11485; l=-(1<<20); h=1<<20; bound(d,d,k,r,sh,l,h); }
+  // intersect l..h with the solutions of lo <= (k*a+r)>>sh <= hi
+  static void bound( int lo, int hi, int k, long long r, int sh, int& l, int& h ) {
+    auto fl=[]( long long a, long long b ) { return a>=0 ? a/b : -((-a+b-1)/b); };
+    long long A=lo*(1ll<<sh)-r, B=(hi+1)*(1ll<<sh)-1-r, a = k>0 ? -fl(-A,k) : -fl(B,-k), b = k>0 ? fl(B,k) : fl(-A,-k);
+    l=int(std::max<long long>(l,a)); h=int(std::min<long long>(h,b));
+  }
+  // possible luma values of an unclipped pixel
+  bool luma_range( const byte* s, int& a, int& b ) const {
+    const int y0=int(0.299f*s[0]+0.587f*s[1]+0.114f*s[2]+0.5f), c0=128<<chroma_frac(P.color); static const ColorTab T{}; a=1; b=0;
+    for( int y=std::max(0,y0-2); y<=std::min(255,y0+3); y++ ) { int vl,vh,ul,uh,o[3]; linear(2,s[0]-y,vl,vh); linear(1,s[2]-y,ul,uh); if( vl>vh || ul>uh ) continue;
+      ycc2rgb(P.color,T,0,ul+c0,vl+c0,o); if( y+o[1]<s[1] ) continue; ycc2rgb(P.color,T,0,uh+c0,vh+c0,o); if( y+o[1]>s[1] ) continue;
+      if( a>b ) a=y; b=y; }
+    return a<=b;
   }
 
   // ---- lattice statistics ----------------------------------------------------------------------
@@ -156,7 +181,7 @@ struct Analyzer {
     u16 q[64]; double ll[64]; fit_q({&S},sigma,sigma*3.4f,q,ll,false);
     double s=0; for( int k=0; k<64; k++ ) s+=std::max(0.0,ll[k]-3); return s/S.blocks;
   }
-  float sigma_of( int c ) const { return P.color==COL_THOR ? 0.2f : 0.31f+0*c; }
+  float sigma_of( int c ) const { return P.color==COL_THOR ? 0.2f : P.color==COL_FFH ? 0.36f : 0.31f+0*c; }
 
   // offset of the 8x8 grid by the number of vanishing high frequencies
   void find_grid( const ObsPlane& A, int& gx, int& gy, int lim=8 ) const {
@@ -198,32 +223,62 @@ struct Analyzer {
     if( viol ) { *viol=*act=0; for( int y=0; y<C.h; y++ ) *viol+=nv[y], *act+=nv[y]+na[y]; }
   }
 
-  struct Ker { std::vector<int> a,b; std::vector<float> w0; std::vector<std::vector<std::pair<int,float>>> inv; };
-  static void make_ker( int ups, bool horz, int s, int N, int n, Ker& k, bool h2v1=false ) { k.a.resize(N); k.b.resize(N); k.w0.resize(N); k.inv.assign(n,{});
-    for( int x=0; x<N; x++ ) { int a,b; float w; ups_kernel(ups,horz,s,x,n,a,b,w); if( h2v1 && ups==UPS_STB && x==2*n-2 && n>1 ) a=n-2, b=n-1; k.a[x]=a; k.b[x]=b; k.w0[x]=w; if( a==b ) k.inv[a].push_back({x,1.f}); else { k.inv[a].push_back({x,w}); k.inv[b].push_back({x,1-w}); } } }
+  struct Tap { int n; int i[8]; float w[8]; void add( int k, float v ) { for( int j=0; j<n; j++ ) if( i[j]==k ) { w[j]+=v; return; } i[n]=k; w[n++]=v; } };
+  struct Ker { std::vector<Tap> t; std::vector<std::vector<std::pair<int,float>>> inv;
+    void init( int N, int n ) { t.assign(N,Tap{}); inv.assign(n,{}); }
+    void done() { for( int x=0; x<int(t.size()); x++ ) for( int j=0; j<t[x].n; j++ ) inv[t[x].i[j]].push_back({x,t[x].w[j]}); } };
+  static void make_ker( int ups, bool horz, int s, int N, int n, Ker& k, bool h2v1=false ) { k.init(N,n);
+    for( int x=0; x<N; x++ ) { int a,b; float w; ups_kernel(ups,horz,s,x,n,a,b,w); if( h2v1 && ups==UPS_STB && x==2*n-2 && n>1 ) a=n-2, b=n-1; k.t[x].add(a,w); k.t[x].add(b,1-w); }   // (a==b at the edges)
+    k.done(); }
+  static void make_ker( const SwsUp& S, int W, int H, Ker& kx, Ker& ky ) { kx.init(W,S.cw); ky.init(H,S.ch);
+    for( int x=0; x<W; x++ ) { const Taps& t=S.tx(x); for( int j=0; j<t.n; j++ ) if( t.c[j] ) kx.t[x].add(S.sx(t.pos+j),float(t.c[j])/16384); }
+    for( int y=0; y<H; y++ ) { const Taps& t=S.ty(y); for( int j=0; j<t.n; j++ ) if( t.c[j] ) ky.t[y].add(S.sy(t.pos+j),float(t.c[j])/4096); }
+    kx.done(); ky.done(); }
 
   // invert an interpolating upsampler: weighted least squares, then (integer decoders) exact rounding repair.
   // init: decoded plane to start from, only the surroundings of contradicting pixels are changed then
   void deconv( const ObsPlane& A, const Params& Q, ObsPlane& C, const Plane* init=nullptr, size_t* viol=nullptr, size_t* act=nullptr, double* rms=nullptr ) const {
-    const int W=Q.W,H=Q.H,cw=Q.cw(1),ch=Q.ch(1); Ker kx,ky; make_ker(Q.ups,true,Q.hs,W,cw,kx,Q.hs==2&&Q.vs==1); make_ker(Q.ups,false,Q.vs,H,ch,ky);
+    const int W=Q.W,H=Q.H,cw=Q.cw(1),ch=Q.ch(1); Ker kx,ky; std::unique_ptr<SwsUp> sw; if( Q.ups==UPS_SWF || Q.ups==UPS_SWH ) sw.reset(new SwsUp(Q)), make_ker(*sw,W,H,kx,ky);
+    else make_ker(Q.ups,true,Q.hs,W,cw,kx,Q.hs==2&&Q.vs==1), make_ker(Q.ups,false,Q.vs,H,ch,ky);
+    const float fs=1.0f/float(1<<chroma_frac(Q.color)); const bool hk=Q.color==COL_FFX || Q.color==COL_FFH;
+    // average rounding error of truncated intermediate results
+    auto bias=[&]( int y ) { return !sw || !sw->mode || (sw->mode==3 && y+sw->py>=sw->end) ? 0.f : sw->mode==9 ? -0.5f/128 : sw->ty(y).n==1 ? (Q.hs>2 ? -0.5f/8 : 0.f) : 0.5f-float(ky.t[y].n)*0.5f/8; };
     std::vector<float> c(size_t(cw)*ch), u(size_t(W)*H), den(c.size(),0);
     const bool integ=Q.color!=COL_THOR; const float sc=integ?1.0f:1.0f/16;
     std::vector<char> todo(c.size(),1);
     auto infl=[&]( int x, int y, auto&& f ) { for( auto& v : ky.inv[y] ) for( auto& h : kx.inv[x] ) f(h.first,v.first,v.second*h.second); };
     Plane I; I.init(cw,ch);
-    auto miss=[&]( int x, int y ) { size_t p=size_t(y)*A.w+x; return A.wt[p]>=0.9f && float(ups_at(Q.ups,Q.hs,Q.vs,I,cw,ch,x,y))!=A.t[p]; };
+    // state of swscale's filters for the samples I: horizontal and vertical sums, updated incrementally
+    std::vector<int> hraw,acc; std::vector<char> kind;
+    auto part=[]( int k, int c, int h ) { return k==1 ? (c*h)>>16 : k==2 ? h>>4 : c*h; };
+    auto sync=[&]() { if( !sw ) return; hraw.assign(size_t(W)*ch,0); acc.assign(size_t(W)*H,0); kind.assign(H,0);
+      for( int y=0; y<ch; y++ ) for( int x=0; x<W; x++ ) { const Tap& t=kx.t[x]; int v=0; for( int j=0; j<t.n; j++ ) v+=int(lrintf(t.w[j]*16384))*I.row(y)[t.i[j]]; hraw[size_t(y)*W+x]=v; }
+      for( int y=0; y<H; y++ ) { const Tap& t=ky.t[y]; const int k=kind[y]=char(sw->mode==9 ? 0 : sw->mode==0 || y+sw->py>=sw->end ? 3 : sw->ty(y).n==1 ? 2 : 1); int* a=&acc[size_t(y)*W]; static const int z[4]={1<<9,4,0,1<<18}; std::fill(a,a+W,z[k]);
+        for( int j=0; j<t.n; j++ ) { const int c=int(lrintf(t.w[j]*4096)); const int* h=&hraw[size_t(t.i[j])*W]; for( int x=0; x<W; x++ ) a[x]+=part(k,c,std::min(h[x]>>7,32767)); } } };
+    auto off=[&]( size_t p, int y, int a ) { const int k=kind[y]; float v=float(k==0 ? a>>10 : k==3 ? iclamp(a>>19,0,255)<<sw->mode : a)*fs; return hk ? v<A.lo[p]-1e-4f || v>A.hi[p]+1e-4f : v!=A.t[p]; };
+    auto miss=[&]( int x, int y ) { size_t p=size_t(y)*A.w+x; return A.wt[p]>=0.9f && (sw ? off(p,y,acc[size_t(y)*W+x]) : float(ups_at(Q.ups,Q.hs,Q.vs,I,cw,ch,x,y))!=A.t[p]); };
+    // is there a contradiction around sample x,y if it is changed by d?  all: number of them
+    auto count=[&]( int x, int y, int d, bool all ) { int m=0; int& v=I.row(y)[x];
+      if( !sw ) { v+=d; for( auto& b : ky.inv[y] ) { for( auto& a : kx.inv[x] ) m+=miss(a.first,b.first); if( m && !all ) break; } v-=d; return m; }
+      const int* hr=&hraw[size_t(y)*W];
+      for( auto& a : kx.inv[x] ) { const int X=a.first, h0=std::min(hr[X]>>7,32767), h1=std::min((hr[X]+d*int(lrintf(a.second*16384)))>>7,32767);
+        for( auto& b : ky.inv[y] ) { const int Y=b.first; size_t p=size_t(Y)*A.w+X; if( A.wt[p]<0.9f ) continue; const int k=kind[Y], c=int(lrintf(b.second*4096)); m+=off(p,Y,acc[size_t(Y)*W+X]+part(k,c,h1)-part(k,c,h0)); }
+        if( m && !all ) break; }
+      return m; };
+    auto change=[&]( int x, int y, int d ) { I.row(y)[x]+=d; if( !sw ) return; int* hr=&hraw[size_t(y)*W];
+      for( auto& a : kx.inv[x] ) { const int X=a.first, h0=std::min(hr[X]>>7,32767); hr[X]+=d*int(lrintf(a.second*16384)); const int h1=std::min(hr[X]>>7,32767);
+        for( auto& b : ky.inv[y] ) { const int k=kind[b.first], c=int(lrintf(b.second*4096)); acc[size_t(b.first)*W+X]+=part(k,c,h1)-part(k,c,h0); } } };
     for( int y=0; y<ch; y++ ) for( int x=0; x<cw; x++ ) { size_t k=size_t(y)*cw+x;
       if( init ) { c[k]=init->row(y)[x]*sc; continue; }
       float s=0,w=0,s2=0,w2=0; for( int j=y*Q.vs; j<std::min(H,(y+1)*Q.vs); j++ ) for( int i=x*Q.hs; i<std::min(W,(x+1)*Q.hs); i++ ) { size_t p=size_t(j)*A.w+i; if( A.wt[p]>=0.9f ) s+=A.t[p], w++; else if( A.wt[p]>0 ) s2+=A.t[p], w2++; }
       c[k] = w>0 ? s/w : w2>0 ? s2/w2 : 128; }
-    auto up=[&]( int x, int y ) { const float *r=&c[size_t(ky.a[y])*cw], *t=&c[size_t(ky.b[y])*cw]; float wy=ky.w0[y], wx=kx.w0[x]; int a=kx.a[x], b=kx.b[x];
-      return wy*(wx*r[a]+(1-wx)*r[b])+(1-wy)*(wx*t[a]+(1-wx)*t[b]); };
-    for( int y=0; y<H; y++ ) for( int x=0; x<W; x++ ) u[size_t(y)*W+x]=up(x,y);
+    auto up=[&]( int x, int y ) { const Tap &a=kx.t[x], &b=ky.t[y]; float v=0; for( int j=0; j<b.n; j++ ) { const float* r=&c[size_t(b.i[j])*cw]; float h=0; for( int i=0; i<a.n; i++ ) h+=a.w[i]*r[a.i[i]]; v+=b.w[j]*h; } return v; };
+    for( int y=0; y<H; y++ ) { const float b=bias(y); for( int x=0; x<W; x++ ) u[size_t(y)*W+x]=up(x,y)+b; }
     if( init ) { std::fill(todo.begin(),todo.end(),0);
-      if( integ ) for( size_t k=0; k<c.size(); k++ ) I.d[k]=init->row(int(k/cw))[k%cw];
+      if( integ ) { for( size_t k=0; k<c.size(); k++ ) I.d[k]=init->row(int(k/cw))[k%cw]; sync(); }
       for( int y=0; y<H; y++ ) for( int x=0; x<W; x++ ) { size_t p=size_t(y)*A.w+x; float q=u[size_t(y)*W+x]; 
         bool m = A.wt[p]<0.9f ? q<A.lo[p]-0.6f || q>A.hi[p]+0.6f : integ ? miss(x,y) : q<A.lo[p]-0.07f || q>A.hi[p]+0.07f; if( !m ) continue;
-        for( int a : {ky.a[y],ky.b[y]} ) for( int b : {kx.a[x],kx.b[x]} ) todo[size_t(a)*cw+b]=1; } }
+        const Tap &tx=kx.t[x], &ty=ky.t[y]; for( int a=0; a<ty.n; a++ ) for( int b=0; b<tx.n; b++ ) if( fabsf(ty.w[a]*tx.w[b])>0.01f ) todo[size_t(ty.i[a])*cw+tx.i[b]]=1; } }
     for( int it=0; it<8; it++ ) for( int y=0; y<ch; y++ ) for( int x=0; x<cw; x++ ) { size_t k=size_t(y)*cw+x; if( !todo[k] ) continue;
       float n=0,d=0;
       infl(x,y,[&]( int X, int Y, float a ) { size_t p=size_t(Y)*A.w+X; float w=A.wt[p]; if( w<=0 ) return;
@@ -241,21 +296,23 @@ struct Analyzer {
       for( int y=0; y<ch; y++ ) for( int x=0; x<cw; x++ ) { size_t i=size_t(y)*cw+x,o=size_t(y)*C.w+x; if( den[i]>0.35f || !todo[i] ) { C.t[o]=c[i]; C.wt[o]=1; C.lo[o]=c[i]-0.45f; C.hi[o]=c[i]+0.45f; } else if( den[i]>0 ) C.soft(o,c[i],0.1f); }
       return; }
     for( size_t k=0; k<c.size(); k++ ) if( todo[k] ) I.d[k]=iclamp(int(lrintf(c[k])),0,255);
+    sync();
     // repair: +-1 on single samples around contradicting pixels as long as that helps
     for( int it=0; it<6; it++ ) { size_t fixed=0;
       for( int y=0; y<H; y++ ) for( int x=0; x<W; x++ ) { if( !miss(x,y) ) continue;
         int bg=0,bx=0,by=0,bd=0;
-        for( int b : {ky.a[y],ky.b[y]} ) for( int a : {kx.a[x],kx.b[x]} ) { int& v=I.row(b)[a]; int m0=0; infl(a,b,[&]( int X, int Y, float ) { m0+=miss(X,Y); });
-          for( int d=-1; d<=1; d+=2 ) { if( v+d<0 || v+d>255 ) continue; v+=d; int m1=0; infl(a,b,[&]( int X, int Y, float ) { m1+=miss(X,Y); }); v-=d; if( m0-m1>bg ) bg=m0-m1, bx=a, by=b, bd=d; } }
-        if( bg>0 ) I.row(by)[bx]+=bd, fixed++; }
+        const Tap &tx=kx.t[x], &ty=ky.t[y];
+        for( int j=0; j<ty.n; j++ ) for( int i=0; i<tx.n; i++ ) { if( fabsf(ty.w[j]*tx.w[i])<0.04f ) continue; int a=tx.i[i], b=ty.i[j]; const int v=I.row(b)[a], m0=count(a,b,0,true);
+          for( int d=-1; d<=1; d+=2 ) { if( v+d<0 || v+d>255 ) continue; const int m1=count(a,b,d,true); if( m0-m1>bg ) bg=m0-m1, bx=a, by=b, bd=d; } }
+        if( bg>0 ) change(bx,by,bd), fixed++; }
       if( !fixed ) break; }
     if( viol ) { *viol=*act=0; for( int y=0; y<H; y++ ) for( int x=0; x<W; x++ ) { size_t p=size_t(y)*A.w+x; if( A.wt[p]<0.9f ) continue; bool m=miss(x,y); *viol+=m;
       *act += m || (x+1<W && A.wt[p+1]>=0.9f && A.t[p+1]!=A.t[p]) || (y+1<H && A.wt[p+A.w]>=0.9f && A.t[p+A.w]!=A.t[p]); } }
     for( int y=0; y<ch; y++ ) for( int x=0; x<cw; x++ ) { size_t i=size_t(y)*cw+x,o=size_t(y)*C.w+x; int m=0,k=0; float e=0;
       infl(x,y,[&]( int X, int Y, float a ) { if( A.wt[size_t(Y)*A.w+X]>=0.9f ) k++, e+=a*a, m+=miss(X,Y); });
       if( k && !m ) {   // range of values without contradiction; wide at the image edge
-        int v=I.d[i], r[2]={v,v}; for( int s=0; s<2; s++ ) for( int d=1; d<=8; d++ ) { int t=s?v+d:v-d; if( t<0 || t>255 ) { r[s]=s?1000:-1000; break; } I.d[i]=t; bool bad=false; infl(x,y,[&]( int X, int Y, float ) { bad|=miss(X,Y); }); if( bad ) break; r[s]=t; }
-        I.d[i]=v; if( r[0]==r[1] ) { C.exact(o,float(v),true); continue; }
+        int v=I.d[i], r[2]={v,v}; for( int s=0; s<2; s++ ) for( int d=1; d<=8; d++ ) { int t=s?v+d:v-d; if( t<0 || t>255 ) { r[s]=s?1000:-1000; break; } if( count(x,y,t-v,false) ) break; r[s]=t; }
+        if( r[0]==r[1] ) { C.exact(o,float(v),true); continue; }
         C.soft(o,std::min(std::max(c[i],float(r[0])),float(r[1])),r[1]-r[0]<2?0.92f:0.5f); /* >=0.9: good enough for statistics */ if( r[0]>-1000 && r[0]>v-8 ) C.lo[o]=r[0]-0.5f; if( r[1]<1000 && r[1]<v+8 ) C.hi[o]=r[1]+0.5f; }
       else if( den[i]>0.01f || k ) C.soft(o,c[i],0.5f); else if( den[i]>0 ) C.soft(o,c[i],0.05f); }
   }
@@ -288,10 +345,14 @@ struct Analyzer {
     auto add=[&]( bool phases ) { static const int sub[][2]={{1,1},{2,1},{1,2},{2,2},{4,1},{1,4},{4,2},{2,4},{4,4}};
       for( auto& s : sub ) if( !phases || all || (ox|oy) || (s[0]<=2 && s[1]<=2) ) for( int dy=0; dy<s[1]*8; dy+=8 ) for( int dx=0; dx<s[0]*8; dx+=8 ) { int n=s[0]*s[1]; if( phases!=(dx||dy) ) continue;
         if( P.color==COL_THOR ) { L.push_back({s[0],s[1],n>1?int(UPS_THOR):int(UPS_REPL),dx,dy}); continue; }
-        L.push_back({s[0],s[1],UPS_REPL,dx,dy}); if( n==1 ) continue;
+        if( P.color>=COL_FFC && !phases && s[1]<=2 && n<=4 ) {   // swscale: its filters start at the edge of the image
+          if( P.color==COL_FFX && n>1 ) L.push_back({s[0],s[1],UPS_SWF,0,0});
+          if( P.color!=COL_FFX && s[0]>1 && n>2 ) L.push_back({s[0],s[1],UPS_SWH,0,0}); }
+        if( half_known() ) continue;
+        L.push_back({s[0],s[1],UPS_REPL,dx,dy}); if( n==1 || P.color>=COL_FFS ) continue;
         if( s[0]<=2 && s[1]<=2 ) { L.push_back({s[0],s[1],UPS_IJG,dx,dy}); L.push_back({s[0],s[1],UPS_STB,dx,dy}); }
         L.push_back({s[0],s[1],UPS_DCT,dx,dy}); } };
-    auto eval=[&]( size_t from ) { parfor( int(L.size()-from), [&]( int i ) { Layout& k=L[from+i]; Params Q=P; Q.W=ww+k.dx; Q.H=wh+k.dy; Q.hs=k.hs; Q.vs=k.vs; Q.ups=k.ups;
+    auto eval=[&]( size_t from ) { parfor( int(L.size()-from), [&]( int i ) { Layout& k=L[from+i]; Params Q=P; Q.W=ww+k.dx; Q.H=wh+k.dy; Q.hs=k.hs; Q.vs=k.vs; Q.ups=k.ups; if( bx|by ) Q.px=bx, Q.py=by, Q.pw=P.W, Q.ph=P.H;
       for( int c=1; c<3; c++ ) { ObsPlane V,C; size_t v=0,a=0; double r=0; int pw=cdiv(Q.W,32)*32+32, ph=cdiv(Q.H,32)*32+32; V.init(pw,ph);
         for( int y=k.dy; y<Q.H; y++ ) for( int x=k.dx; x<Q.W; x++ ) { size_t o=size_t(y)*pw+x, j=size_t(y-k.dy+by)*F[c].w+x-k.dx+bx; V.t[o]=F[c].t[j]; V.wt[o]=F[c].wt[j]; V.lo[o]=F[c].lo[j]; V.hi[o]=F[c].hi[j]; }
         if( k.hs*k.vs==1 ) { k.a+=1; lat(k,Q,V); continue; }
@@ -313,7 +374,7 @@ struct Analyzer {
     for( auto k : Z ) { bool solid = k->v<=0.002*k->a && (k->ups==UPS_REPL ? k->a>200 : k->ups==UPS_DCT && k->nb>=20); if( k->hs*k->vs==1 || !solid ) continue;
       if( k->score()>0.2*re && (!rb || k->hs*k->vs>rb->hs*rb->vs) ) rb=k; if( !cb || k->hs*k->vs>cb->hs*cb->vs ) cb=k; }
     // steps of 1 leave no lattice to see, but only the right interpolation has (almost) no contradictions
-    for( auto k : Z ) if( (k->ups==UPS_IJG || k->ups==UPS_STB) && k->a>200 ) { if( !ib || k->rate()<ib->rate() ) { if( ib && (ib->hs!=k->hs || ib->vs!=k->vs || ib->ups!=k->ups) ) i2=ib->rate(); ib=k; } else if( ib->hs!=k->hs || ib->vs!=k->vs || ib->ups!=k->ups ) i2=std::min(i2,k->rate()); }
+    for( auto k : Z ) if( (k->ups==UPS_IJG || k->ups==UPS_STB || k->ups==UPS_SWF || k->ups==UPS_SWH) && k->a>200 ) { if( !ib || k->rate()<ib->rate() ) { if( ib && (ib->hs!=k->hs || ib->vs!=k->vs || ib->ups!=k->ups) ) i2=ib->rate(); ib=k; } else if( ib->hs!=k->hs || ib->vs!=k->vs || ib->ups!=k->ups ) i2=std::min(i2,k->rate()); }
     const Layout* first=nullptr; for( auto k : Z ) { bool finer = rb && (k->ups==UPS_REPL || k->ups==UPS_DCT) && rb->hs%k->hs==0 && rb->vs%k->vs==0 && k->hs*k->vs<rb->hs*rb->vs; if( !finer ) { first=k; break; } }
     if( re<0.05 ) for( auto& k : L ) if( k.hs==2 && k.vs==2 && k.v<=0.001*k.a && !k.dx && !k.dy ) { first=&k; break; }   // flat chroma: everything fits
     // moving the chroma grid doesn't change contradictions: without evidence for another position stay at 0,0
@@ -358,7 +419,7 @@ struct Analyzer {
     auto fit=[&]( std::vector<Stat*> s, u16* q, double* ll, float& sg, bool fs ) { double t=0,t2=0; sg=sigma_of(0); fit_q(s,sg,sg*3.4f,q,ll,fs); for( int k=0; k<64; k++ ) t+=ll[k];
       u16 q2[64]; double l2[64]; float s2=sg*2.2f; fit_q(s,s2,s2*3.4f,q2,l2,fs); for( int k=0; k<64; k++ ) t2+=l2[k]; if( t2>t*1.1+5 ) { memcpy(q,q2,sizeof q2); memcpy(ll,l2,sizeof l2); sg=s2; t=t2; } return t; };
     double ll[64]; float sg; evidence=fit({&S[0]},P.q[0],ll,sg,false); fast=false;
-    if( P.color!=COL_THOR ) { u16 q2[64]; double l2[64]; float s2; double e=fit({&S[0]},q2,l2,s2,true); log("evidence for plain steps %.1f, scaled steps %.1f\n",evidence,e);
+    if( color_idct(P.color)<0 ) { u16 q2[64]; double l2[64]; float s2; double e=fit({&S[0]},q2,l2,s2,true); log("evidence for plain steps %.1f, scaled steps %.1f\n",evidence,e);
       if( e>evidence*1.002+2 ) { fast=true; evidence=e; sg=s2; memcpy(P.q[0],q2,sizeof q2); memcpy(ll,l2,sizeof l2);
         Stat T; gather(O[0],geom(0),T,200000,4); e=fit({&T},q2,l2,s2,true); log("evidence with truncation %.1f\n",e);
         if( e>evidence ) { evidence=e; sg=s2; memcpy(P.q[0],q2,sizeof q2); memcpy(ll,l2,sizeof l2); S[0]=std::move(T); dcb=4; for( int c=1; c<P.nc; c++ ) if( fast_of(c) ) S[c]=Stat(), gather(O[c],geom(c),S[c],200000,4); } } } blocks=S[0].blocks; if( blocks ) evidence/=blocks;
@@ -401,7 +462,7 @@ struct Analyzer {
   Solver solver( int c ) const { Solver S(geom(c),c && P.ups==UPS_DCT && P.hs*P.vs>1 ? int(IDCT_SLOW) : P.idct,P.q[c]); if( P.color<=COL_RGB ) S.half_open(); return S; }
 
   void find_idct() {
-    if( P.color==COL_THOR ) { P.idct=IDCT_THOR; return; }
+    if( color_idct(P.color)>=0 ) { P.idct=color_idct(P.color); return; }
     if( want_idct>=0 ) { P.idct=want_idct; return; }
     // blocks without any uncertainty, in all planes which are not interpolated
     struct Bl { int c,i; }; std::vector<Bl> full;
@@ -437,10 +498,10 @@ struct Analyzer {
 
   // known samples of F[c] the upsampled plane U does not reproduce; fl = flags of the blocks around them
   size_t contradictions( int c, const Plane& U, std::vector<char>* fl ) const {
-    const ObsPlane& A=F[c]; bool th=P.color==COL_THOR; int bw=P.bw(c), bh=P.bh(c); size_t m=0; if( fl ) fl->assign(size_t(bw)*bh,0);
-    for( int y=oy; y<P.H; y++ ) for( int x=ox; x<P.W; x++ ) { size_t p=size_t(y)*A.w+x; if( A.wt[p]<=0 ) continue; float u=float(U.row(y)[x])*(th?1.0f/16:1.0f), e=th?0.02f:0;
+    const ObsPlane& A=F[c]; const int cf=chroma_frac(P.color), rr=P.ups==UPS_SWF||P.ups==UPS_SWH?3:1; const float fs=1.0f/float(1<<cf), e=cf==4?0.02f:cf?1e-4f:0.f; int bw=P.bw(c), bh=P.bh(c); size_t m=0; if( fl ) fl->assign(size_t(bw)*bh,0);
+    for( int y=oy; y<P.H; y++ ) for( int x=ox; x<P.W; x++ ) { size_t p=size_t(y)*A.w+x; if( A.wt[p]<=0 ) continue; float u=float(U.row(y)[x])*fs;
       if( u>=A.lo[p]-e && u<=A.hi[p]+e ) continue;
-      m++; if( fl ) for( int dy=-1; dy<=1; dy++ ) for( int dx=-1; dx<=1; dx++ ) (*fl)[size_t(iclamp((y+dy)/(8*P.vs),0,bh-1))*bw+iclamp((x+dx)/(8*P.hs),0,bw-1)]=1; }
+      m++; if( fl ) for( int dy=-rr; dy<=rr; dy+=rr ) for( int dx=-rr; dx<=rr; dx+=rr ) (*fl)[size_t(iclamp((y+dy)/(8*P.vs),0,bh-1))*bw+iclamp((x+dx)/(8*P.hs),0,bw-1)]=1; }
     return m;
   }
 
@@ -513,9 +574,10 @@ struct Analyzer {
   void luma_obs( const Plane* U ) {
     ObsPlane& A=O[0];
     parfor( H0, [&]( int y0 ) { int y=y0+oy; const byte* s=px+size_t(y0)*W0*3; size_t i=size_t(y)*A.w+ox; const int *ub=U[1].row(y)+ox, *ur=U[2].row(y)+ox;
+      const YccInv* yi=inv_of(y); const bool hk=half_known() && !yi; const int fs=yi?chroma_frac(P.color):0; static const ColorTab T0{};
       for( int x=0; x<W0; x++, s+=3, i++ ) { float lo=-INF, hi=INF;
-        if( yi && F[0].wt[i]>=0.9f ) { A.exact(i,F[0].t[i],true); continue; }
-        if( yi ) { int l=-9999,h=9999; int d[3]={yi->dr[ur[x]],yi->dg(ub[x],ur[x]),yi->db[ub[x]]};
+        if( (yi || (hk && F[0].hi[i]-F[0].lo[i]<1.5f)) && F[0].wt[i]>=0.9f ) { A.exact(i,F[0].t[i],true); continue; }
+        if( yi || hk ) { int l=-9999,h=9999, d[3]; if( hk ) ycc2rgb(P.color,T0,0,ub[x],ur[x],d); else d[0]=yi->dr[ur[x]>>fs], d[1]=yi->dg(ub[x]>>fs,ur[x]>>fs), d[2]=yi->db[ub[x]>>fs];
           for( int c=0; c<3; c++ ) { int v=s[c]; if( v>0 ) l=std::max(l,v-d[c]); if( v<255 ) h=std::min(h,v-d[c]); }
           if( l>h || h<0 || l>255 ) { if( F[0].wt[i]>=0.9f ) A.exact(i,F[0].t[i],true); else A.soft(i,F[0].t[i],0.05f); continue; }
           lo = l<=0 ? -INF : l-0.5f; hi = h>=255 ? INF : h+0.5f;
@@ -531,15 +593,22 @@ struct Analyzer {
   // full-resolution chroma intervals given decoded luma and the other chroma component
   void chroma_obs( const Plane* U ) {
     parfor( H0, [&]( int y0 ) { int y=y0+oy; const byte* s=px+size_t(y0)*W0*3; size_t i=size_t(y)*F[1].w+ox; const int *uy=U[0].row(y)+ox, *ub=U[1].row(y)+ox, *ur=U[2].row(y)+ox;
+      const YccInv* yi=inv_of(y); const int fs=yi?chroma_frac(P.color):0;
       for( int x=0; x<W0; x++, s+=3, i++ ) {
         if( yi ) { if( F[1].wt[i]>=0.9f ) continue; int Y=uy[x];
           for( int c=1; c<3; c++ ) { const int* d = c==1 ? yi->db : yi->dr; int v=s[c==1?2:0], g=s[1]; int l=0,h=255;
             while( l<256 && v>0 && Y+d[l]<v ) l++; while( h>=0 && v<255 && Y+d[h]>v ) h--;
-            auto G=[&]( int k ) { return iclamp(Y+(c==1 ? yi->dg(k,ur[x]) : yi->dg(ub[x],k)),0,255); };
+            auto G=[&]( int k ) { return iclamp(Y+(c==1 ? yi->dg(k,ur[x]>>fs) : yi->dg(ub[x]>>fs,k)),0,255); };
             while( l<=h && G(l)>g ) l++; while( h>=l && G(h)<g ) h--;
             if( l>h ) { F[c].soft(i,F[c].t[i],0.05f); continue; }
             if( l==h ) { F[c].exact(i,float(l),true); if( F[c].wt[i]>=0.9f ) F[c].wt[i]=0.95f; }
             else { F[c].lo[i]=l<=0?-INF:l-0.5f; F[c].hi[i]=h>=255?INF:h+0.5f; F[c].t[i]=std::min(std::max(F[c].t[i],float(l)),float(h)); F[c].wt[i]=0.5f; } }
+        } else if( half_known() ) { const int Y=uy[x], f=chroma_frac(P.color), cb=ub[x]-(128<<f), cr=ur[x]-(128<<f); const float sc=1.0f/float(1<<f);
+          for( int c=1; c<3; c++ ) { const int k=c==1?14516:11485, kg=c==1?-2819:-5850, v=s[c==1?2:0], g=s[1]; int l=-(1<<20), h=1<<20;
+            const long long r=f==9?1<<21:0, rg = f==9 ? r+(c==1 ? cr*-5850ll : cb*-2819ll) : 0; const int gy = f==9 ? Y : Y+(c==1 ? (cr*-5850)>>16 : (cb*-2819)>>16), sh=f==9?22:16, B=1<<12;
+            bound(v>0?v-Y:-B,v<255?v-Y:B,k,r,sh,l,h); bound(g>0?g-gy:-B,g<255?g-gy:B,kg,rg,sh,l,h); if( l>h ) continue;
+            const bool a=l>-(1<<15), b=h<(1<<15); F[c].lo[i] = a ? (l-0.5f)*sc+128 : -INF; F[c].hi[i] = b ? (h+0.5f)*sc+128 : INF;
+            if( a && b && float(h-l)*sc<1.5f ) F[c].t[i]=(F[c].lo[i]+F[c].hi[i])/2, F[c].wt[i]=1; else F[c].t[i]=std::min(std::max(F[c].t[i],F[c].lo[i]),F[c].hi[i]), F[c].wt[i]=0.5f; }
         } else { int Y=uy[x]*8192+65536, cb=ub[x]-2048, cr=ur[x]-2048;
           for( int c=1; c<3; c++ ) { int k = c==1 ? 14516 : 11485, kg = c==1 ? 2819 : 5850, go = Y-(c==1 ? cr*5850 : cb*2819), v=s[c==1?2:0], g=s[1], l=-(1<<20), h=1<<20;
             auto fl=[]( long long a, int b ) { return int(a>=0 ? a/b : -((-a+b-1)/b)); };
@@ -557,7 +626,7 @@ struct Analyzer {
     render(P,U,pred); std::vector<size_t> n(H0,0); std::vector<std::vector<int>> cols(H0);
     parfor( H0, [&]( int y ) { const byte *a=px+size_t(y)*W0*nc, *b=&pred[(size_t(y+oy)*P.W+ox)*nc]; for( int x=0; x<W0; x++ ) { int m=0; for( int c=0; c<nc; c++ ) m+=a[x*nc+c]!=b[x*nc+c]; if( m ) n[y]+=m, cols[y].push_back(x); } } );
     size_t s=0; for( size_t v : n ) s+=v;
-    if( fl ) for( int c=0; c<P.nc; c++ ) { int bw=P.bw(c), bh=P.bh(c); fl[c].assign(size_t(bw)*bh,0); int sx=c?8*P.hs:8, sy=c?8*P.vs:8; int mg = c && P.hs*P.vs>1 && P.ups!=UPS_DCT && P.ups!=UPS_REPL ? 1 : 0;
+    if( fl ) for( int c=0; c<P.nc; c++ ) { int bw=P.bw(c), bh=P.bh(c); fl[c].assign(size_t(bw)*bh,0); int sx=c?8*P.hs:8, sy=c?8*P.vs:8; int mg = c && P.hs*P.vs>1 && P.ups!=UPS_DCT && P.ups!=UPS_REPL ? P.ups==UPS_SWF||P.ups==UPS_SWH ? 3 : 1 : 0;
       for( int y=0; y<H0; y++ ) for( int x : cols[y] ) for( int dy=-mg; dy<=mg; dy++ ) for( int dx=-mg; dx<=mg; dx++ ) { int X=x+ox+dx, Y=y+oy+dy; if( X<0||Y<0||X>=P.W||Y>=P.H ) continue; fl[c][size_t(Y/sy)*bw+X/sx]=1; } }
     return s;
   }
@@ -568,7 +637,7 @@ struct Analyzer {
       bool same=!memcmp(P.q[1],P.q[2],sizeof P.q[1]), ch = same ? requant(1,2) : requant(1,1) | int(requant(2,2));
       for( int r=0; ch && r<3; r++ ) { for( int c=1; c<3; c++ ) solve_chroma(c,effort,nullptr,U[c]); ch = same ? requant(1,2) : requant(1,1) | int(requant(2,2)); }
       luma_obs(U); }
-    const int e0=P.color==COL_THOR ? -1 : effort;   // fractional chroma has to settle first
+    const int e0=P.color==COL_THOR || P.color==COL_FFH ? -1 : effort;   // fractional chroma has to settle first
     for( int c=0; c<P.nc; c++ ) if( !ycc || !c ) { int a=solve(c,e0); log("plane %d blocks unsolved: %d of %d\n",c,a,P.bw(c)*P.bh(c)); for( int r=0; r<3 && a && requant(c,c); r++ ) { a=solve(c,e0); log("plane %d blocks unsolved: %d\n",c,a); } }
     refine(effort,1);
   }
@@ -590,14 +659,17 @@ struct Analyzer {
 
   // ---- top level ------------------------------------------------------------------------------------------------
 
+  std::vector<int> similar;   // colour models which fit almost as well as the best one
   // colour models worth a try, best first; leaves the last one tried active
   std::vector<int> colours() {
     P.nc=nc; P.hs=P.vs=1; P.ups=UPS_REPL; P.W=W0; P.H=H0;
     if( nc==1 ) return {COL_GRAY};
     std::vector<int> cand; double bm=0; size_t bn=0; int bc=COL_YCC6;
-    for( int c : {COL_YCC6,COL_YCC9,COL_STB} ) { size_t n; double m=member_rate(c,n); log("colour %s: %.4f of unclipped pixels have an exact preimage\n",col_name[c],m); if( n>bn ) bn=n,bm=m,bc=c; }
+    double rate[COL_N]={}; for( int c : {COL_YCC6,COL_YCC9,COL_STB,COL_FFS,COL_FFF,COL_FFC} ) { size_t n; double m=member_rate(c,n); log("colour %s: %.4f of unclipped pixels have an exact preimage\n",col_name[c],m); rate[c]=m; if( n>bn ) bn=n,bm=m,bc=c; }
+    similar.clear(); for( int c=COL_YCC6; c<COL_N; c++ ) if( c!=bc && rate[c]>bm-0.01 && bm>0.75 ) similar.push_back(c);
     member=bm; if( bm>0.75 ) return {bc};
-    if( bm>0.35 ) cand={bc,COL_THOR,COL_RGB}; else cand={COL_THOR,COL_RGB};
+    if( bm>0.35 ) cand={bc,COL_THOR,COL_FFX,COL_RGB}; else cand={COL_THOR,COL_FFX,COL_RGB};
+    if( !(W0&1) ) cand.push_back(COL_FFH);
     std::vector<std::pair<double,int>> e;
     for( int c : cand ) { P.color=c; make_full(); int gx,gy; find_grid(F[0],gx,gy); ObsPlane B; shift(F[0],gx,gy,B); e.push_back({lattice(B,Geom::get(8,8),sigma_of(0)),c}); log("colour %s: luma evidence %.3f\n",col_name[c],e.back().first); }
     std::stable_sort(e.begin(),e.end(),[]( auto& a, auto& b ) { return a.first>b.first*1.05; });
@@ -605,15 +677,15 @@ struct Analyzer {
   }
   void set_colour( int c, bool grid ) {
     ox=oy=0; P.nc=nc; P.hs=P.vs=1; P.ups=UPS_REPL; P.W=W0; P.H=H0; P.color=c; make_full(); if( !grid ) return;
-    int gx,gy; find_grid(F[0],gx,gy); ox=(8-gx)&7; oy=(8-gy)&7; if( ox|oy ) make_full(); P.W=ox+W0; P.H=oy+H0;
+    int gx,gy; find_grid(F[0],gx,gy); ox=(8-gx)&7; oy=(8-gy)&7; P.W=ox+W0; P.H=oy+H0; if( ox|oy ) make_full();
   }
   // everything else, with colour, position and chroma layout given
   void solve_layout( int color, int x, int y, int hs, int vs, int ups ) {
     P.nc=nc; P.color=color; P.hs=hs; P.vs=vs; P.ups=ups; ox=x; oy=y; P.W=ox+W0; P.H=oy+H0; for( Coefs& k : K ) k=Coefs();
     make_full(); find_quant();
-    P.idct = P.color==COL_THOR ? IDCT_THOR : want_idct>=0 ? want_idct : hint_idct>=0 ? hint_idct : fast ? IDCT_FAST : IDCT_SLOW;
-    if( want_idct<0 && P.color!=COL_THOR ) {   // the right tables need about the right flavour too
-      double be=-1; int b=P.idct; for( int id : {P.idct,int(IDCT_SLOW),int(IDCT_FLTC),int(IDCT_THOR),int(IDCT_STB),int(IDCT_FAST),int(IDCT_FAST9),int(IDCT_FLT6)} ) { if( id==IDCT_THOR && P.color>COL_RGB ) continue;
+    P.idct = color_idct(P.color)>=0 ? color_idct(P.color) : want_idct>=0 ? want_idct : hint_idct>=0 ? hint_idct : P.color>=COL_FFS ? IDCT_FF : fast ? IDCT_FAST : IDCT_SLOW;
+    if( want_idct<0 && color_idct(P.color)<0 ) {   // the right tables need about the right flavour too
+      double be=-1; int b=P.idct; for( int id : {P.idct,int(IDCT_SLOW),int(IDCT_FLTC),int(IDCT_THOR),int(IDCT_STB),int(IDCT_FAST),int(IDCT_FAST9),int(IDCT_FLT6),int(IDCT_FF)} ) { if( id==IDCT_THOR && P.color>COL_RGB ) continue;
         P.idct=id; double e=solvable(0,64); if( e>be ) be=e, b=id; if( be>0.6 ) break; }
       P.idct=b; }
     check_quant(0,1);

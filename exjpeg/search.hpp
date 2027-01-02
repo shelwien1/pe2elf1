@@ -19,6 +19,7 @@ class Search {
   Found attempt( const Hyp& h, bool full, int eff, bool size, const Analyzer* hint=nullptr ) const {
     Found f; int ox=h.ox, oy=h.oy; if( !full && wx ) ox=(wx+h.ox)&31; if( !full && wy ) oy=(wy+h.oy)&31;
     f.a.reset(full?new Analyzer(W,H,nc,px):new Analyzer(ww,wh,nc,win.data())); Analyzer& A=*f.a; A.effort=eff; A.member=D.member; A.want_idct=h.idct; if( hint ) { A.hint_idct=hint->P.idct; for( int i=0; i<2; i++ ) A.hint_ones[i]=hint->quality[i]==100; } for( int i=0; i<2; i++ ) A.want_ones[i]=h.ones[i];
+    if( !full && !whole ) A.P.px=h.ox+wx-ox, A.P.py=h.oy+wy-oy, A.P.pw=h.ox+W, A.P.ph=h.oy+H;
     A.solve_layout(h.color,ox,oy,h.hs,h.vs,h.ups); f.err=wrong(A,full||whole?0:16); if( size ) f.cost=bytes(A); return f;
   }
   // share of wrong samples, without a border of m pixels: interpolation can't see past the edges of the window
@@ -54,6 +55,9 @@ public:
         if( best.err<0.01 || nc==1 || c==COL_RGB ) break; }
       if( best.err<0.1 ) break;
     }
+    // ffmpeg's colour conversions can give (almost) the same results
+    if( nc==3 && bh.color>COL_RGB && best.a->P.idct==IDCT_FF ) { int n=0;
+      for( int c : D.similar ) if( c!=bh.color && c>=COL_FFS && c<=COL_FFC && n++<2 ) { Hyp h=bh; h.color=c; attempt_("colour",h); } }
     if( best.err>=good/4 && effort>0 ) {   // other IDCT flavours and tables
       std::vector<int> ids=best.a->idcts; int cur=best.a->P.idct, n=0;
       for( int id : ids ) if( id!=cur && n++<effort+1 ) { Hyp h=bh; h.idct=id; attempt_("idct",h); }

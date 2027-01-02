@@ -11,9 +11,9 @@ int main( int ac, char** av ) { try {
   for( int id=0; id<IDCT_N; id++ ) for( int u=0; u<UPS_N; u++ ) for( int c=0; c<COL_N; c++ ) {
     if( (P.nc==1)!=(c==COL_GRAY) ) continue; if( P.nc==3 && J.adobe_rgb!=(c==COL_RGB) ) continue;
     if( (id==IDCT_THOR)!=(u==UPS_THOR||P.hs*P.vs==1) && (id==IDCT_THOR||u==UPS_THOR) ) continue;
-    if( c>COL_RGB && (id==IDCT_THOR)!=(c==COL_THOR) ) continue;
     if( P.hs*P.vs==1 && u ) continue;
-    P.idct=id; P.ups=u; P.color=c; predict(P,J.K,o);
+    if( c>COL_RGB && (id==IDCT_FF)!=(c>=COL_FFS) ) continue;
+    P.idct=id; P.ups=u; P.color=c; if( !valid_model(P) ) continue; predict(P,J.K,o);
     size_t d=0; for( size_t i=0; i<N; i++ ) { int a=P.nc==nc?o[i]:o[i/3]; d+=a!=r[p+i]; }
     std::string nm=std::string(idct_name[id])+"/"+(P.hs*P.vs>1?ups_name[u]:"444")+"/"+col_name[c];
     if( !d ) exact+=" "+nm; if( d<best ) best=d,bn=nm;

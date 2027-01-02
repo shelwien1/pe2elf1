@@ -1,21 +1,27 @@
 // exjpeg - bit-exact models of the lossy half of common JPEG decoders:
 // dequantization + IDCT, chroma upsampling, colour conversion.
 // The arithmetic (constants, rounding) reproduces IJG libjpeg 6b/9, libjpeg-turbo,
-// thorfdbg/libjpeg and stb_image. Nothing here may depend on FP contraction,
+// thorfdbg/libjpeg, stb_image and ffmpeg (mjpeg + swscale). Nothing here may depend on FP contraction,
 // since the unpacker has to reproduce the packer's prediction exactly.
 #pragma once
 #include "common.hpp"
 
-enum { IDCT_SLOW, IDCT_FAST, IDCT_FAST9, IDCT_FLTC, IDCT_FLTS, IDCT_FLT6, IDCT_FLT9, IDCT_STB, IDCT_THOR, IDCT_N };
-enum { UPS_REPL, UPS_IJG, UPS_DCT, UPS_STB, UPS_THOR, UPS_N };
-enum { COL_GRAY, COL_RGB, COL_YCC6, COL_YCC9, COL_STB, COL_THOR, COL_N };
+enum { IDCT_SLOW, IDCT_FAST, IDCT_FAST9, IDCT_FLTC, IDCT_FLTS, IDCT_FLT6, IDCT_FLT9, IDCT_STB, IDCT_THOR, IDCT_FF, IDCT_N };
+// SWF: swscale's bicubic filter in both directions, SWH: the same, but for pairs of pixels
+enum { UPS_REPL, UPS_IJG, UPS_DCT, UPS_STB, UPS_THOR, UPS_SWF, UPS_SWH, UPS_N };
+// FF*: swscale: S = x86 SIMD, F = full chroma resolution, C = tables; X = F after UPS_SWF, H = S after UPS_SWH
+enum { COL_GRAY, COL_RGB, COL_YCC6, COL_YCC9, COL_STB, COL_THOR, COL_FFS, COL_FFF, COL_FFC, COL_FFX, COL_FFH, COL_N };
 
-static const char* const idct_name[IDCT_N] = { "islow","ifast","ifast9","float","float-sse","float-6b","float-ijg9","stb","thor" };
-static const char* const ups_name [UPS_N]  = { "replicate","fancy","dct-scaled","stb","thor" };
-static const char* const col_name [COL_N]  = { "gray","rgb","ycc","ycc-ijg9","ycc-stb","ycc-thor" };
+static const char* const idct_name[IDCT_N] = { "islow","ifast","ifast9","float","float-sse","float-6b","float-ijg9","stb","thor","ffmpeg" };
+static const char* const ups_name [UPS_N]  = { "replicate","fancy","dct-scaled","stb","thor","bicubic","bicubic-half" };
+static const char* const col_name [COL_N]  = { "gray","rgb","ycc","ycc-ijg9","ycc-stb","ycc-thor","ycc-sws-simd","ycc-sws-full","ycc-sws-c","ycc-sws-bicubic","ycc-sws-half" };
 
 // samples of IDCT_THOR keep 4 fractional bits up to the final colour conversion
 inline int idct_frac( int idct ) { return idct==IDCT_THOR ? 4 : 0; }
+// fractional bits of the upsampled chroma
+inline int chroma_frac( int color ) { return color==COL_THOR ? 4 : color==COL_FFX ? 9 : color==COL_FFH ? 3 : 0; }
+// colour models which come with one specific IDCT; -1 = any
+inline int color_idct( int color ) { return color==COL_THOR ? int(IDCT_THOR) : color==COL_FFX || color==COL_FFH ? int(IDCT_FF) : -1; }
 
 struct Params {
   int W,H;               // JPEG image size
@@ -23,6 +29,11 @@ struct Params {
   int hs,vs;             // chroma subsampling, 1/2/4
   int idct,ups,color;
   u16 q[3][64];          // quant tables, natural (row-major) order
+  int px,py,pw,ph;       // place inside of a larger image (pw=0: none), for filters which depend on the absolute position
+  int fw() const { return pw ? pw : W; }
+  int fh() const { return ph ? ph : H; }
+  // swscale's generic scaler (not used for 4:2:x with even height) leaves the last 2 lines to its C code
+  bool tail( int y ) const { return (color==COL_FFH || (color==COL_FFS && (fh()&1))) && y+py>=fh()-2; }
   int cw( int c ) const { return c ? cdiv(W,hs) : W; }        // component size in samples
   int ch( int c ) const { return c ? cdiv(H,vs) : H; }
   int mcux() const { return cdiv(W,8*(nc>1?hs:1)); }
@@ -125,6 +136,15 @@ inline void aan8f( const float* s, int d, float* o, int od, float bias ) {
   o[0]=e0+a7; o[7*od]=e0-a7; o[1*od]=e1+a6; o[6*od]=e1-a6; o[2*od]=e2+a5; o[5*od]=e2-a5; o[3*od]=e3+a4; o[4*od]=e3-a4;
 }
 
+// ffmpeg's "simple" IDCT, one dimension; 14-bit constants, the one for 1.0 is off by one
+inline void ffs8( const int* s, int d, int* o, int bias ) {
+  const int W1=22725,W2=21407,W3=19266,W4=16383,W5=12873,W6=8867,W7=4520;
+  int s1=s[d],s2=s[2*d],s3=s[3*d],s5=s[5*d],s6=s[6*d],s7=s[7*d], p=W4*s[0]+bias, q=W4*s[4*d];
+  int a0=p+q+W2*s2+W6*s6, a1=p-q+W6*s2-W2*s6, a2=p-q-W6*s2+W2*s6, a3=p+q-W2*s2-W6*s6;
+  int b0=W1*s1+W3*s3+W5*s5+W7*s7, b1=W3*s1-W7*s3-W1*s5-W5*s7, b2=W5*s1-W1*s3+W7*s5+W3*s7, b3=W7*s1-W5*s3+W3*s5-W1*s7;
+  o[0]=a0+b0; o[7]=a0-b0; o[1]=a1+b1; o[6]=a1-b1; o[2]=a2+b2; o[5]=a2-b2; o[3]=a3+b3; o[4]=a3-b3;
+}
+
 // quantizer step as seen by the transform: the integer AAN variants round the scaled step to 1/4
 inline float eff_step( bool fast, int q, int k ) { if( !fast ) return float(q); int m=(q*aan14[k]+(1<<11))>>12; return m ? float(m)*4096.0f/float(aan14[k]) : 1e6f; }
 inline bool is_fast( int idct ) { return idct==IDCT_FAST || idct==IDCT_FAST9; }
@@ -178,6 +198,14 @@ template<class T> void idct_block( const DQ& D, const s16* c, T* o, int bw=8, in
     for( int y=0; y<8; y++ ) { llm8(x+y*8,1,t,llm9,1<<8); for( int i=0; i<8; i++ ) w[y*8+i]=t[i]>>9; }
     for( int u=0; u<8; u++ ) { llm8(w+u,8,t,llm9,1<<11); for( int y=0; y<8; y++ ) fint(o[y*8+u],t[y]); }
   } break;
+  case IDCT_FF: {   // rows first; rows with nothing but DC are scaled exactly
+    for( int i=0; i<64; i++ ) x[i]=c[i]*D.mi[i];
+    x[0]+=128<<3;
+    for( int y=0; y<8; y++ ) { const int* a=x+y*8; 
+      if( !(a[1]|a[2]|a[3]|a[4]|a[5]|a[6]|a[7]) ) { for( int i=0; i<8; i++ ) w[y*8+i]=a[0]*8; continue; }
+      ffs8(a,1,t,1<<10); for( int i=0; i<8; i++ ) w[y*8+i]=t[i]>>11; }
+    for( int u=0; u<8; u++ ) { ffs8(w+u,8,t,16383*32); for( int y=0; y<8; y++ ) fin(o[y*8+u],t[y],20); }
+  } break;
   case IDCT_FAST: case IDCT_FAST9: {
     bool v9 = D.idct==IDCT_FAST9;
     for( int i=0; i<64; i++ ) x[i]=c[i]*D.mi[i];
@@ -222,8 +250,60 @@ inline void ups_kernel( int ups, bool horz, int s, int x, int n, int& a, int& b,
 // can this upsampler differ from plain replication for the given geometry?
 inline bool ups_interpolates( int ups, int hs, int vs ) {
   if( hs*vs==1 || ups==UPS_REPL ) return false;
-  if( ups==UPS_THOR ) return true;
+  if( ups==UPS_THOR || ups==UPS_SWF || ups==UPS_SWH ) return true;
   return hs<=2 && vs<=2;
+}
+
+// Filter of swscale's generic scaler (bicubic, C=0.6) for enlarging src to dst samples.
+// one = sum of the coefficients; rounding errors are carried over to the next coefficient
+struct Taps { int pos,n; int c[8]; };
+inline std::vector<Taps> sws_filter( int src, int dst, int align, int one ) {
+  typedef long long L; std::vector<Taps> R(dst); const L inc=((L(src)<<16)+(dst>>1))/dst, fone=1LL<<54, lim=L(0.002*double(fone));
+  if( llabs(inc-65536)<10 ) { for( int i=0; i<dst; i++ ) R[i]={i,1,{one}}; return R; }
+  const int n=std::max(1,std::min(5,src-2)); std::vector<std::array<L,16>> f(dst); L x=inc-65536;
+  for( int i=0; i<dst; i++, x+=2*inc ) { L k=(x-(n-2)*65536)/131072; R[i].pos=int(k); f[i].fill(0);
+    for( int j=0; j<n; j++, k++ ) { L d=llabs(k*131072-x)<<13, d2=(d*d)>>30, d3=(d2*d)>>30, C=10066329, I=1<<24; 
+      f[i][j] = d<(1LL<<30) ? (12*I-6*C)*d3+(6*C-18*I)*d2+6*I*(1LL<<30) : d<(1LL<<31) ? -6*C*d3+30*C*d2-48*C*d+24*C*(1LL<<30) : 0; } }
+  int m=0;   // drop negligible coefficients, first on the left (keeping the positions monotonic), then on the right
+  for( int i=dst-1; i>=0; i-- ) { auto& a=f[i]; L s=0;
+    for( int j=0; j<n; j++ ) { s+=llabs(a[0]); if( s>lim || (i<dst-1 && R[i].pos>=R[i+1].pos) ) break; for( int k=1; k<n; k++ ) a[k-1]=a[k]; a[n-1]=0; R[i].pos++; }
+    int k=n; s=0; for( int j=n-1; j>0; j-- ) { s+=llabs(a[j]); if( s>lim ) break; k--; }
+    m=std::max(m,k); }
+  if( m==1 && align==2 ) align=1;
+  m=(m+align-1)/align*align;
+  for( int i=0; i<dst; i++ ) { auto& a=f[i]; int& p=R[i].pos; R[i].n=m;
+    if( p<0 ) { for( int j=1; j<m; j++ ) { int l=std::max(j+p,0); L v=a[j]; a[l]+=v; a[j]-=v; } p=0; }
+    if( p+m>src ) { int sh=p+std::min(m-src,0); L acc=0; for( int j=m-1; j>=0; j-- ) if( p+j>=src ) acc+=a[j], a[j]=0;
+      for( int j=m-1; j>=0; j-- ) a[j] = j<sh ? 0 : a[j-sh];
+      p-=sh; a[src-1-p]+=acc; }
+    L sum=0, e=0; for( int j=0; j<m; j++ ) sum+=a[j]; sum=(sum+one/2)/one; if( !sum ) sum=1;
+    for( int j=0; j<m; j++ ) { L v=a[j]+e, c=(v>=0 ? v+(sum>>1) : v-(sum>>1))/sum; R[i].c[j]=int(c); e=v-c*sum; } }
+  return R;
+}
+// UPS_SWF and UPS_SWH: filters for the given image, one output sample
+struct SwsUp {
+  std::vector<Taps> h,v; int cx,cy,px,py,cw,ch,half,mode,end;   // mode: fractional bits, 0 = rounded to integer
+  explicit SwsUp( const Params& P ) { const int W=P.fw(), H=P.fh(); half=P.ups==UPS_SWH; if( half && P.hs<2 ) fail("unsupported chroma layout");
+    h=sws_filter(cdiv(W,P.hs),half?cdiv(W,2):W,4,1<<14); v=sws_filter(cdiv(H,P.vs),H,2,1<<12);
+    px=P.px; py=P.py; cx=px/P.hs; cy=py/P.vs; cw=P.cw(1); ch=P.ch(1); mode=half?(P.color==COL_FFH?3:0):9; end=H-2; }
+  const Taps& tx( int x ) const { return h[half?(x+px)>>1:x+px]; }
+  const Taps& ty( int y ) const { return v[y+py]; }
+  int sx( int i ) const { return iclamp(i-cx,0,cw-1); }   // (only windows need the clamping)
+  int sy( int i ) const { return iclamp(i-cy,0,ch-1); }
+  int hor( const int* s, const Taps& t ) const { int a=0; for( int j=0; j<t.n; j++ ) a+=t.c[j]*s[sx(t.pos+j)]; return std::min(a>>7,32767); }
+  template<class F> int ver( const Taps& t, int y, F&& f ) const {   // f(j) = row j of the filter
+    if( mode==3 && y+py<end ) { if( t.n==1 ) return f(0)>>4; int a=4; for( int j=0; j<t.n; j++ ) a+=(t.c[j]*f(j))>>16; return a; }
+    int a = mode==9 ? 1<<9 : 1<<18; for( int j=0; j<t.n; j++ ) a+=t.c[j]*f(j);
+    return mode==9 ? a>>10 : iclamp(a>>19,0,255)<<mode; }
+  int at( const Plane& C, int x, int y ) const { const Taps &a=tx(x), &b=ty(y); return ver(b,y,[&]( int j ) { return hor(C.row(sy(b.pos+j)),a); }); }
+};
+
+// combinations which don't exist or are not implemented
+inline bool valid_model( const Params& P ) {
+  const int c=P.color, id=color_idct(c); const bool sub=P.nc>1 && P.hs*P.vs>1;
+  if( id>=0 ? P.idct!=id : P.idct==IDCT_THOR && c>COL_RGB ) return false;
+  if( (P.ups==UPS_SWF)!=(c==COL_FFX) || (c==COL_FFH && P.ups!=UPS_SWH) || (P.ups==UPS_SWH && c!=COL_FFH && c!=COL_FFC) ) return false;
+  return !(P.ups==UPS_SWF && !sub) && !(P.ups==UPS_SWH && P.hs<2) && !(P.ups==UPS_THOR && P.idct!=IDCT_THOR);
 }
 
 // one output sample of the integer interpolating upsamplers (UPS_IJG, UPS_STB with hs,vs<=2)
@@ -245,6 +325,12 @@ inline void upsample( const Params& P, const Plane& C, int cw, int ch, Plane& U 
   if( ups==UPS_REPL || ups==UPS_DCT ) {
     int rh=P.rh(), rv=P.rv();
     for( int y=0; y<H; y++ ) { const int* s=C.row(y/rv); int* d=U.row(y); for( int x=0; x<W; x++ ) d[x]=s[x/rh]; }
+    return;
+  }
+  if( ups==UPS_SWF || ups==UPS_SWH ) {
+    const SwsUp S(P); const int st=S.half?2:1; Plane T; T.init(W,ch);
+    parfor( ch, [&]( int y ) { const int* s=C.row(y); int* d=T.row(y); for( int x=0; x<W; x++ ) d[x] = st==2 && ((x+P.px)&1) && x ? d[x-1] : S.hor(s,S.tx(x)); } );
+    parfor( H, [&]( int y ) { const Taps& t=S.ty(y); const int* r[8]; for( int j=0; j<t.n; j++ ) r[j]=T.row(S.sy(t.pos+j)); int* d=U.row(y); for( int x=0; x<W; x++ ) d[x]=S.ver(t,y,[&]( int j ) { return r[j][x]; }); } );
     return;
   }
   auto X=[cw]( int x ) { return iclamp(x,0,cw-1); };
@@ -293,20 +379,26 @@ inline void upsample( const Params& P, const Plane& C, int cw, int ch, Plane& U 
 struct ColorTab { int rr[256],bb[256],gr[256],gb[256]; };
 inline const ColorTab& color_tab( int color ) {
   static const std::vector<ColorTab> T = []{
-    std::vector<ColorTab> t(3);
+    std::vector<ColorTab> t(6);
     for( int i=0; i<256; i++ ) { int x=i-128;
       for( int k=0; k<2; k++ ) { t[k].rr[i]=(91881*x+32768)>>16; t[k].bb[i]=(116130*x+32768)>>16; t[k].gr[i]=-46802*x; t[k].gb[i]=(k?-22553:-22554)*x+32768; }
       t[2].rr[i]=x*(5743<<8); t[2].bb[i]=x*(7258<<8); t[2].gr[i]=x*-(2925<<8); t[2].gb[i]=int(u32(x*-(1410<<8))&0xffff0000u);
+      // swscale: 13-bit constants; products truncated one by one, or exact sums, or tables indexed with a truncated offset
+      t[3].rr[i]=(x*8*11485)>>16; t[3].bb[i]=(x*8*14516)>>16; t[3].gr[i]=((x*8*-5850)>>16)*65536; t[3].gb[i]=((x*8*-2819)>>16)*65536;
+      t[4].rr[i]=(x*8*11485+32768)>>16; t[4].bb[i]=(x*8*14516+32768)>>16; t[4].gr[i]=x*8*-5850; t[4].gb[i]=x*8*-2819+32768;
+      auto tab=[i]( int k ) { return ((i*k)>>16)-(k>>9); };
+      t[5].rr[i]=tab(91880); t[5].bb[i]=tab(116129); t[5].gr[i]=tab(-46801)*65536; t[5].gb[i]=tab(-22553)*65536;
     }
     return t; }();
-  return T[color==COL_YCC6?0:color==COL_YCC9?1:2];
+  return T[color==COL_YCC6?0:color==COL_YCC9?1:color==COL_STB?2:3+color-COL_FFS];
 }
 
-// unclamped RGB
+// unclamped RGB; (wraps around like the original for extreme values of COL_FFX)
 inline void ycc2rgb( int color, const ColorTab& T, int y, int cb, int cr, int* o ) {
-  if( color==COL_THOR ) {
-    cb-=128<<4; cr-=128<<4; y=y*8192+65536;
-    o[0]=(y+cr*11485)>>17; o[1]=(y-cb*2819-cr*5850)>>17; o[2]=(y+cb*14516)>>17;
+  if( color==COL_THOR || color==COL_FFX ) {
+    const int f=color==COL_THOR?4:9; if( f==9 ) y*=512;
+    cb-=128<<f; cr-=128<<f; y=y*8192+(1<<(12+f)); f==4 ? (o[0]=(y+cr*11485)>>17, o[1]=(y-cb*2819-cr*5850)>>17, o[2]=(y+cb*14516)>>17) : (o[0]=(y+cr*11485)>>22, o[1]=(y-cb*2819-cr*5850)>>22, o[2]=(y+cb*14516)>>22);
+  } else if( color==COL_FFH ) { cb-=128<<3; cr-=128<<3; o[0]=y+((cr*11485)>>16); o[1]=y+((cb*-2819)>>16)+((cr*-5850)>>16); o[2]=y+((cb*14516)>>16);
   } else if( color==COL_STB ) {
     y=(y<<20)+(1<<19);
     o[0]=(y+T.rr[cr])>>20; o[1]=(y+T.gr[cr]+T.gb[cb])>>20; o[2]=(y+T.bb[cb])>>20;
@@ -333,12 +425,13 @@ inline void decode_plane( const Params& P, int c, const Coefs& K, Plane& C ) {
 inline void render( const Params& P, const Plane* U, std::vector<byte>& rgb ) {
   rgb.resize(size_t(P.W)*P.H*P.nc);
   int fb=idct_frac(P.idct), rb=fb?8:0;
-  const ColorTab* T = P.color>=COL_YCC6 && P.color<COL_THOR ? &color_tab(P.color) : nullptr;
+  const ColorTab* T = P.color>=COL_YCC6 && !chroma_frac(P.color) ? &color_tab(P.color) : nullptr;
   parfor( P.H, [&]( int y ) {
     byte* d=&rgb[size_t(y)*P.W*P.nc];
     if( P.color<=COL_RGB ) { for( int c=0; c<P.nc; c++ ) { const int* s=U[c].row(y); for( int x=0; x<P.W; x++ ) d[x*P.nc+c]=iclamp((s[x]+rb)>>fb,0,255); } return; }
     const int *a=U[0].row(y), *b=U[1].row(y), *r=U[2].row(y);
     static const ColorTab dummy{};
+    if( P.tail(y) ) { const ColorTab& C=color_tab(COL_FFC); const int f=chroma_frac(P.color); for( int x=0; x<P.W; x++, d+=3 ) { int o[3]; ycc2rgb(COL_FFC,C,a[x],b[x]>>f,r[x]>>f,o); for( int c=0; c<3; c++ ) d[c]=iclamp(o[c],0,255); } return; }
     for( int x=0; x<P.W; x++, d+=3 ) { int o[3]; ycc2rgb(P.color,T?*T:dummy,a[x],b[x],r[x],o); for( int c=0; c<3; c++ ) d[c]=iclamp(o[c],0,255); }
   } );
 }

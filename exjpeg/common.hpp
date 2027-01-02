@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cmath>
 #include <cstdarg>
+#include <array>
 #include <vector>
 #include <string>
 #include <algorithm>
