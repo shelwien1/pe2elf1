@@ -419,16 +419,20 @@ struct Tables {
 
 // The parameters of a scan from its SOS segment.
 static uint read_sos( Frame& F, const Tables& T, const byte* s, uint l, Scan& S ) {
-  uint i,j,n=0;
+  uint i,j,k,n=0;
   bzero( S );
   if( !F.f_ok || (l<1) || (s[0]<1) || (s[0]>4) || (l!=s[0]*2+4u) ) return 0;
   F.f_ycck = (F.nc==4) && (T.adobe>1);
   S.nc = s[0]; S.ri = T.ri; S.pad = 1; S.eobmax = 14; S.stop = ~0u;
   for( i=0; i<S.nc; i++ ) {
-    for( j=0; j<F.nc; j++ ) if( F.c[j].id==s[1+i*2] ) break;
+    // (one that the scan has already is not meant again, if there is another with the id)
+    for( j=0; j<F.nc; j++ ) {
+      if( F.c[j].id!=s[1+i*2] ) continue;
+      for( k=0; (k<i) && (S.c[k]!=j); k++ ) {}
+      if( k==i ) break;
+    }
     if( j==F.nc ) return 0;
     S.c[i] = j; S.td[i] = s[2+i*2]>>4; S.ta[i] = s[2+i*2]&15;
-    for( j=0; j<i; j++ ) if( S.c[j]==S.c[i] ) return 0;
     if( (F.f_arith==0) && ((S.td[i]>3) || (S.ta[i]>3)) ) return 0;
     n += F.c[S.c[i]].h*F.c[S.c[i]].v;
   }

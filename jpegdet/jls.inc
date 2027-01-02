@@ -161,7 +161,7 @@ uint jl_load( void ) {
           if( b2==uint(-1) ) { e_eof=1; return 0; }
           e_bytes++;
         }
-        if( b2==0 ) { e_eof=1; return 0; }
+        if( b2==0 ) return 0;                // FF FF 00 is neither data nor a marker
         e_marker = b2;
         return 0;
       }

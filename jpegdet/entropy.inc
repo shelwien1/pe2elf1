@@ -64,8 +64,9 @@ uint e_eof;
 uint e_short;              // ran out of data inside the segment
 uint e_badcode;            // the data held something no encoder writes: a code no
                            // table defines, or a run past the end of its band
-uint e_pad;                // consecutive MCUs decoded from padding, not data
-enum { E_PAD_LIMIT = 1<<20 };
+uint e_pad;                // MCUs in a row that an arithmetic scan has past its data
+uint e_pads;               // and all of them in the image
+enum { E_PAD_LIMIT = 1<<22, E_PADS_LIMIT = 1<<26 };
 uint e_bytes;              // entropy bytes consumed, for reporting
 
 void bits_init( void ) { e_buf=0; e_bits=0; e_marker=0; e_eof=0; e_short=0; }
@@ -95,8 +96,8 @@ uint fill_bit_buffer( int nbits ) {
     }
   }
   if( (e_marker || e_eof) && (nbits > e_bits) ) {
-    // libjpeg pads with zeroes and carries on so the rest of the scan still
-    // walks; pjpg records it so the scan can be reported as short.
+    // libjpeg pads with zeroes, which finishes the MCU, and leaves those after
+    // it alone.
     e_short = 1;
     e_buf <<= (32-7) - e_bits;
     e_bits = 32-7;
@@ -244,12 +245,14 @@ void nz_free( void ) {
 enum { NZ_MAX_BYTES = 1u<<28 };     // 256 MB ceiling for the whole image
 
 uint nz_alloc( void ) {
-  uint c; qword need;
+  uint c,nc; qword need;
   nz_free();
   need = 0;
-  for( c=0; c<uint(num_components); c++ ) need += qword(comp_info[c].blocks_total)*8;
+  nc = uint(num_components);
+  if( nc>uint(DIM(nzmap)) ) nc = DIM(nzmap);    // no progressive frame has more (pa_SOF)
+  for( c=0; c<nc; c++ ) need += qword(comp_info[c].blocks_total)*8;
   if( (need==0) || (need>NZ_MAX_BYTES) ) return 0;
-  for( c=0; c<uint(num_components); c++ ) {
+  for( c=0; c<nc; c++ ) {
     nz_blocks[c] = comp_info[c].blocks_total;
     nzmap[c] = (qword*)calloc( nz_blocks[c]?nz_blocks[c]:1, 8 );
     if( nzmap[c]==0 ) { nz_free(); return 0; }
@@ -301,7 +304,11 @@ uint dec_mcu_seq( void ) {
     for( k=1; k<64; k++ ) {
       s = huff_decode( *ac_cur[blkn] );
       r = s>>4; s &= 15;
-      if( s ) { k += r; (void)CFV(get_bits(s)); if( k>63 ) e_badcode = 1; CF( cf_add( k, HUFF_EXTEND(cf_v,s) ); ) }
+      if( s ) {
+        k += r; (void)CFV(get_bits(s));
+        if( k>63 ) { e_badcode = 1; k = 63; }             // where libjpeg puts it
+        CF( cf_add( k, HUFF_EXTEND(cf_v,s) ); )
+      }
       else { if( r!=15 ) break; k += 15; }
     }
     e_blocks++;
@@ -337,7 +344,7 @@ uint dec_mcu_dc_first( void ) {
     if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
     s = short( s+last_dc_val[ci] );                     // (as wide as libjpeg's coefficients)
     last_dc_val[ci] = s;
-    CF( cf_add( 0, s*(1<<Al) ); )
+    CF( cf_add( 0, short( s*(1<<Al) ) ); )
     e_blocks++;
   }
   return 1;
@@ -362,9 +369,9 @@ uint dec_mcu_ac_first( void ) {
     if( s ) {
       k += r;
       (void)CFV(get_bits(s));
-      if( k>int(Se) ) e_badcode = 1;
-      CF( cf_new( k, HUFF_EXTEND(cf_v,s)*(1<<Al) ); )
-      if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;   // now nonzero
+      if( k>int(Se) ) { e_badcode = 1; if( k>63 ) k = 63; }
+      CF( cf_new( k, short( HUFF_EXTEND(cf_v,s)*(1<<Al) ) ); )
+      nz_cur |= qword(1)<<k;                              // now nonzero
     } else {
       if( r==15 ) { k += 15; }
       else {
@@ -395,7 +402,7 @@ uint dec_mcu_ac_refine( void ) {
       if( s ) {
         (void)CFV(get_bits(1));         // sign of the newly nonzero coefficient
         CF( neg = !cf_v; )
-        s = 1;
+        if( s!=1 ) { e_badcode = 1; s = 1; }
       } else {
         if( r!=15 ) {
           EOBRUN = 1u<<r;
@@ -417,9 +424,11 @@ uint dec_mcu_ac_refine( void ) {
       }
       // libjpeg lands an overrun on jpeg_natural_order[64..79], all of which
       // are 63; under this relabelling that is coefficient 63.
-      if( s && (k>int(Se)) ) e_badcode = 1;
-      if( s ) nz_cur |= qword(1) << ((k>=0 && k<64) ? k : 63);
-      CF( if( s && (k<=int(Se)) ) cf_new( k, neg ? -(1<<Al) : 1<<Al ); )
+      if( s ) {
+        if( k>int(Se) ) { e_badcode = 1; if( k>63 ) k = 63; }
+        nz_cur |= qword(1)<<k;
+        CF( cf_new( k, neg ? -(1<<Al) : 1<<Al ); )
+      }
     }
   }
   if( EOBRUN>0 ) {
@@ -667,7 +676,7 @@ uint ar_decode_ac_val( uint tbl, byte* st, int k ) {
   st += 14;
   while( m >>= 1 ) if( arith_decode(st) ) v |= m;
   (void)v; (void)sign;
-  CF( cf_v = sign ? -(v+1) : v+1; )
+  CF( cf_v = short( sign ? -(v+1) : v+1 ); )
   return 1;
 }
 
@@ -702,7 +711,7 @@ uint ar_mcu_dc_first( void ) {
     ci = uint(MCU_membership[blkn]);
     tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
     if( !ar_decode_dc(ci,tbl) ) return 1;
-    CF( cf_block( blkn ); cf_add( 0, ar_last_dc[ci]*(1<<Al) ); )
+    CF( cf_block( blkn ); cf_add( 0, short( ar_last_dc[ci]*(1<<Al) ) ); )
     e_blocks++;
   }
   return 1;
@@ -734,7 +743,7 @@ uint ar_mcu_ac_first( void ) {
     }
     if( !ar_decode_ac_val(tbl,st,k) ) { nz_store(); e_blocks++; return 1; }
     if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;
-    CF( cf_new( k, cf_v*(1<<Al) ); )
+    CF( cf_new( k, short( cf_v*(1<<Al) ) ); )
   }
   nz_store(); e_blocks++;
   return 1;
@@ -832,9 +841,9 @@ uint e_resync;      // bytes next_marker_now() had to skip to find the marker
 uint next_marker_now( void ) {
   uint c;
   if( e_marker ) return e_marker;
-  while(1) {
+  while( e_eof==0 ) {
     c = get();
-    if( c==uint(-1) ) { e_eof=1; return 0; }
+    if( c==uint(-1) ) { e_eof=1; break; }
     e_bytes++;
     if( c!=0xFF ) { e_resync++; continue; }
     do {
@@ -846,6 +855,7 @@ uint next_marker_now( void ) {
     e_marker = c;
     return c;
   }
+  return 0;
 }
 
 // libjpeg's process_restart: drop the pad bits, consume the RSTn, reset the
@@ -853,6 +863,10 @@ uint next_marker_now( void ) {
 uint process_restart( void ) {
   uint i,m;
   e_bits = 0; e_buf = 0;
+  // Both of these start anew with the next interval.  The scan is not bad for it:
+  // that it goes on with the marker where it should says enough for a detector.
+  if( (e_short || ar_dead) && (n_rst_bad++==0) )
+    pjpg_warn( "entropy data ran out or went bad before a restart marker" );
   m = next_marker_now();
   if( (m==0) || ((m & 0xF8) != M_RST0) ) return 0;
   e_marker = 0;                          // consumed; entropy data resumes
@@ -874,10 +888,13 @@ uint n_scan_bad;       // scans that should have decoded and did not, whether
                        // e_scan_ok only describes the last scan, and a detector
                        // deciding whether a candidate really is a JPEG needs
                        // the whole image's verdict, not the final scan's.
+uint n_rst_bad;        // restart intervals whose data did not last, in all scans
 
 // libjpeg's scan-parameter validation (jdphuff.c start_pass_phuff_decoder and
-// jdhuff.c start_pass_huff_decoder).  These are exact rules, not heuristics: a
-// scan that breaks them cannot be decoded by any conforming decoder.
+// jdhuff.c start_pass_huff_decoder).  For a progressive scan these are exact rules,
+// not heuristics: one that breaks them cannot be decoded by any conforming decoder.
+// A sequential one has nothing to select, and there are baseline files with all
+// zeroes there, so to libjpeg that is no more than a warning.
 uint scan_params_valid( void ) {
   uint bad = 0;
   if( progressive_mode ) {
@@ -889,15 +906,8 @@ uint scan_params_valid( void ) {
     }
     if( Ah!=0 ) { if( Al != Ah-1 ) bad = 1; }   // refinement must be Al = Ah-1
     if( Al>13 ) bad = 1;
-  } else {
-    if( (Ss!=0) || (Se!=63) ) bad = 1;
-    if( (Ah!=0) || (Al!=0) ) bad = 1;
   }
-  if( bad ) {
-    pjpg_err( E_BADSOS, progressive_mode ? "invalid progressive scan parameters"
-                                         : "invalid sequential scan parameters" );
-    return 0;
-  }
+  if( bad ) { pjpg_err( E_BADSOS, "invalid progressive scan parameters" ); return 0; }
   return 1;
 }
 
@@ -926,7 +936,6 @@ uint scan_decodable( void ) {
   } else {
     if( !scan_params_valid() ) return 0;
     if( (data_precision!=8) && (data_precision!=12) ) return 0;
-    if( Se>63 ) return 0;
   }
   for( i=0; i<uint(comps_in_scan); i++ ) {
     if( cur_comp_info[i]==0 ) return 0;          // header never resolved it
@@ -1097,6 +1106,14 @@ uint decode_scan( void ) {
         restarts_to_go--;
       }
 
+      // The data is at its end, or cannot be followed any more: what is left of the
+      // interval is not decoded, and its coefficients are what they were.  This is
+      // what libjpeg does, and a refinement scan depends on it.
+      if( e_short || ar_dead ) {
+        if( restart_interval==0 ) goto done;
+        continue;
+      }
+
       nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
       CF( cf_mcu( row, col ); )
 
@@ -1113,31 +1130,17 @@ uint decode_scan( void ) {
       }
       e_mcus++;
       if( mcu_ok==0 ) { e_scan_ok=0; goto done; }
-      if( e_eof ) { e_scan_ok=0; goto done; }
 
-      // Once the entropy data has run out, every further MCU is decoded
-      // against the zero padding fill_bit_buffer() substitutes -- so it
-      // consumes no input, and the number of them is whatever the frame header
-      // claimed.  A 155-byte file declaring 65535x65535 buys 67 million, and
-      // since nothing is read, nothing yields: neither f_quit nor any limit the
-      // frontend keeps can interrupt it.  Chaining scan headers multiplies it,
-      // so 395 bytes cost 34 seconds and 13 KB would cost hours.
-      //
-      // libjpeg pads to the end of the frame too, and matching it is worth
-      // more than the microseconds saved by stopping the moment the data ends
-      // -- a progressive refinement scan reads the nonzero map the padded MCUs
-      // of the scan before it left behind.  So this is a ceiling, not a cut:
-      // high enough that no file whose declared size bears any relation to its
-      // data can reach it, low enough that one that does not costs a few
-      // milliseconds.  restarts_to_go is left alone; process_restart() clears
-      // e_short, so real data resuming at an RSTn resets the count with it.
-      //
       // An arithmetic coder past its last byte is not short of data: it reads
       // zeroes, and the encoder counted on that when it dropped them.  But it
-      // reads nothing either, so it needs the same ceiling.  Four times as high,
-      // because a blank image really does code a great many blocks in few bits.
-      if( e_short || (arith_code && e_marker) ) {
-        if( ++e_pad > (arith_code ? uint(E_PAD_LIMIT)*4 : uint(E_PAD_LIMIT)) ) { e_scan_ok=0; goto done; }
+      // consumes no input, and the number of MCUs is whatever the frame header
+      // claims: 67 million for 65535x65535, in a file of 155 bytes, times the
+      // number of scan headers in it.  Since nothing is read, nothing yields, and
+      // no limit the frontend keeps can interrupt it.  So there is a ceiling for
+      // the scan and one for the image, high because a blank image really does code
+      // a great many blocks in few bits.
+      if( arith_code && (e_marker || e_eof) ) {
+        if( (++e_pad>uint(E_PAD_LIMIT)) || (++e_pads>uint(E_PADS_LIMIT)) ) { e_scan_ok=0; goto done; }
       } else e_pad = 0;
     }
   }
@@ -1146,6 +1149,7 @@ done:
   if( e_short )  { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
   if( ar_dead )  { pjpg_warn( "bad arithmetic code in the scan" ); e_scan_ok = 0; }
   if( e_badcode ){ pjpg_warn( "bad Huffman code in the scan" ); e_scan_ok = 0; }
+  if( arith_code && e_eof ) e_scan_ok = 0;      // no telling if that was all of it
 
   n_scan_dec++;
   if( e_scan_ok==0 ) n_scan_bad++;

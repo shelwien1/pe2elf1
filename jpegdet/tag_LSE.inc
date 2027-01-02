@@ -2,8 +2,8 @@
 // JPEG-LS preset parameters (T.87 C.2.4.1).  An LSE of id 1 sets MAXVAL, T1,
 // T2, T3 and RESET for the scans after it, 0 meaning the default.  One of id 4
 // gives the frame's size where that is past 65535 and the frame header had to
-// say 0, each number in 2 to 4 bytes.  The other ids are mapping tables, which
-// say what the samples mean and not how they are coded, so they are skipped.
+// say 0, each number in 2 to 4 bytes.  Ids 2 and 3 are a mapping table, which says
+// what the samples mean and not how they are coded, so they are skipped.
 
 void pa_LSE( void ) { CORO_START;
 

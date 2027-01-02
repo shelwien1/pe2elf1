@@ -31,19 +31,25 @@ void pa_SOS( void ) { CORO_START;
 
   comps_in_scan = n;
 
-  for( i=0; i<n; i++ ) {
+  for( i=0; i<uint(comps_in_scan); i++ ) {
     cc = coro2_get();
 
     // Resolve the component id against the frame.  The old code let ci fall out
     // of the loop equal to num_components and then wrote comp_info[ci], a slot
     // outside the declared frame.
-    f_found = 0;
+    //
+    // There are files whose components all have the same id.  As with libjpeg, one
+    // that the scan has already is not meant again: it is the next with that id, and
+    // without one the header is wrong.
     for( ci=0; ci<uint(num_components); ci++ ) {
-      if( uint(comp_info[ci].component_id)==cc ) { cur_comp_info[i]=&comp_info[ci]; cs_cmp[i]=ci; f_found=1; break; }
+      if( uint(comp_info[ci].component_id)!=cc ) continue;
+      for( f_found=1,n=0; n<i; n++ ) if( cs_cmp[n]==ci ) f_found = 0;
+      if( f_found ) break;
     }
-    if( f_found==0 ) {
-      pjpg_err( E_BADSOS, "scan references a component the frame does not define" ); CORO_EXIT;
+    if( ci==uint(num_components) ) {
+      pjpg_err( E_BADSOS, "scan references a component the frame does not define, or one twice" ); CORO_EXIT;
     }
+    cur_comp_info[i] = &comp_info[ci]; cs_cmp[i] = ci;
 
     comp_info[ci].dc_tbl_no = coro2_getH();
     comp_info[ci].ac_tbl_no = coro2_getL();

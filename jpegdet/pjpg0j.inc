@@ -147,7 +147,6 @@ struct pjpg0 : cinfo {
     if( sof_prog ) return sof_diff ? "Differential progressive frame" : "Progressive frame";
     return sof_diff ? "Differential sequential frame" : "Sequential frame";
   }
-
 byte d[16];
 uint i;
 uint f_RGB;
@@ -435,6 +434,10 @@ state=&&m71;return; m71:   num_components = coro2_c;
     pjpg_warn( "DCT frame precision is neither 8 nor 12" );
     n_nonconf++;
   }
+  if( sof_prog && (num_components>4) ) {
+    pjpg_warn( "progressive frame with more than 4 components" );
+    n_nonconf++;
+  }
   max_h_samp_factor = 1; max_v_samp_factor = 1;
   for( i=0; i<uint(num_components); i++ ) {
     comp_info[i].component_index = i;
@@ -481,7 +484,6 @@ state=&&m78;return; m78:         tmp = coro2_c;
     }
     quant_tbl[n].f_undef = 0;
   }
-  if( l_tag>0 ) pjpg_warn( "trailing bytes after the last quantisation table" );
   coro_done: state=0;
 }
 uint dac_tc, dac_tb, dac_cs;
@@ -493,9 +495,9 @@ state=&&m79;return; m79:     dac_tc = (byte(coro2_hl=coro2_c)>>4);
 state=&&m80;return; m80:     dac_cs = coro2_c;
     pf( "Define Arithmetic Conditioning: class=%u table=%u Cs=%u\n", dac_tc, dac_tb, dac_cs );
     if( dac_tc>1 ) { pjpg_err( E_BADDAC, "conditioning table class > 1" ); goto coro_done; }
-    if( dac_tb>=4 ) { pjpg_err( E_BADDAC, "conditioning table index >= 4" ); goto coro_done; }
+    if( dac_tb>=4 ) pjpg_warn( "conditioning table index >= 4" );
     if( dac_tc==0 ) {
-      if( (dac_cs&15) > (dac_cs>>4) ) pjpg_warn( "DC conditioning L > U" );
+      if( (dac_cs&15) > (dac_cs>>4) ) { pjpg_warn( "DC conditioning L > U" ); n_nonconf++; }
       arith_dc_L[dac_tb] = dac_cs&15;
       arith_dc_U[dac_tb] = dac_cs>>4;
     } else {
@@ -521,15 +523,17 @@ state=&&m81;return; m81:   n = coro2_c;
   if( l_tag < 2*n+3 ) { pjpg_err( E_BADSOS, "scan header shorter than its component count" ); goto coro_done; }
   if( saw_SOF==0 ) { pjpg_err( E_BADSOS, "scan before any frame header" ); goto coro_done; }
   comps_in_scan = n;
-  for( i=0; i<n; i++ ) {
+  for( i=0; i<uint(comps_in_scan); i++ ) {
 state=&&m82;return; m82:     cc = coro2_c;
-    f_found = 0;
     for( ci=0; ci<uint(num_components); ci++ ) {
-      if( uint(comp_info[ci].component_id)==cc ) { cur_comp_info[i]=&comp_info[ci]; cs_cmp[i]=ci; f_found=1; break; }
+      if( uint(comp_info[ci].component_id)!=cc ) continue;
+      for( f_found=1,n=0; n<i; n++ ) if( cs_cmp[n]==ci ) f_found = 0;
+      if( f_found ) break;
     }
-    if( f_found==0 ) {
-      pjpg_err( E_BADSOS, "scan references a component the frame does not define" ); goto coro_done;
+    if( ci==uint(num_components) ) {
+      pjpg_err( E_BADSOS, "scan references a component the frame does not define, or one twice" ); goto coro_done;
     }
+    cur_comp_info[i] = &comp_info[ci]; cs_cmp[i] = ci;
 state=&&m83;return; m83:     comp_info[ci].dc_tbl_no = (byte(coro2_hl=coro2_c)>>4);
     comp_info[ci].ac_tbl_no = (byte(coro2_hl&0xF));
     pf( "  Component %d: dc=%02X ac=%02X\n", cc, comp_info[ci].dc_tbl_no, comp_info[ci].ac_tbl_no );
@@ -564,7 +568,6 @@ state=&&m86;return; m86:   Ah = (byte(coro2_hl=coro2_c)>>4);
   f_SOS=1;
   coro_done: state=0;
 }
-
 void pa_DRI( void ) { if_e1( state!=0 ) goto *state;
 
   if( l_tag<2 ) { pjpg_err( E_BADLEN, "DRI segment shorter than 2 bytes" ); goto coro_done; }
@@ -657,5 +660,4 @@ state=&&m105;return; m105: B=coro2_c;
   pf( "JPEG-LS preset parameters: MAXVAL=%u T1=%u T2=%u T3=%u RESET=%u\n", ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset );
   coro_done: state=0;
 }
-
 };

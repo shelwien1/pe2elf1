@@ -542,7 +542,7 @@ static const char* make_fp( FILE* f, FPP& F ) {
   }
 
   memset( &F, 0, sizeof(F) );
-  F.f_bad = P.n_scan_bad || !P.eoi_reached || P.fatal_for_decoding() || (P.n_scan_dec!=P.n_scan);
+  F.f_bad = P.n_scan_bad || P.n_rst_bad || !P.eoi_reached || P.fatal_for_decoding() || (P.n_scan_dec!=P.n_scan);
   if( !P.saw_SOF )                              why = "no image in it";
   else if( P.sof_hier || P.sof_diff || P.f_hier_seen ) why = "hierarchical, not supported";
   else if( !P.cf_on || (P.n_scan_dec==0) )      why = "no scan that can be decoded";

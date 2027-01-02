@@ -46,6 +46,12 @@ void pa_SOF( void ) { CORO_START;
     n_nonconf++;
   }
 
+  // And a progressive frame has at most 4 components.
+  if( sof_prog && (num_components>4) ) {
+    pjpg_warn( "progressive frame with more than 4 components" );
+    n_nonconf++;
+  }
+
   max_h_samp_factor = 1; max_v_samp_factor = 1;
 
   for( i=0; i<uint(num_components); i++ ) {

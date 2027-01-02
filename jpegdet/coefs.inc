@@ -237,7 +237,7 @@ void cf_diff( uint blkn, int d ) {
     default: p = (a+b)>>1; break;
     }
   }
-  *q = word( (p+d)<<Al );
+  *q = word( uint(p+d)<<Al );
 }
 
 // A line of a JPEG-LS scan's component i.

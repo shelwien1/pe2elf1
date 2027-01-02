@@ -195,6 +195,7 @@ struct pjpg : Coroutine, pjpg0 {
 
     tag_id=0; l_tag=0; pending=0; f_expect_marker=0;
     n_restart=0; n_scan=0; n_scan_dec=0; n_scan_bad=0; n_soi=0;
+    n_rst_bad=0; e_pads=0;
     e_scan_ok=1; jl_low=0;
     nz_free();
     coro2_init();
@@ -336,7 +337,7 @@ struct pjpg : Coroutine, pjpg0 {
       // Whatever the parser did not consume -- trailing bytes, or the whole
       // payload of a marker we do not parse -- is skipped in bulk.
       if( l_tag>0 ) {
-        if( exact_len_marker(this_tag) ) n_nonconf++;
+        if( exact_len_marker(this_tag) && !((this_tag==M_LSE) && ((lse_id==2) || (lse_id==3))) ) n_nonconf++;
         if( skip(l_tag)!=l_tag ) { l_tag=0; goto truncated; }
         l_tag = 0;
       }

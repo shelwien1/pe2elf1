@@ -36,7 +36,5 @@ void pa_DQT( void ) { CORO_START;
     quant_tbl[n].f_undef = 0;
   }
 
-  if( l_tag>0 ) pjpg_warn( "trailing bytes after the last quantisation table" );
-
   coro_done: CORO_END;
 }
