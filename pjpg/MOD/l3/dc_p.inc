@@ -7,84 +7,123 @@
     MOD/l3/<family>_h.inc. Edit this file and the .idx, not MOD/;
     ../../mk.sh regenerates both.
 
-    `_T0`-`_T7` or `_T15` are the counter tables, NT of them: the .idx's
-    x0 to x7, or to x15 (16 cells a row, one per decision slot), `_Z` the distance counters (by z, the distance's bucket
+    `_T0`-`_T15` are the sixteen counter tables (16 cells a row, one per
+    decision slot), `_Z` the distance counters (by z, the distance's bucket
     and the slot), `_G` the sign counters (by the sign prediction's bucket
     and the magnitude's closeness to the prediction).  The mixers, the final
     mixer and the APMs are jv_fam's own (jfam.inc).  */
 
 void H3_dc_make( const H_dc_v & D, jvx & X ) {
-  int x0, x1, x2, x3, x4, x5, x6, x7, m0, m1, m2, a0, a1, z;
+  int x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, m0, m1, m2, a0, a1, z;
   H_dc_VARS(H_LOCAL)
 
   x0 = 0;
-  x0 = x0*12 + H3_dc_x0_gla[__min(15,__max(0,(gla)-(1-1)))];
-  x0 = x0*3 + (((sra)>7+(1-1))+((sra)>8+(1-1)));
-  x0 = x0*3 + (((srl)>7+(1-1))+((srl)>8+(1-1)));
-  x0 = x0*2 + (((xlact)>0+(1-1)));
-  x0 = x0*2 + (((aal)>6+(1-1)));
-  x0 = x0*3 + (((d4)>15+(1-1))+((d4)>16+(1-1)));
-  x0 = x0*2 + (((nze)>0+(1-1)));
+  x0 = x0*8 + H3_dc_x0_spread[__min(15,__max(0,(spread)-(1-1)))];
+  x0 = x0*3 + (((conf)>11+(1-1))+((conf)>13+(1-1)));
+  x0 = x0*2 + (((act)>0+(1-1)));
 
   x1 = 0;
-  x1 = x1*10 + H3_dc_x1_gd2[__min(15,__max(0,(gd2)-(1-1)))];
-  x1 = x1*4 + H3_dc_x1_act[__min(15,__max(0,(act)-(1-1)))];
-  x1 = x1*5 + H3_dc_x1_spread[__min(15,__max(0,(spread)-(1-1)))];
-  x1 = x1*2 + (((d3)>15+(1-1)));
-  x1 = x1*2 + (((d2)>15+(1-1)));
-  x1 = x1*2 + (((d4)>16+(1-1)));
-  x1 = x1*3 + (((aal)>0+(1-1))+((aal)>3+(1-1)));
+  x1 = x1*8 + H3_dc_x1_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x1 = x1*2 + (((cls)>0+(1-1)));
 
   x2 = 0;
-  x2 = x2*12 + H3_dc_x2_d4[__min(31,__max(0,(d4)-(1-1)))];
-  x2 = x2*4 + H3_dc_x2_conf[__min(15,__max(0,(conf)-(1-1)))];
-  x2 = x2*2 + (((cls)>0+(1-1)));
-  x2 = x2*3 + (((nz)>0+(1-1))+((nz)>5+(1-1)));
-  x2 = x2*2 + (((act)>10+(1-1)));
-  x2 = x2*3 + (((xlact)>4+(1-1))+((xlact)>10+(1-1)));
+  x2 = x2*4 + H3_dc_x2_spread[__min(15,__max(0,(spread)-(1-1)))];
+  x2 = x2*2 + (((sur)>0+(1-1)));
+  x2 = x2*2 + (((aal)>1+(1-1)));
 
   x3 = 0;
-  x3 = x3*9 + H3_dc_x3_d2[__min(31,__max(0,(d2)-(1-1)))];
-  x3 = x3*9 + H3_dc_x3_d3[__min(31,__max(0,(d3)-(1-1)))];
-  x3 = x3*3 + (((d0)>11+(1-1))+((d0)>19+(1-1)));
-  x3 = x3*5 + H3_dc_x3_d1[__min(21,__max(0,(d1)-(1-1)))];
-  x3 = x3*2 + (((nz)>0+(1-1)));
+  x3 = x3*13 + H3_dc_x3_gla[__min(15,__max(0,(gla)-(1-1)))];
+  x3 = x3*3 + (((sra)>7+(1-1))+((sra)>8+(1-1)));
+  x3 = x3*3 + (((srl)>7+(1-1))+((srl)>8+(1-1)));
+  x3 = x3*2 + (((xlact)>0+(1-1)));
+  x3 = x3*2 + (((aal)>1+(1-1)));
+  x3 = x3*3 + (((d4)>15+(1-1))+((d4)>16+(1-1)));
+  x3 = x3*2 + (((nze)>0+(1-1)));
 
   x4 = 0;
-  x4 = x4*7 + H3_dc_x4_d0[__min(31,__max(0,(d0)-(1-1)))];
-  x4 = x4*9 + H3_dc_x4_d1[__min(31,__max(0,(d1)-(1-1)))];
-  x4 = x4*2 + (((act)>0+(1-1)));
-  x4 = x4*2 + (((aal)>0+(1-1)));
-  x4 = x4*5 + H3_dc_x4_d3[__min(20,__max(0,(d3)-(1-1)))];
-  x4 = x4*2 + (((xlact)>0+(1-1)));
+  x4 = x4*5 + H3_dc_x4_nz[__min(27,__max(0,(nz)-(1-1)))];
+  x4 = x4*5 + H3_dc_x4_nze[__min(14,__max(0,(nze)-(1-1)))];
+  x4 = x4*2 + (((cls)>0+(1-1)));
 
   x5 = 0;
-  x5 = x5*11 + H3_dc_x5_gd2[__min(15,__max(0,(gd2)-(1-1)))];
-  x5 = x5*5 + H3_dc_x5_aal[__min(15,__max(0,(aal)-(1-1)))];
-  x5 = x5*3 + (((conf)>11+(1-1))+((conf)>14+(1-1)));
-  x5 = x5*2 + (((cls)>0+(1-1)));
-  x5 = x5*4 + H3_dc_x5_d3[__min(20,__max(0,(d3)-(1-1)))];
-  x5 = x5*2 + (((nze)>0+(1-1)));
+  x5 = x5*10 + H3_dc_x5_gd2[__min(15,__max(0,(gd2)-(1-1)))];
+  x5 = x5*4 + H3_dc_x5_act[__min(15,__max(0,(act)-(1-1)))];
+  x5 = x5*5 + H3_dc_x5_spread[__min(15,__max(0,(spread)-(1-1)))];
+  x5 = x5*2 + (((d3)>15+(1-1)));
+  x5 = x5*2 + (((d2)>15+(1-1)));
+  x5 = x5*2 + (((d4)>16+(1-1)));
+  x5 = x5*2 + (((d1)>16+(1-1)));
+  x5 = x5*3 + (((aal)>0+(1-1))+((aal)>3+(1-1)));
 
   x6 = 0;
-  x6 = x6*4 + H3_dc_x6_spread[__min(15,__max(0,(spread)-(1-1)))];
-  x6 = x6*10 + H3_dc_x6_d2[__min(21,__max(0,(d2)-(1-1)))];
-  x6 = x6*2 + (((gl2)>7+(1-1)));
-  x6 = x6*2 + (((gla)>0+(1-1)));
-  x6 = x6*8 + H3_dc_x6_d0[__min(22,__max(0,(d0)-(1-1)))];
+  x6 = x6*2 + (((cls)>0+(1-1)));
+  x6 = x6*4 + H3_dc_x6_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x6 = x6*7 + H3_dc_x6_xlact[__min(15,__max(0,(xlact)-(1-1)))];
 
   x7 = 0;
-  x7 = x7*8 + H3_dc_x7_spread[__min(15,__max(0,(spread)-(1-1)))];
-  x7 = x7*3 + (((conf)>11+(1-1))+((conf)>13+(1-1)));
-  x7 = x7*2 + (((act)>0+(1-1)));
+  x7 = x7*3 + (((frac)>0+(1-1))+((frac)>6+(1-1)));
+  x7 = x7*2 + (((srl)>7+(1-1)));
 
+  x8 = 0;
+  x8 = x8*12 + H3_dc_x8_d4[__min(31,__max(0,(d4)-(1-1)))];
+  x8 = x8*5 + H3_dc_x8_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x8 = x8*2 + (((cls)>0+(1-1)));
+  x8 = x8*3 + (((nz)>0+(1-1))+((nz)>5+(1-1)));
+  x8 = x8*2 + (((act)>10+(1-1)));
 
+  x9 = 0;
+  x9 = x9*9 + H3_dc_x9_d2[__min(31,__max(0,(d2)-(1-1)))];
+  x9 = x9*9 + H3_dc_x9_d3[__min(31,__max(0,(d3)-(1-1)))];
+  x9 = x9*2 + (((act)>0+(1-1)));
+  x9 = x9*2 + (((xlact)>1+(1-1)));
+  x9 = x9*3 + (((d0)>11+(1-1))+((d0)>19+(1-1)));
+  x9 = x9*5 + H3_dc_x9_d1[__min(21,__max(0,(d1)-(1-1)))];
+  x9 = x9*2 + (((nz)>0+(1-1)));
 
+  x10 = 0;
+  x10 = x10*9 + H3_dc_x10_d0[__min(31,__max(0,(d0)-(1-1)))];
+  x10 = x10*10 + H3_dc_x10_d1[__min(31,__max(0,(d1)-(1-1)))];
+  x10 = x10*2 + (((act)>0+(1-1)));
+  x10 = x10*2 + (((aal)>0+(1-1)));
+  x10 = x10*5 + H3_dc_x10_d3[__min(20,__max(0,(d3)-(1-1)))];
+  x10 = x10*4 + H3_dc_x10_d2[__min(21,__max(0,(d2)-(1-1)))];
+  x10 = x10*2 + (((xlact)>0+(1-1)));
 
+  x11 = 0;
+  x11 = x11*2 + (((gd2)>3+(1-1)));
+  x11 = x11*2 + (((spread)>12+(1-1)));
+  x11 = x11*2 + (((gla)>14+(1-1)));
+  x11 = x11*2 + (((d4)>16+(1-1)));
 
+  x12 = 0;
+  x12 = x12*12 + H3_dc_x12_gd2[__min(15,__max(0,(gd2)-(1-1)))];
+  x12 = x12*4 + H3_dc_x12_aal[__min(15,__max(0,(aal)-(1-1)))];
+  x12 = x12*4 + H3_dc_x12_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x12 = x12*2 + (((cls)>0+(1-1)));
+  x12 = x12*4 + H3_dc_x12_d3[__min(20,__max(0,(d3)-(1-1)))];
+  x12 = x12*2 + (((d2)>18+(1-1)));
 
+  x13 = 0;
+  x13 = x13*4 + H3_dc_x13_spread[__min(15,__max(0,(spread)-(1-1)))];
+  x13 = x13*7 + H3_dc_x13_d2[__min(21,__max(0,(d2)-(1-1)))];
+  x13 = x13*2 + (((gl2)>7+(1-1)));
+  x13 = x13*2 + (((gla)>10+(1-1)));
+  x13 = x13*5 + H3_dc_x13_d0[__min(22,__max(0,(d0)-(1-1)))];
+  x13 = x13*3 + (((gd2)>2+(1-1))+((gd2)>5+(1-1)));
 
+  x14 = 0;
+  x14 = x14*5 + H3_dc_x14_frac[__min(8,__max(0,(frac)-(1-1)))];
+  x14 = x14*2 + (((spread)>4+(1-1)));
+  x14 = x14*2 + (((srl)>8+(1-1)));
+  x14 = x14*2 + (((xlact)>0+(1-1)));
 
+  x15 = 0;
+  x15 = x15*12 + H3_dc_x15_gl2[__min(15,__max(0,(gl2)-(1-1)))];
+  x15 = x15*5 + H3_dc_x15_d2[__min(21,__max(0,(d2)-(1-1)))];
+  x15 = x15*3 + (((d0)>5+(1-1))+((d0)>17+(1-1)));
+  x15 = x15*2 + (((xlact)>0+(1-1)));
+  x15 = x15*2 + (((d4)>18+(1-1)));
+  x15 = x15*2 + (((aal)>3+(1-1)));
 
   m0 = 0;
   m0 = m0*2 + (((tm)>0+(1-1)));
@@ -109,6 +148,7 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
 
   z = 0;
   X.c[0] = x0;  X.c[1] = x1;  X.c[2] = x2;  X.c[3] = x3;  X.c[4] = x4;  X.c[5] = x5;  X.c[6] = x6;  X.c[7] = x7;
+  X.c[8] = x8;  X.c[9] = x9;  X.c[10] = x10;  X.c[11] = x11;  X.c[12] = x12;  X.c[13] = x13;  X.c[14] = x14;  X.c[15] = x15;
   X.m[0] = m0;  X.m[1] = m1;  X.m[2] = m2;  X.s[0] = a0;  X.s[1] = a1;  X.z = z;
 }
 
@@ -126,19 +166,17 @@ struct V3_dc {
   static void init(T* t) { t->FCX(Init)(); }
   static void quit(T* t) { t->FCX(Quit)(); }
   static u64 bytes(const T* t) { return t->FCX(Size); }
-  // the counter tables (a multiple of 8)
-  static constexpr int NT = 8;
   static INLINE u32* tab(T* t, int i) {
-    u32* const p[NT] = {t->FCX(T0), t->FCX(T1), t->FCX(T2), t->FCX(T3), t->FCX(T4), t->FCX(T5),
-                        t->FCX(T6), t->FCX(T7),
-    };
+    u32* const p[16] = {t->FCX(T0), t->FCX(T1), t->FCX(T2), t->FCX(T3), t->FCX(T4), t->FCX(T5),
+                        t->FCX(T6), t->FCX(T7), t->FCX(T8), t->FCX(T9), t->FCX(T10), t->FCX(T11),
+                        t->FCX(T12), t->FCX(T13), t->FCX(T14), t->FCX(T15)};
     return p[i];
   }
   static INLINE u32* Z(T* t) { return t->FCX(Z); }
   static INLINE u32* G(T* t) { return t->FCX(G); }
   // a table's index: 0 direct, else hashed into 2^h rows
-  static const int hc[NT];
-  static const sz kc[NT];  // its rows
+  static const int hc[16];
+  static const sz kc[16];  // its rows
   // the mixers' and APMs' rows
   static const int kM0, kM1, kM2, kS0, kS1, kZ;
   // the counters' limits, the parametric scale, the mixers' rates (first
@@ -154,12 +192,13 @@ struct V3_dc {
   static const int arz, ars, are, arm, bz0, bz1, bz2, bs0, bs1, bs2, be0, be1, be2, bm0, bm1, bm2;
 };
 #define set const int V3_dc::
-set hc[NT] = {
-    FC_HASH(FCX(x0_Volume), FCX(h0)), FC_HASH(FCX(x1_Volume), FCX(h1)),
-    FC_HASH(FCX(x2_Volume), FCX(h2)), FC_HASH(FCX(x3_Volume), FCX(h3)),
-    FC_HASH(FCX(x4_Volume), FCX(h4)), FC_HASH(FCX(x5_Volume), FCX(h5)),
-    FC_HASH(FCX(x6_Volume), FCX(h6)), FC_HASH(FCX(x7_Volume), FCX(h7)),
-};
+set hc[16] = {
+    FC_HASH(FCX(x0_Volume), FCX(h0)),   FC_HASH(FCX(x1_Volume), FCX(h1)),   FC_HASH(FCX(x2_Volume), FCX(h2)),
+    FC_HASH(FCX(x3_Volume), FCX(h3)),   FC_HASH(FCX(x4_Volume), FCX(h4)),   FC_HASH(FCX(x5_Volume), FCX(h5)),
+    FC_HASH(FCX(x6_Volume), FCX(h6)),   FC_HASH(FCX(x7_Volume), FCX(h7)),   FC_HASH(FCX(x8_Volume), FCX(h8)),
+    FC_HASH(FCX(x9_Volume), FCX(h9)),   FC_HASH(FCX(x10_Volume), FCX(h10)), FC_HASH(FCX(x11_Volume), FCX(h11)),
+    FC_HASH(FCX(x12_Volume), FCX(h12)), FC_HASH(FCX(x13_Volume), FCX(h13)), FC_HASH(FCX(x14_Volume), FCX(h14)),
+    FC_HASH(FCX(x15_Volume), FCX(h15))};
 set kM0 = (int)FCX(m0_Volume);
 set kM1 = (int)FCX(m1_Volume);
 set kM2 = (int)FCX(m2_Volume);
@@ -199,12 +238,13 @@ set fks = tc_clamp(FCX(fks), 0, 63);
 set fke = tc_clamp(FCX(fke), 0, 63);
 set fkm = tc_clamp(FCX(fkm), 0, 63);
 #undef set
-const sz V3_dc::kc[NT] = {
-    tc_rows(FCX(x0_Volume), FCX(h0)), tc_rows(FCX(x1_Volume), FCX(h1)),
-    tc_rows(FCX(x2_Volume), FCX(h2)), tc_rows(FCX(x3_Volume), FCX(h3)),
-    tc_rows(FCX(x4_Volume), FCX(h4)), tc_rows(FCX(x5_Volume), FCX(h5)),
-    tc_rows(FCX(x6_Volume), FCX(h6)), tc_rows(FCX(x7_Volume), FCX(h7)),
-};
+const sz V3_dc::kc[16] = {
+    tc_rows(FCX(x0_Volume), FCX(h0)),   tc_rows(FCX(x1_Volume), FCX(h1)),   tc_rows(FCX(x2_Volume), FCX(h2)),
+    tc_rows(FCX(x3_Volume), FCX(h3)),   tc_rows(FCX(x4_Volume), FCX(h4)),   tc_rows(FCX(x5_Volume), FCX(h5)),
+    tc_rows(FCX(x6_Volume), FCX(h6)),   tc_rows(FCX(x7_Volume), FCX(h7)),   tc_rows(FCX(x8_Volume), FCX(h8)),
+    tc_rows(FCX(x9_Volume), FCX(h9)),   tc_rows(FCX(x10_Volume), FCX(h10)), tc_rows(FCX(x11_Volume), FCX(h11)),
+    tc_rows(FCX(x12_Volume), FCX(h12)), tc_rows(FCX(x13_Volume), FCX(h13)), tc_rows(FCX(x14_Volume), FCX(h14)),
+    tc_rows(FCX(x15_Volume), FCX(h15))};
 #undef FC_HASH
 #undef FCX
 #undef FC_CAT

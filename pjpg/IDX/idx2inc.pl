@@ -4,8 +4,7 @@
 #
 # reads foo.idx and its template, foo.inc or else family.inc beside it (a
 # template for every .idx there: %F% in it is the family's name, the Prefix
-# after its first "_"; a line that starts with %NAME?% is for an .idx with an
-# Index NAME, one with %NAME!% for one without), and writes foo_h.inc (the mappings, constants,
+# after its first "_"), and writes foo_h.inc (the mappings, constants,
 # Volumes, the USES list and the tables' struct) and foo_p.inc (the
 # template, its MakeIndex lines expanded).
 #
@@ -218,9 +217,6 @@ $t_sta = $t_ptr = $t_con = $t_quit = "";
 $t_siz = "";   # per-table byte counts, summed into ${prefix}_Size
 
 while( <I2> ) {
-  if( s/^\%(\w+)([?!])\%// ) {
-    next if (exists $code{$1}) != ($2 eq "?");
-  }
   s/\%M\%/${prefix}_/g;
   s/\%F\%/$fam/g;
 

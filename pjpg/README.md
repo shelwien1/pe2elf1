@@ -361,24 +361,6 @@ drawn images between 0.65 % less and 0.43 % more. Compressing takes 13 to 17 % l
 decompressing mma.jpg 3 % less time and 222 MB instead of 301. An archive no longer ends with
 trials' choices.
 
-Version 158 halves the counter tables of a photograph's value families (`ac`, `ed`, `dc`: a
-coefficient's, an edge's and a DC's values): eight contexts a decision instead of sixteen, each
-chosen again with the other seven in place and with its start learnt, and all of them small
-enough (32,768 contexts at most) to have a trained one. Decoding speed is what it is for: a
-decision reads and updates half the counters and its four mixers have 16 inputs instead of 24.
-Decompressing takes 9 to 14 % less time on one core (medians of paired runs: web photographs 9
-to 14 %, a 1 MP photograph 11 to 13 %), 4 to 6 % less for mma.jpg, whose time is the match
-model's more than the counters', compressing 3 to 8 % less with four, 20 % less on one, and the
-memory falls by 1 to 3 MB. Sizes grow by 0.10 to 0.19 %: the 135 web photographs 15,112,324
-bytes instead of 15,094,498, komla-jpeg's 36 test images 2,123,246 instead of 2,121,018, the
-606 images of other packages 57,288,278 instead of 57,178,074, the 26 web photographs as
-published 33,836,801 instead of 33,801,668; high-quality images most, mma.jpg 1,195,253 instead
-of 1,191,956 (+0.28 %), a wallpaper of 1680x1050 and 1 MB 751,921 instead of 749,749 (+0.29 %).
-The 2,061 files of the round-trip sets take 232,163,827 bytes instead of 231,976,381 (+0.08 %),
-each restored. Images that take an earlier one as context lose more: Motion JPEG clips 0.2 to 1
-%, a photograph's sizes in one file 0.4 %. Lossless images keep their sixteen and their sizes.
-The binary is 0.4 MB smaller.
-
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -2374,7 +2356,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x9E 0x03                       magic, format version 158, level 3 (0x43 with -r;
+"PJPG" 0x9D 0x03                       magic, format version 157, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -2704,11 +2686,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x9E 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x9D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x9E 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x9D 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes, 4 MB at least (since the release after
                                        version 149 64 MB at most), each cut at the first
@@ -2733,7 +2715,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x9E 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x9D 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2745,7 +2727,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x9E 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x9D 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2763,7 +2745,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x9E 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x9D 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2792,7 +2774,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x9E 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x9D 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2817,12 +2799,12 @@ range-coded:
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 158 alone: it names another archive's version and stops. An
-older archive is read by the pjpg of an older commit:
+`pjpg d` reads archives of version 157 alone: it names another archive's version and stops.
+Another archive is read by the pjpg of another commit:
 
 | Archive's version | pjpg of commit |
 |---|---|
-| 157 | 4e08702 |
+| 158 | 5946644 (a version taken back) |
 | 156 | 944d6c5 |
 | 155 | 52754f2 |
 | 154 | 22da230 |

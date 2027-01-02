@@ -6,16 +6,15 @@
 // contexts are the family's IDX indices (IDX/l3v, the class C).
 //
 // Per decision of slot n (0 zero, 1 sign, 2-9 exponent, 10-15 mantissa,
-// jv_fam::value) the inputs are cell n of the rows the indices select in
-// the NT counter tables (8 since version 158, the lossless samples' family
-// 16), the distance counter (or the sign counter), a bias and the two
-// parametric inputs; four mixers (rows m0, m1, m2, and the logistic
-// input's bucket) and a final one; three APMs (rows a0, a1, and the
-// logistic input's bucket). (Included by pjpg.inc, inside namespace pj.)
+// jv_fam::value) the inputs are the sixteen counters' cell n of the rows
+// the indices select, the distance counter (or the sign counter), a bias
+// and the two parametric inputs; four mixers (rows m0, m1, m2, and the
+// logistic input's bucket) and a final one; three APMs (rows a0, a1, and
+// the logistic input's bucket). (Included by pjpg.inc, inside namespace pj.)
 
 // a value family's contexts (make() of the family's IDX file)
 struct jvx {
-  int c[16];  // the counter tables' rows (the first C::NT)
+  int c[16];  // the counter tables' rows
   int m[3];   // the first three mixers'
   int s[2];   // the first two APMs'
   int z;      // the distance counters'
@@ -115,18 +114,18 @@ static const jv_st32_t jv_st32;
 // the probability given the coder, P(1) in 16 bits
 static INLINE u32 jv_clamp_p(u32 p) { return p < 16 ? 16 : p > 65520 ? 65520 : p; }
 
-enum { JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_WFINIT = 18000 };
+enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_WFINIT = 18000 };
 // (version 83) an exact values' histogram (JModel::vh_): the magnitudes 0
 // to 255 (255 and up as 255) coded at a component's place, a Fenwick tree
 // of 256 cells (f[1..256], value v's at v + 1; f[256] the total), then
 // the counts as they are (f[257..512]); halved where the total reaches
 // kJhLim. Its input to the value mixers: JV_NH
-enum { JH_N = 257 + 256 };
+enum { JH_N = 257 + 256, JV_NH = 20 };
 // (version 86) the match model's input to the value mixers: JV_NM (the
 // value at this place of a block before, JModel's mt_); its weights' start
 // in the four first mixers JV_WM, its counters' rate 2^-JV_MR, and its
 // states JV_MS (JModel::mt_state())
-enum { JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
+enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
 // (version 148) the candidate's state at a decision, its rows of the fourth
 // mixer and the final one (jv_fam's WH): the candidate's bit and the
 // counter's confidence in it (its stretch against that bit below 0, under
@@ -139,6 +138,7 @@ enum { JV_MHS = 12, JV_MH = JV_MHS * 15 };
 // mixers JV_WM, as the match model's; (version 146) the same counter's
 // again where its count is under 4 (jv_fam::pxw), JV_NQ, its weights' start
 // 0
+enum { JV_NP = 22, JV_NQ = 23 };
 static INLINE u32 jv_mix(u32 h) {
   h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
   return h;
@@ -213,12 +213,11 @@ static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
 // their updates: jv_dot() and jv_train() of each, the inputs loaded once
 // and the four sums reduced together (the same sums: wrapping additions
 // in another order)
-template <int N>
 static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
 #ifdef PJPG_AVX2
   __m256i s[4];
   for (int k = 0; k < 4; k++) s[k] = _mm256_setzero_si256();
-  for (int i = 0; i < N; i += 8) {
+  for (int i = 0; i < JV_NIN; i += 8) {
     const __m256i xv = _mm256_loadu_si256((const __m256i*)(x + i));
     for (int k = 0; k < 4; k++)
       s[k] = _mm256_add_epi32(s[k], _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(w[k] + i)), xv), 4));
@@ -228,10 +227,12 @@ static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
   t = _mm_max_epi32(_mm_min_epi32(_mm_srai_epi32(t, 12), _mm_set1_epi32(2047)), _mm_set1_epi32(-2047));
   _mm_storeu_si128((__m128i*)y, t);
 #else
-  for (int k = 0; k < 4; k++) y[k] = jv_dot<N>(w[k], x);
+  for (int k = 0; k < 4; k++) y[k] = jv_dot<JV_NIN>(w[k], x);
 #endif
 }
-template <int N, bool G>
+#ifdef PJPG_AVX2
+template <bool G>
+#endif
 static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit, i32 lr) {
 #ifdef PJPG_AVX2
   // (the four errors together: y[] is jv_dot4()'s, within -2047 .. 2047,
@@ -252,7 +253,7 @@ static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit,
   __m256i ve[4];
   for (int k = 0; k < 4; k++) ve[k] = _mm256_permutevar8x32_epi32(_mm256_castsi128_si256(e4p), _mm256_set1_epi32(k));
   const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), one = _mm256_set1_epi32(1 << 16);
-  for (int i = 0; i < N; i += 8) {
+  for (int i = 0; i < JV_NIN; i += 8) {
     const __m256i xv = _mm256_blend_epi16(_mm256_loadu_si256((const __m256i*)(x + i)), one, 0xAA);
     for (int k = 0; k < 4; k++) {
       __m256i u = _mm256_srai_epi32(_mm256_madd_epi16(xv, ve[k]), 10);
@@ -261,32 +262,35 @@ static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit,
     }
   }
 #else
-  for (int k = 0; k < 4; k++) jv_train<N>(w[k], x, y[k], bit, lr);
+  for (int k = 0; k < 4; k++) jv_train<JV_NIN>(w[k], x, y[k], bit, lr);
 #endif
 }
 
 #ifdef PJPG_AVX2
-// A decision's NT counters, as jv_fam::bit() reads and updates them: by
+// A decision's 16 counters, as jv_fam::bit() reads and updates them: by
 // AVX2 gathers (G: from gbase, at roff[i] + n) or by loads (from row[i] +
 // n, the cells as read kept in c). Their states unxor'ed in e0 and e1, and
 // their probabilities stretched in x[0..15]
-template <int NT, bool G>
-static INLINE void jv_rdc(const u32* gbase, const i32* roff, u32* const* row, int n, __m256i* e, u32* c, i32* x) {
-  const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
-  const i32* st = jv_st32.t;
-  for (int k = 0; k < NT; k += 8, c += 8, x += 8, row += 8, roff += 8)
-    if (G) {
-      const __m256i v = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)roff), vn), 4), X);
-      e[k / 8] = v;
-      _mm256_storeu_si256((__m256i*)x, _mm256_i32gather_epi32(st, _mm256_srli_epi32(v, 20), 4));
-    } else {
-      for (int i = 0; i < 8; i++) c[i] = row[i][n] ^ JV_X1;
-      e[k / 8] = _mm256_setr_epi32((int)c[0], (int)c[1], (int)c[2], (int)c[3], (int)c[4], (int)c[5], (int)c[6], (int)c[7]);
-      _mm256_storeu_si256((__m256i*)x, _mm256_setr_epi32(st[c[0] >> 20], st[c[1] >> 20], st[c[2] >> 20], st[c[3] >> 20], st[c[4] >> 20],
-                                                         st[c[5] >> 20], st[c[6] >> 20], st[c[7] >> 20]));
-    }
+template <bool G>
+static INLINE void jv_rd16(const u32* gbase, const i32* roff, u32* const* row, int n, __m256i& e0, __m256i& e1, u32* c, i32* x) {
+  if (G) {
+    const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
+    e0 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)roff), vn), 4), X);
+    e1 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)(roff + 8)), vn), 4), X);
+    _mm256_storeu_si256((__m256i*)x, _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(e0, 20), 4));
+    _mm256_storeu_si256((__m256i*)(x + 8), _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(e1, 20), 4));
+  } else {
+    for (int i = 0; i < 16; i++) c[i] = row[i][n] ^ JV_X1;
+    e0 = _mm256_setr_epi32((int)c[0], (int)c[1], (int)c[2], (int)c[3], (int)c[4], (int)c[5], (int)c[6], (int)c[7]);
+    e1 = _mm256_setr_epi32((int)c[8], (int)c[9], (int)c[10], (int)c[11], (int)c[12], (int)c[13], (int)c[14], (int)c[15]);
+    const i32* st = jv_st32.t;
+    _mm256_storeu_si256((__m256i*)x, _mm256_setr_epi32(st[c[0] >> 20], st[c[1] >> 20], st[c[2] >> 20], st[c[3] >> 20], st[c[4] >> 20],
+                                                       st[c[5] >> 20], st[c[6] >> 20], st[c[7] >> 20]));
+    _mm256_storeu_si256((__m256i*)(x + 8), _mm256_setr_epi32(st[c[8] >> 20], st[c[9] >> 20], st[c[10] >> 20], st[c[11] >> 20],
+                                                             st[c[12] >> 20], st[c[13] >> 20], st[c[14] >> 20], st[c[15] >> 20]));
+  }
 }
-// jv_upd() of 8 counters (e: their states, unxor'ed; c as jv_rdc() kept
+// jv_upd() of 8 counters (e: their states, unxor'ed; c as jv_rd16() kept
 // them, its loads' way), into o
 template <bool G>
 static INLINE void jv_vupd(__m256i e, const u32* c, u32 bit, u32 lim, u32* o) {
@@ -309,15 +313,15 @@ static INLINE void jv_vupd(__m256i e, const u32* c, u32 bit, u32 lim, u32* o) {
   __m256i s = _mm256_xor_si256(_mm256_or_si256(_mm256_slli_epi32(np, 10), nn), _mm256_set1_epi32((int)JV_X1));
   _mm256_store_si256((__m256i*)o, s);
 }
-// the NT updated, by the bit, written back
-template <int NT, bool G>
-static INLINE void jv_wrc(u32* gbase, const i32* roff, u32* const* row, int n, const __m256i* e, const u32* c, u32 bit, u32 lim) {
-  alignas(32) u32 o[NT];
-  for (int k = 0; k < NT; k += 8) jv_vupd<G>(e[k / 8], c + k, bit, lim, o + k);
+// the 16 updated, by the bit, written back
+template <bool G>
+static INLINE void jv_wr16(u32* gbase, const i32* roff, u32* const* row, int n, __m256i e0, __m256i e1, const u32* c, u32 bit, u32 lim) {
+  alignas(32) u32 o[16];
+  jv_vupd<G>(e0, c, bit, lim, o), jv_vupd<G>(e1, c + 8, bit, lim, o + 8);
   if (G)
-    for (int i = 0; i < NT; i++) gbase[roff[i] + n] = o[i];
+    for (int i = 0; i < 16; i++) gbase[roff[i] + n] = o[i];
   else
-    for (int i = 0; i < NT; i++) row[i][n] = o[i];
+    for (int i = 0; i < 16; i++) row[i][n] = o[i];
 }
 #endif
 
@@ -448,25 +452,20 @@ template <int f_DEC, class C>
 struct jv_fam {
   static constexpr int ENC = f_DEC == 0;
   typedef typename C::T T;
-  // the counter tables, the first of a decision's inputs; the others: the
-  // distance counter's, a constant, pin and pin2 (NT to NT + 3), then the
-  // predictions' four (NX) or the histogram's (NH), the match model's (NM)
-  // and the prefix counters' two (NP, NQ)
-  static constexpr int NT = C::NT, NIN = NT + 8, NX = NT + 4, NH = NT + 4, NM = NT + 5, NP = NT + 6, NQ = NT + 7;
   tc_rc<f_DEC>* rc;
   T* t;
-  u32* tab[NT];      // the counter tables
-  u32* row[NT];      // the rows selected
+  u32* tab[16];      // the counter tables
+  u32* row[16];      // the rows selected
   u32 *zrow, *gt;    // the distance counters (z's rows), the sign counters
   i32 *W[4], *WF;    // the mixers' weights
   // (version 148) where mvh, the fourth mixer's rows and the final one's by
-  // the candidate's state (JV_MH x 16 rows of NIN, then as many of 8:
+  // the candidate's state (JV_MH x 16 rows of JV_NIN, then as many of 8:
   // hopen(), on the first decision that takes them), their start each the
   // fourth mixer's row of pin 0 (its eighth) and the final one's first row
   // (wh3, whf: wire()'s, prime_w()'s)
   i32* WH;
   bool mvh;
-  i32 wh3[16 * NIN], whf[16 * 8];
+  i32 wh3[16 * JV_NIN], whf[16 * 8];
   jv_apm A[3];
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
@@ -477,7 +476,7 @@ struct jv_fam {
   i32 lr1, lrf1;     // it after the boost, and the final mixer's (rates(), boost())
   bool rpr;          // a primed start's (rising halfway to the plain one's: tc_rise())
   i32 lrb;           // its boost at the start (C::lrb; half that primed)
-  u8 hb[NT];         // a table's row: its context hashed to hb bits, or (0) the context
+  u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
   // a large table's rows (kPackMin or more) placed from its start as the
   // coder first reaches them: row r of table i (bit i of pkm) at tab[i] +
   // (dir[i][r] - 1) * 16 (dir[i][r] 0: not yet reached), nsl[i] of them
@@ -501,17 +500,17 @@ struct jv_fam {
   // start), cst their cells; of the larger tables a photograph reaches
   // a part (ac's four of 6,688 to 12,792 contexts of version 155 all
   // written as a state starts: 7 MB more)
-  u32* csi[NT];
+  u32* csi[16];
   u32* csim;  // (the indices' memory; null: none)
   const u8* csc;
   u32 cst[256];
-  u16* dir[NT];
-  u32 nsl[NT];
+  u16* dir[16];
+  u32 nsl[16];
   u16* dirm;
   sz dirn;
   u32 pkm;
 #ifdef PJPG_AVX2
-  // the counters by gathers (vg) or by loads (jv_rdc()): by gathers only
+  // the counters by gathers (vg) or by loads (jv_rd16()): by gathers only
   // where the tables lie within reach of gbase, and there by whichever of
   // the two takes less time. On a CPU whose gathers are slow (Intel's of
   // 2015 to 2021 with the microcode against Gather Data Sampling, AMD's Zen
@@ -523,9 +522,9 @@ struct jv_fam {
   static constexpr u64 kGtMax = 50000;  // (a value's time past this: an interrupt's, not counted)
   bool vg;
   u32* gbase;
-  alignas(32) i32 roff[NT];   // the rows selected, from gbase
-  __m256i ve[NT / 8];         // the cells of this decision, as read
-  alignas(32) u32 vc[NT];     // (and as the loads read them)
+  alignas(32) i32 roff[16];   // the rows selected, from gbase
+  __m256i ve0, ve1;           // the cells of this decision, as read
+  alignas(32) u32 vc[16];     // (and as the loads read them)
   u32 gtn, gtc, gtb[2];       // (the timed values' decisions by gathers, by loads)
   u64 gts[2];                 // (and their times)
   struct gt_val {
@@ -547,14 +546,14 @@ struct jv_fam {
   }
 #endif
   // the decision's
-  i32 x[NIN];
+  i32 x[JV_NIN];
   u32* dc;           // the distance (or sign) counter
   u32 dcx;           // its starting state
   // the parametric model of the value: centre and scale in 1/8 steps
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
   // (version 83) the exact values' histogram of this value's place (jh_add();
-  // null: none), whose input to the decision is x[NH] (0 but while a
+  // null: none), whose input to the decision is x[JV_NH] (0 but while a
   // value takes it)
   const u32* hf;
   // (version 86) the match model (JModel's mt_), on where mon: mcv the
@@ -563,7 +562,7 @@ struct jv_fam {
   // K; a zero decision's 4 where the candidate's value is not 0),
   // P(the decision as the candidate's) in 16 bits; mexp the bit that is the
   // candidate's at the decision (-1: none) and mi its counter. Its input,
-  // x[NM], is that probability stretched, as a vote for mexp (0 where
+  // x[JV_NM], is that probability stretched, as a vote for mexp (0 where
   // the candidate's value is outside the decision's range: already wrong)
   bool mon;
   i32 mcv;
@@ -582,14 +581,14 @@ struct jv_fam {
     }
     const i64 c = q_abs(mcv);
     if (c < lo || (b && c >= b)) {
-      x[NM] = 0, mexp = -1, mdv = c < lo ? (c ? 2 : 1) : c < 2 * b ? 3 : 4;
+      x[JV_NM] = 0, mexp = -1, mdv = c < lo ? (c ? 2 : 1) : c < 2 * b ? 3 : 4;
       return;
     }
     mdv = 0;
     if (K == 0 && mcv) K = 4;
     mexp = c >= a, mi = mb * 8 + K;
     const i32 s = jv_stretch(mp[mi]);
-    x[NM] = mexp ? s : -s;
+    x[JV_NM] = mexp ? s : -s;
   }
   INLINE void mset_sign(i64 m) {
     if (!mon) {
@@ -598,13 +597,13 @@ struct jv_fam {
     }
     if (!mcv || q_abs(mcv) != m) {
       const i64 c = q_abs(mcv);
-      x[NM] = 0, mexp = -1, mdv = c < m ? (c ? 2 : 1) : c < 2 * m ? 3 : 4;
+      x[JV_NM] = 0, mexp = -1, mdv = c < m ? (c ? 2 : 1) : c < 2 * m ? 3 : 4;
       return;
     }
     mdv = 0;
     mexp = mcv < 0, mi = mb * 8 + 1;
     const i32 s = jv_stretch(mp[mi]);
-    x[NM] = mexp ? s : -s;
+    x[JV_NM] = mexp ? s : -s;
   }
   INLINE void mupd(u32 b) {
     if (mexp < 0) return;
@@ -613,7 +612,7 @@ struct jv_fam {
       p = (u16)(p + ((65535 - p) >> JV_MR));
     else
       p = (u16)(p - (p >> JV_MR));
-    mexp = -1, x[NM] = 0;
+    mexp = -1, x[JV_NM] = 0;
   }
   // (version 142) the prefix counters (JModel::px_line()): pxl, where not
   // null, the value's line of the table (64 bytes: two slots of 16 cells,
@@ -624,13 +623,13 @@ struct jv_fam {
   // counter's count) for it; each decision then the counter of its node
   // in the value's tree of decisions, pxd (1 the first, 2 pxd + b the one
   // after b; nodes 1 to 8 a counter each, the deeper ones the slot's last
-  // 7 by a hash). Its input, x[NP], is the counter's probability
+  // 7 by a hash). Its input, x[JV_NP], is the counter's probability
   // stretched (0 where not seen); the counter learns at the rate 2 / (2n +
   // 3) of its count n, up to 15 (there, from version 145, 2 / 99: kPxR145)
   u16* pxl;
   u16 pxc;
   u32 pxd, pxi;
-  // (version 144) x[NP] the stretch doubled: mma.jpg 0.04 %
+  // (version 144) x[JV_NP] the stretch doubled: mma.jpg 0.04 %
   // smaller, web pages 0.2 %, screenshots 0.1 %, text and code 0.03 %
   // larger (x 2.5: code 0.3 % larger; x 1.5, x 3: mma.jpg larger)
   // (version 145) a counter's rate at its count's top 2 / 99 (fam.inc's
@@ -641,14 +640,14 @@ struct jv_fam {
   // (JModel::px_take()) 0.046 % (at 2 or 4 visits 0.028 % and 0.017 %
   // smaller, at 0 0.015 % larger), drawn images the same within a byte
   // (version 146) a counter of a count 1 to PXW an input of its own
-  // too, x[NQ] (its stretch, not doubled; its weights' start 0): the
+  // too, x[JV_NQ] (its stretch, not doubled; its weights' start 0): the
   // mixers learn how far to trust a counter seen a few times. mma.jpg
   // 0.067 % smaller, its crops 0.055 % to 0.063 %, web pages 0.022 %, the
   // other drawn images within 6 bytes (a count of 1 alone: mma.jpg 0.059 %;
   // to 2 0.064 %, web pages 0.035 %; to 5 0.068 %, web pages 0.019 %; the
   // stretch doubled, any of these counts: code90.jpg 0.34 % larger; the
   // weights' start 8192 0.002 % larger, 16384 0.008 %; the counter in
-  // x[NQ] alone, not in x[NP] too, 0.004 % larger; counts of 15 there,
+  // x[JV_NQ] alone, not in x[JV_NP] too, 0.004 % larger; counts of 15 there,
   // not of few, 0.012 % larger)
   static constexpr u32 PXW = 3;
   INLINE void pxslot() {
@@ -669,8 +668,8 @@ struct jv_fam {
     pxi = pxd <= 8 ? pxd : 9 + (u32)(((u64)jv_mix(pxd) * 7) >> 32);
     const u32 c = pxl[pxi], n = c & 15;
     const i32 s = (i32)pj_st16[c >> 4];
-    x[NP] = n ? s * 2 : 0;
-    x[NQ] = n - 1 < PXW ? s : 0;
+    x[JV_NP] = n ? s * 2 : 0;
+    x[JV_NQ] = n - 1 < PXW ? s : 0;
   }
   INLINE void pxupd(u32 b) {
     const u32 c = pxl[pxi], n = c & 15;
@@ -679,7 +678,7 @@ struct jv_fam {
     p = p < 1 ? 1 : p > 4094 ? 4094 : p;
     pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
     pxd = pxd < 0x10000u ? 2 * pxd + b : (jv_mix(2 * pxd + b) | 0x10000u);
-    x[NP] = x[NQ] = 0;
+    x[JV_NP] = x[JV_NQ] = 0;
   }
   // (a DC's family, HDC: version 84) hf a histogram of the values
   // (jd_bin()), not of the magnitudes, and hpc the prediction the value
@@ -687,7 +686,7 @@ struct jv_fam {
   i32 hpc;
   // (version 151) zon: the forms of a value's predictions (zx: the value to
   // code's) are x[20..23], in a plane that has none of these inputs' own
-  // (x[NH], x[NM], x[NP], x[NQ]). The two uses have weights of
+  // (x[JV_NH], x[JV_NM], x[JV_NP], x[JV_NQ]). The two uses have weights of
   // their own: those of the plane's in the mixers, the other's meanwhile in
   // zw (four a row, W[0]'s rows first), changed over by zmode()
   bool zon;
@@ -709,11 +708,11 @@ struct jv_fam {
     for (int i = 0; i < 4; i++)
       for (sz k = 0; k < n[i]; k++, z += 4)
         for (int j = 0; j < 4; j++) {
-          i32& w = W[i][k * NIN + NX + j];
+          i32& w = W[i][k * JV_NIN + JV_NX + j];
           const i32 v = w;
           w = z[j], z[j] = v;
         }
-    for (int j = NX; j < NIN; j++) x[j] = 0;
+    for (int j = JV_NX; j < JV_NIN; j++) x[j] = 0;
   }
   i64 pinv;  // 2^32 / ps8, rounded up
   // the tail masses of the value's last few bounds (tail(): one decision's
@@ -732,7 +731,7 @@ struct jv_fam {
 
   void Init() {
     csim = nullptr;
-    for (int i = 0; i < NT; i++) csi[i] = nullptr;
+    for (int i = 0; i < 16; i++) csi[i] = nullptr;
     rc = nullptr, t = nullptr;
     dirm = nullptr, dirn = 0, pkm = 0;
     for (int i = 0; i < 4; i++) W[i] = nullptr;
@@ -746,8 +745,8 @@ struct jv_fam {
     zon = false, zx = nullptr, zw = nullptr;
     rates(false), lrb = C::lrb;
     ptab = patab = nullptr, csn = nullptr;
-    for (int i = 0; i < NIN; i++) x[i] = 0;
-    for (int i = 0; i < NT; i++) hb[i] = (u8)C::hc[i];
+    for (int i = 0; i < JV_NIN; i++) x[i] = 0;
+    for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
 #ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
@@ -757,7 +756,7 @@ struct jv_fam {
   // touches fewer cache lines; those of up to kCsRows have a start by context)
   void cap(int bits) {
     TC_DUMP(rec('C', bits));
-    for (int i = 0; i < NT; i++) hb[i] = (u8)(C::kc[i] > Max((sz)1 << bits, kCsRows) ? bits : C::hc[i]);
+    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > Max((sz)1 << bits, kCsRows) ? bits : C::hc[i]);
   }
   void Quit() {
 #ifdef PJPG_DUMP
@@ -779,7 +778,7 @@ struct jv_fam {
   }
   void cs_drop() {
     mem_free(csim), csim = nullptr;
-    for (int i = 0; i < NT; i++) csi[i] = nullptr;
+    for (int i = 0; i < 16; i++) csi[i] = nullptr;
   }
   // (version 154) the family as wire() left it, its mixers and APMs aside,
   // which prime_w() and prime_apm() write whole: each table's rows zeros
@@ -789,9 +788,9 @@ struct jv_fam {
   // their contexts put them (unpack(), spill())
   bool again() {
     u32 pk = 0;
-    for (int i = 0; i < NT; i++) pk |= (u32)packed(i) << i;
+    for (int i = 0; i < 16; i++) pk |= (u32)packed(i) << i;
     if (pkm != pk) return false;
-    for (int i = 0; i < NT; i++) {
+    for (int i = 0; i < 16; i++) {
       const bool p = pk >> i & 1;
       memset(tab[i], 0, (p ? (sz)nsl[i] : C::kc[i]) * 16 * sizeof(u32));
       if (p) memset(dir[i], 0, C::kc[i] * sizeof(u16)), nsl[i] = 0;
@@ -800,7 +799,7 @@ struct jv_fam {
     memset(C::Z(t), 0, (sz)C::kZ * 24 * 16 * sizeof(u32));
     mem_free(WH), WH = nullptr, mvh = false;
     zon = false;
-    for (int i = 0; i < NIN; i++) x[i] = 0;
+    for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
 #ifdef PJPG_DUMP
@@ -817,28 +816,28 @@ struct jv_fam {
   static bool packed(int i) { return C::kc[i] >= kPackMin && !(ENC && prior_train && cs_tab(i)); }
   void wire(T* tt, tc_rc<f_DEC>* r) {
     t = tt, rc = r;
-    for (int i = 0; i < NT; i++) tab[i] = C::tab(t, i);
+    for (int i = 0; i < 16; i++) tab[i] = C::tab(t, i);
     dirn = 0, pkm = 0;
-    for (int i = 0; i < NT; i++)
+    for (int i = 0; i < 16; i++)
       if (packed(i)) dirn += C::kc[i] * sizeof(u16), pkm |= 1u << i;
     dirm = pkm ? (u16*)tc_map(dirn, "a value family's rows") : nullptr;
-    for (sz i = 0, o = 0; i < NT; i++) {
+    for (sz i = 0, o = 0; i < 16; i++) {
       dir[i] = pkm >> i & 1 ? dirm + o : nullptr, nsl[i] = 0;
       if (pkm >> i & 1) o += C::kc[i];
     }
 #ifdef PJPG_AVX2
     gbase = tab[0];
     vg = true;
-    for (int i = 0; i < NT; i++) {
+    for (int i = 0; i < 16; i++) {
       i64 lo = (i64)(tab[i] - gbase), hi = lo + (i64)C::kc[i] * 16;
       if (lo < -((i64)1 << 30) || hi > ((i64)1 << 30)) vg = false;
     }
     gtn = vg ? kGtN : 0, gtc = 0, gtb[0] = gtb[1] = 0, gts[0] = gts[1] = 0;
 #endif
-    W[0] = mixer((sz)C::kM0 * 16, NIN, JV_WINIT);
-    W[1] = mixer((sz)C::kM1 * 16, NIN, JV_WINIT);
-    W[2] = mixer((sz)C::kM2 * 16, NIN, JV_WINIT);
-    W[3] = mixer(16 * 16, NIN, JV_WINIT);
+    W[0] = mixer((sz)C::kM0 * 16, JV_NIN, JV_WINIT);
+    W[1] = mixer((sz)C::kM1 * 16, JV_NIN, JV_WINIT);
+    W[2] = mixer((sz)C::kM2 * 16, JV_NIN, JV_WINIT);
+    W[3] = mixer(16 * 16, JV_NIN, JV_WINIT);
     WF = mixer((sz)C::kM0 * 16, 8, JV_WFINIT);
     if (HZX) zw = mixer(zrows(), 4, 0);
     zon = false;
@@ -849,17 +848,17 @@ struct jv_fam {
   }
   // (version 148) the start of the rows by the candidate's state (wh3, whf)
   void whsnap() {
-    memcpy(wh3, W[3] + (sz)8 * 16 * NIN, sizeof wh3);
+    memcpy(wh3, W[3] + (sz)8 * 16 * JV_NIN, sizeof wh3);
     memcpy(whf, WF, sizeof whf);
   }
   // (version 148) the rows by the candidate's state, made as the first
   // decision takes them: an archive without a plane whose blocks repeat
   // never takes their 0.35 MB a family
   NOINLINE void hopen() {
-    WH = (i32*)mem_alloc((sz)JV_MH * 16 * (NIN + 8) * sizeof(i32));
+    WH = (i32*)mem_alloc((sz)JV_MH * 16 * (JV_NIN + 8) * sizeof(i32));
     for (int j = 0; j < JV_MH; j++) {
-      memcpy(WH + (sz)j * 16 * NIN, wh3, sizeof wh3);
-      memcpy(WH + (sz)JV_MH * 16 * NIN + (sz)j * 16 * 8, whf, sizeof whf);
+      memcpy(WH + (sz)j * 16 * JV_NIN, wh3, sizeof wh3);
+      memcpy(WH + (sz)JV_MH * 16 * JV_NIN + (sz)j * 16 * 8, whf, sizeof whf);
     }
   }
   // the APMs' rows: a0's and a1's contexts' 16 each, the third's 32 x 16
@@ -871,11 +870,11 @@ struct jv_fam {
   // 4096 took 0.1 % more of eight images whose blocks repeat, 8192 as
   // much); (version 142) the prefix counters' too (8192 took 0.02 % more
   // of mma.jpg); (version 146) the few-count prefix counters' 0 (before,
-  // x[NQ] 0: its weights never count)
+  // x[JV_NQ] 0: its weights never count)
   void hzero() {
     const sz r[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
     for (int i = 0; i < 4; i++)
-      for (sz k = 0; k < r[i]; k++) W[i][k * NIN + NH] = 0, W[i][k * NIN + NM] = JV_WM, W[i][k * NIN + NP] = JV_WM, W[i][k * NIN + NQ] = 0;
+      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM, W[i][k * JV_NIN + JV_NQ] = 0;
   }
   // the trained start (prior.inc), in the four mixers and the final one:
   // each row its own weights; its rates, and half the boost. (A family
@@ -903,7 +902,7 @@ struct jv_fam {
   static bool cs_tab(int i) { return !C::hc[i] && C::kc[i] <= kCsRows; }
   static sz cs_rows_n() {
     sz n = (sz)C::kZ * 24;
-    for (int i = 0; i < NT; i++) n += cs_tab(i) ? C::kc[i] : 0;
+    for (int i = 0; i < 16; i++) n += cs_tab(i) ? C::kc[i] : 0;
     return n;
   }
   template <class T>
@@ -915,9 +914,9 @@ struct jv_fam {
     const bool fresh = !csim;  // (else again()'s: the indices stand)
     if (fresh) {
       sz n = 0;
-      for (int j = 0; j < NT; j++) n += cs_tab(j) && pkm >> j & 1 ? C::kc[j] : 0;
+      for (int j = 0; j < 16; j++) n += cs_tab(j) && pkm >> j & 1 ? C::kc[j] : 0;
       if (n) csim = (u32*)mem_alloc(n * sizeof(u32)), memset(csim, 0, n * sizeof(u32));
-      for (sz j = 0, o = 0; j < NT; j++)
+      for (sz j = 0, o = 0; j < 16; j++)
         if (cs_tab((int)j) && pkm >> j & 1) csi[j] = csim + o, o += C::kc[j];
       csc = (const u8*)p.p;
     }
@@ -932,12 +931,12 @@ struct jv_fam {
     const bool ok = cs_each(p, cs_rows_n(), [&](sz r, const T* c) {
       while (r >= e) {
         do i++;
-        while (i < NT && !cs_tab(i));
+        while (i < 16 && !cs_tab(i));
         a = e;
-        if (i < NT) to = tab[i], e += C::kc[i];
+        if (i < 16) to = tab[i], e += C::kc[i];
         else to = C::Z(t), e += (sz)C::kZ * 24, cells(JV_X0);
       }
-      if (i < NT && csi[i]) {
+      if (i < 16 && csi[i]) {
         if (fresh) csi[i][r - a] = (u32)(c - p.p);
         return;
       }
@@ -947,7 +946,7 @@ struct jv_fam {
     if (!ok) err_raise("internal: %s's counters in prior.inc are not its tables'", C::name());
   }
   static constexpr sz prior_n() {
-    return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16 * NIN + (sz)C::kM0 * 16 * 8;
+    return ((sz)C::kM0 + C::kM1 + C::kM2 + 16) * 16 * JV_NIN + (sz)C::kM0 * 16 * 8;
   }
   void prime_w(PriorRef<i32> p) {
     const sz r[5] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16, (sz)C::kM0};
@@ -956,14 +955,14 @@ struct jv_fam {
     const i32* q = p.p;
     for (int i = 0; i < 5; i++) {
       i32* w = i < 4 ? W[i] : WF;
-      const sz n = r[i] * 16 * (sz)(i < 4 ? NIN : 8);  // (each context's 16 rows)
+      const sz n = r[i] * 16 * (sz)(i < 4 ? JV_NIN : 8);  // (each context's 16 rows)
       memcpy(w, q, sizeof(i32) * n), q += n;
     }
     // (version 151) x[20..23]'s weights learnt are the predictions'
     // (zmode())
     i32* z = zw;
     for (int i = 0; i < 4 && HZX; i++)
-      for (sz k = 0; k < r[i] * 16; k++, z += 4) memcpy(z, W[i] + k * NIN + NX, 4 * sizeof(i32));
+      for (sz k = 0; k < r[i] * 16; k++, z += 4) memcpy(z, W[i] + k * JV_NIN + JV_NX, 4 * sizeof(i32));
     hzero();
     whsnap();
     lrb = C::lrb / 2;
@@ -982,27 +981,27 @@ struct jv_fam {
   // (and the bits its counters see, those of the distance counters too)
   PriorCnt* pctab;
   u32* csn;     // [2 (16 row + slot) + bit]
-  i64 cso[NT + 1];  // table i's first counter there (-1: none)
+  i64 cso[17];  // table i's first counter there (-1: none)
   void learn(PriorTab* m, PriorTab* a, PriorCnt* c) {
     if (prior_train->learn) ptab = m, patab = a, told(false);
     if (!prior_train->count || c->fix) return;
     pctab = c, csn = (u32*)mem_alloc(cs_rows_n() * 32 * sizeof(u32));
     memset(csn, 0, cs_rows_n() * 32 * sizeof(u32));
     i64 o = 0;
-    for (int i = 0; i <= NT; i++) {
-      const bool in = i == NT || cs_tab(i);
-      cso[i] = in ? o : -1, o += in && i < NT ? (i64)C::kc[i] * 16 : 0;
+    for (int i = 0; i < 17; i++) {
+      const bool in = i == 16 || cs_tab(i);
+      cso[i] = in ? o : -1, o += in && i < 16 ? (i64)C::kc[i] * 16 : 0;
     }
   }
   NOINLINE void saw(int n, u32 b) {
-    for (int i = 0; i < NT; i++)
+    for (int i = 0; i < 16; i++)
       if (cso[i] >= 0) csn[(cso[i] + (row[i] - tab[i]) + n) * 2 + b]++;
     const i64 d = dc - C::Z(t);
-    if (dcx == JV_X0 && d >= 0 && d < (i64)C::kZ * 24 * 16) csn[(cso[NT] + d) * 2 + b]++;
+    if (dcx == JV_X0 && d >= 0 && d < (i64)C::kZ * 24 * 16) csn[(cso[16] + d) * 2 + b]++;
   }
   NOINLINE void told(bool end) {
     constexpr bool TM = jv_full<typename C::V>::tm;
-    const PriorSec s[5] = {{(sz)C::kM0 * 16, NIN, 16, TM}, {(sz)C::kM1 * 16, NIN, 16, TM}, {(sz)C::kM2 * 16, NIN, 16, TM}, {16 * 16, NIN, 16, false}, {(sz)C::kM0 * 16, 8, 16, TM}};
+    const PriorSec s[5] = {{(sz)C::kM0 * 16, JV_NIN, 16, TM}, {(sz)C::kM1 * 16, JV_NIN, 16, TM}, {(sz)C::kM2 * 16, JV_NIN, 16, TM}, {16 * 16, JV_NIN, 16, false}, {(sz)C::kM0 * 16, 8, 16, TM}};
     const PriorSec as[3] = {{apm_rows(0), 33, 0, false}, {apm_rows(1), 33, 0, false}, {apm_rows(2), 33, 0, false}};
     const i32* const w[5] = {W[0], W[1], W[2], W[3], WF};
     const u16* const aw[3] = {A[0].t, A[1].t, A[2].t};
@@ -1041,7 +1040,7 @@ struct jv_fam {
   }
   // the counters' rows of a value to come, on their way into the cache
   INLINE void pre(const jvx& X) const {
-    for (int i = 0; i < NT; i++) {
+    for (int i = 0; i < 16; i++) {
       u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
       if (pkm >> i & 1) {
         const u32 d = dir[i][r];
@@ -1056,7 +1055,7 @@ struct jv_fam {
   // tables it codes with (the lookup's time saved)
   void unpack() {
     if (!dirm) return;
-    for (int i = 0; i < NT; i++) unpack1(i);
+    for (int i = 0; i < 16; i++) unpack1(i);
     cs_drop();
     tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
@@ -1094,7 +1093,7 @@ struct jv_fam {
   }
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
-    for (int i = 0; i < NT; i++) {
+    for (int i = 0; i < 16; i++) {
       u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
       if (pkm >> i & 1) {
         u32 d = dir[i][r];
@@ -1111,7 +1110,7 @@ struct jv_fam {
     gt = C::G(t);
     wm[0] = X.m[0] * 16, wm[1] = X.m[1] * 16, wm[2] = X.m[2] * 16;
     ar0 = (sz)X.s[0] * 16, ar1 = (sz)X.s[1] * 16;
-    for (int k = 0; k < 3; k++) wb[k] = W[k] + (sz)wm[k] * NIN;
+    for (int k = 0; k < 3; k++) wb[k] = W[k] + (sz)wm[k] * JV_NIN;
     wfb = WF + (sz)wm[0] * 8;
     ab[0] = A[0].t + ar0 * 33, ab[1] = A[1].t + ar1 * 33;
   }
@@ -1159,49 +1158,49 @@ struct jv_fam {
 #ifdef PJPG_AVX2
     gtc++;
     if (vg)
-      jv_rdc<NT, true>(gbase, roff, row, n, ve, vc, x);
+      jv_rd16<true>(gbase, roff, row, n, ve0, ve1, vc, x);
     else
-      jv_rdc<NT, false>(gbase, roff, row, n, ve, vc, x);
+      jv_rd16<false>(gbase, roff, row, n, ve0, ve1, vc, x);
 #else
-    for (int i = 0; i < NT; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
+    for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
 #endif
 #ifdef PJPG_AVX2
     // (x[16..19] by one store, which the mixers' loads of them read; version
     // 151: the predictions' four with them)
     const __m128i x16 = _mm_setr_epi32(jv_stretch(jv_p16(*dc, dcx)), 256, pin, pin2);
     if constexpr (Z == 2)
-      _mm256_storeu_si256((__m256i*)(x + NT), _mm256_inserti128_si256(_mm256_castsi128_si256(x16), zv, 1));
+      _mm256_storeu_si256((__m256i*)(x + 16), _mm256_inserti128_si256(_mm256_castsi128_si256(x16), zv, 1));
     else
-      _mm_storeu_si128((__m128i*)(x + NT), x16);
+      _mm_storeu_si128((__m128i*)(x + 16), x16);
 #else
-    x[NT] = jv_stretch(jv_p16(*dc, dcx));
-    x[NT + 1] = 256;
-    x[NT + 2] = pin;
-    x[NT + 3] = pin2;
+    x[16] = jv_stretch(jv_p16(*dc, dcx));
+    x[17] = 256;
+    x[18] = pin;
+    x[19] = pin2;
     if constexpr (Z == 2)
-      for (int j = 0; j < 4; j++) x[NX + j] = zv[j];
+      for (int j = 0; j < 4; j++) x[JV_NX + j] = zv[j];
 #endif
     if (pxl) pxset();
     const int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
-    const sz nx = (sz)n * NIN;
-    i32* w3 = W[3] + (sz)(s3 * 16) * NIN + nx;
+    const sz nx = (sz)n * JV_NIN;
+    i32* w3 = W[3] + (sz)(s3 * 16) * JV_NIN + nx;
     i32* wf = wfb + (sz)n * 8;
     // (version 148) the candidate's state picks the fourth mixer's row and
     // the final one's (the drawn set 1.1 % smaller, mma.jpg 0.5 %)
     if (mvh && (mexp >= 0 || mdv)) {
       int h;
       if (mexp >= 0) {
-        const i32 sm = mexp ? x[NM] : -x[NM];
+        const i32 sm = mexp ? x[JV_NM] : -x[JV_NM];
         h = mexp * 4 + (sm < 0 ? 0 : sm < 256 ? 1 : sm < 768 ? 2 : 3);
       } else
         h = 7 + mdv;
       h = h * 15 + mb / 5;
       if (!WH) hopen();
-      w3 = WH + (sz)h * 16 * NIN + nx, wf = WH + (sz)JV_MH * 16 * NIN + ((sz)h * 16 + (sz)n) * 8;
+      w3 = WH + (sz)h * 16 * JV_NIN + nx, wf = WH + (sz)JV_MH * 16 * JV_NIN + ((sz)h * 16 + (sz)n) * 8;
     }
     i32* const wk[4] = {wb[0] + nx, wb[1] + nx, wb[2] + nx, w3};
     alignas(32) i32 y[8];
-    jv_dot4<NIN>(wk, x, y);
+    jv_dot4(wk, x, y);
     y[4] = 256, y[5] = y[6] = y[7] = 0;
 #ifdef PJPG_AVX2
     // (jv_dot<8>() a product at a time: on the way to the coder, sooner
@@ -1242,21 +1241,21 @@ struct jv_fam {
     b = bb;
 #ifdef PJPG_AVX2
     if (vg)
-      jv_wrc<NT, true>(gbase, roff, row, n, ve, vc, b, (u32)C::lim);
+      jv_wr16<true>(gbase, roff, row, n, ve0, ve1, vc, b, (u32)C::lim);
     else
-      jv_wrc<NT, false>(gbase, roff, row, n, ve, vc, b, (u32)C::lim);
+      jv_wr16<false>(gbase, roff, row, n, ve0, ve1, vc, b, (u32)C::lim);
 #else
-    for (int i = 0; i < NT; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
+    for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
 #endif
     if (ENC && csn) saw(n, b);
     jv_upd(*dc, dcx, b, (u32)C::limz);
 #ifdef PJPG_AVX2
     if (vg)
-      jv_train4<NIN, true>(wk, x, y, b, (lr * LK) >> 4);
+      jv_train4<true>(wk, x, y, b, (lr * LK) >> 4);
     else
-      jv_train4<NIN, false>(wk, x, y, b, (lr * LK) >> 4);
+      jv_train4<false>(wk, x, y, b, (lr * LK) >> 4);
 #else
-    jv_train4<NIN, false>(wk, x, y, b, (lr * LK) >> 4);
+    jv_train4(wk, x, y, b, (lr * LK) >> 4);
 #endif
     // (a class's 0 leaves the final mixer as it is: its weights within
     // the bounds, an update of step 0 changes none)
@@ -1450,7 +1449,7 @@ struct jv_fam {
     const u32 c0 = c >= 0 && c < JD_B ? hf[JD_B + 1 + c] : 0;
     const u32 pb = b ? P(b) : hf[JD_B], nb = b ? P(1 - b) : 0;
     const u32 num = pb - P(a) + P(1 - a) - nb - (a ? 0 : c0), den = pb - P(lo) + P(1 - lo) - nb - (lo ? 0 : c0);
-    x[NH] = stretch_ratio((i64)num * 2 + 1, (i64)den * 2 + 2);
+    x[JV_NH] = stretch_ratio((i64)num * 2 + 1, (i64)den * 2 + 2);
   }
   // (and the sign's: the share at hpc - m of those at hpc - m and hpc + m;
   // without it, the 6 test images saved twice 0.14 to 1.45 % larger)
@@ -1465,12 +1464,12 @@ struct jv_fam {
       return;
     }
     if (a > 255) {
-      x[NH] = 0;
+      x[JV_NH] = 0;
       return;
     }
     const u32 tb = b && b <= 256 ? hpre(hf, (u32)b) : hf[256];
     const u32 num = tb - hpre(hf, (u32)a), den = tb - (lo ? hpre(hf, (u32)lo) : 0);
-    x[NH] = stretch_ratio((i64)num * 2 + 1, (i64)den * 2 + 2);
+    x[JV_NH] = stretch_ratio((i64)num * 2 + 1, (i64)den * 2 + 2);
   }
 
   // --- a value: v coded (ENC), or decoded, given the contexts select()ed.
@@ -1534,7 +1533,7 @@ struct jv_fam {
       mset(0, (i64)1 << e0, 0, 0);
       if (!bit<0, Z>(JS_ZERO, a >= (1u << e0))) {
         if (!e0) {
-          pin = pin2 = 0, x[NH] = 0;
+          pin = pin2 = 0, x[JV_NH] = 0;
           return 0;
         }
         // below 2^e0: zero, then the exponent by unary up to e0 - 1
@@ -1543,7 +1542,7 @@ struct jv_fam {
         if (hh) hset(1, 0, (i64)1 << e0);
         mset(0, 1, 0, (i64)1 << e0);
         if (!bit<0, Z>(JS_ZERO, a != 0)) {
-          pin = pin2 = 0, x[NH] = 0;
+          pin = pin2 = 0, x[JV_NH] = 0;
           return 0;
         }
         up = false;
@@ -1612,9 +1611,9 @@ struct jv_fam {
       pin2 = stretch_ratio(fn, fp + fn);
     }
     if constexpr (HDC)
-      x[NH] = hh ? hsign(m) : 0;
+      x[JV_NH] = hh ? hsign(m) : 0;
     else
-      x[NH] = 0;
+      x[JV_NH] = 0;
     mset_sign(m);
     u32 neg = bit<1, Z>(JS_SIGN, v < 0);
     pin = pin2 = 0;

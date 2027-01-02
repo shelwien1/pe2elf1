@@ -7,15 +7,14 @@
     MOD/l3/<family>_h.inc. Edit this file and the .idx, not MOD/;
     ../../mk.sh regenerates both.
 
-    `_T0`-`_T7` or `_T15` are the counter tables, NT of them: the .idx's
-    x0 to x7, or to x15 (16 cells a row, one per decision slot), `_Z` the distance counters (by z, the distance's bucket
+    `_T0`-`_T15` are the sixteen counter tables (16 cells a row, one per
+    decision slot), `_Z` the distance counters (by z, the distance's bucket
     and the slot), `_G` the sign counters (by the sign prediction's bucket
     and the magnitude's closeness to the prediction).  The mixers, the final
     mixer and the APMs are jv_fam's own (jfam.inc).  */
 
 void H3_ls_make( const H_ls_v & D, jvx & X ) {
-  int x0, x1, x2, x3, x4, x5, x6, x7, m0, m1, m2, a0, a1, z;
-  int x8, x9, x10, x11, x12, x13, x14, x15;
+  int x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, m0, m1, m2, a0, a1, z;
   H_ls_VARS(H_LOCAL)
 
   x0 = 0;
@@ -149,21 +148,17 @@ struct V3_ls {
   static void init(T* t) { t->FCX(Init)(); }
   static void quit(T* t) { t->FCX(Quit)(); }
   static u64 bytes(const T* t) { return t->FCX(Size); }
-  // the counter tables (a multiple of 8)
-  static constexpr int NT = 16;
   static INLINE u32* tab(T* t, int i) {
-    u32* const p[NT] = {t->FCX(T0), t->FCX(T1), t->FCX(T2), t->FCX(T3), t->FCX(T4), t->FCX(T5),
-                        t->FCX(T6), t->FCX(T7),
-                        t->FCX(T8), t->FCX(T9), t->FCX(T10), t->FCX(T11),
-                        t->FCX(T12), t->FCX(T13), t->FCX(T14), t->FCX(T15)
-    };
+    u32* const p[16] = {t->FCX(T0), t->FCX(T1), t->FCX(T2), t->FCX(T3), t->FCX(T4), t->FCX(T5),
+                        t->FCX(T6), t->FCX(T7), t->FCX(T8), t->FCX(T9), t->FCX(T10), t->FCX(T11),
+                        t->FCX(T12), t->FCX(T13), t->FCX(T14), t->FCX(T15)};
     return p[i];
   }
   static INLINE u32* Z(T* t) { return t->FCX(Z); }
   static INLINE u32* G(T* t) { return t->FCX(G); }
   // a table's index: 0 direct, else hashed into 2^h rows
-  static const int hc[NT];
-  static const sz kc[NT];  // its rows
+  static const int hc[16];
+  static const sz kc[16];  // its rows
   // the mixers' and APMs' rows
   static const int kM0, kM1, kM2, kS0, kS1, kZ;
   // the counters' limits, the parametric scale, the mixers' rates (first
@@ -179,16 +174,13 @@ struct V3_ls {
   static const int arz, ars, are, arm, bz0, bz1, bz2, bs0, bs1, bs2, be0, be1, be2, bm0, bm1, bm2;
 };
 #define set const int V3_ls::
-set hc[NT] = {
-    FC_HASH(FCX(x0_Volume), FCX(h0)), FC_HASH(FCX(x1_Volume), FCX(h1)),
-    FC_HASH(FCX(x2_Volume), FCX(h2)), FC_HASH(FCX(x3_Volume), FCX(h3)),
-    FC_HASH(FCX(x4_Volume), FCX(h4)), FC_HASH(FCX(x5_Volume), FCX(h5)),
-    FC_HASH(FCX(x6_Volume), FCX(h6)), FC_HASH(FCX(x7_Volume), FCX(h7)),
-    FC_HASH(FCX(x8_Volume), FCX(h8)), FC_HASH(FCX(x9_Volume), FCX(h9)),
-    FC_HASH(FCX(x10_Volume), FCX(h10)), FC_HASH(FCX(x11_Volume), FCX(h11)),
-    FC_HASH(FCX(x12_Volume), FCX(h12)), FC_HASH(FCX(x13_Volume), FCX(h13)),
-    FC_HASH(FCX(x14_Volume), FCX(h14)), FC_HASH(FCX(x15_Volume), FCX(h15)),
-};
+set hc[16] = {
+    FC_HASH(FCX(x0_Volume), FCX(h0)),   FC_HASH(FCX(x1_Volume), FCX(h1)),   FC_HASH(FCX(x2_Volume), FCX(h2)),
+    FC_HASH(FCX(x3_Volume), FCX(h3)),   FC_HASH(FCX(x4_Volume), FCX(h4)),   FC_HASH(FCX(x5_Volume), FCX(h5)),
+    FC_HASH(FCX(x6_Volume), FCX(h6)),   FC_HASH(FCX(x7_Volume), FCX(h7)),   FC_HASH(FCX(x8_Volume), FCX(h8)),
+    FC_HASH(FCX(x9_Volume), FCX(h9)),   FC_HASH(FCX(x10_Volume), FCX(h10)), FC_HASH(FCX(x11_Volume), FCX(h11)),
+    FC_HASH(FCX(x12_Volume), FCX(h12)), FC_HASH(FCX(x13_Volume), FCX(h13)), FC_HASH(FCX(x14_Volume), FCX(h14)),
+    FC_HASH(FCX(x15_Volume), FCX(h15))};
 set kM0 = (int)FCX(m0_Volume);
 set kM1 = (int)FCX(m1_Volume);
 set kM2 = (int)FCX(m2_Volume);
@@ -228,16 +220,13 @@ set fks = tc_clamp(FCX(fks), 0, 63);
 set fke = tc_clamp(FCX(fke), 0, 63);
 set fkm = tc_clamp(FCX(fkm), 0, 63);
 #undef set
-const sz V3_ls::kc[NT] = {
-    tc_rows(FCX(x0_Volume), FCX(h0)), tc_rows(FCX(x1_Volume), FCX(h1)),
-    tc_rows(FCX(x2_Volume), FCX(h2)), tc_rows(FCX(x3_Volume), FCX(h3)),
-    tc_rows(FCX(x4_Volume), FCX(h4)), tc_rows(FCX(x5_Volume), FCX(h5)),
-    tc_rows(FCX(x6_Volume), FCX(h6)), tc_rows(FCX(x7_Volume), FCX(h7)),
-    tc_rows(FCX(x8_Volume), FCX(h8)), tc_rows(FCX(x9_Volume), FCX(h9)),
-    tc_rows(FCX(x10_Volume), FCX(h10)), tc_rows(FCX(x11_Volume), FCX(h11)),
-    tc_rows(FCX(x12_Volume), FCX(h12)), tc_rows(FCX(x13_Volume), FCX(h13)),
-    tc_rows(FCX(x14_Volume), FCX(h14)), tc_rows(FCX(x15_Volume), FCX(h15)),
-};
+const sz V3_ls::kc[16] = {
+    tc_rows(FCX(x0_Volume), FCX(h0)),   tc_rows(FCX(x1_Volume), FCX(h1)),   tc_rows(FCX(x2_Volume), FCX(h2)),
+    tc_rows(FCX(x3_Volume), FCX(h3)),   tc_rows(FCX(x4_Volume), FCX(h4)),   tc_rows(FCX(x5_Volume), FCX(h5)),
+    tc_rows(FCX(x6_Volume), FCX(h6)),   tc_rows(FCX(x7_Volume), FCX(h7)),   tc_rows(FCX(x8_Volume), FCX(h8)),
+    tc_rows(FCX(x9_Volume), FCX(h9)),   tc_rows(FCX(x10_Volume), FCX(h10)), tc_rows(FCX(x11_Volume), FCX(h11)),
+    tc_rows(FCX(x12_Volume), FCX(h12)), tc_rows(FCX(x13_Volume), FCX(h13)), tc_rows(FCX(x14_Volume), FCX(h14)),
+    tc_rows(FCX(x15_Volume), FCX(h15))};
 #undef FC_HASH
 #undef FCX
 #undef FC_CAT

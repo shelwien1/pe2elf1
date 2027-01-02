@@ -169,14 +169,11 @@ The `.inc` template is copied through into `_p.inc` with substitutions:
 prefix after its first `_`: `H9_skp` gives `skp`). The template of
 `foo.idx` is `foo.inc`, or else `family.inc` beside it, one template for
 every `.idx` of the directory: pjpg's levels have one each,
-`IDX/l<L>/family.inc`, since a level's families differ only in their names
-(and the value families in how many counter tables they have).
+`IDX/l<L>/family.inc`, since a level's families differ only in their names.
 
 | marker | expands to |
 |---|---|
 | `MakeIndex <name>,...` | the index-building statements |
-| `%NAME?%` at a line's start | the line, without the marker, if the `.idx` has an `Index NAME`; else nothing |
-| `%NAME!%` at a line's start | the line if it has none |
 | `Table( T, %M%N, size )` | storage, lifted out into the struct of `_h.inc` — see §9 |
 
 Every other line is copied as it is (`#define` and `#include` lines too:
