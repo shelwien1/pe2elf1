@@ -523,12 +523,15 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
 // sums forward and to the errors backward (they are the inputs of matrices
 // of one group).  The inputs in local memory, a lane's bf16 in pairs, a
 // word each (rows apart by 4 banks mod 8: a warp's loads of a fragment hit
-// 32 banks).  Activations, errors and partial sums as fwdbwd's; 4 barriers a
-// step forward (fwdbwd: 6) and 3 backward (4): the next step's input x and
-// the errors of O' one step ahead.  What waits on no product is out of the
-// steps: the window's symbols and the nodes of their bits in local memory at
-// the start, the partial sums a step adds to (VP, VBP, EP) loaded a phase or
-// a step before (their last writer is the same work-item)
+// 32 banks).  Activations, errors and partial sums as fwdbwd's; 2 barriers a
+// step forward (fwdbwd: 6) and 2 backward (4): only the recurrence waits on
+// them.  Forward, O and the nodes a step behind it, the partial sums two
+// (O reads the h that z,r read); backward, O' a step ahead (its errors are
+// the forward's dy), its elementwise work after dh (the same work-item's).
+// What waits on no product is out of the steps: the window's symbols and
+// the nodes of their bits in local memory at the start, the partial sums a
+// step adds to (VP, VBP, EP) loaded a phase or a step before (their last
+// writer is the same work-item)
 #define KS (TH/TE)                      // warps a tile of E rows (by inputs)
 #define SWE (E/2+4)                     // a lane's words in local memory of an input of E, of H
 #define SWH (H/2+4)
@@ -606,7 +609,7 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   const int lid = get_local_id(0), wp = lid>>5, g = (lid&31)>>2, qq = lid&3, g0 = get_group_id(1)*LB, sl = get_group_id(2);
   if( !SPI(on) ) return;
 #ifdef FBPROF
-  ulong pf[FBN] = {0};
+  uint pf[FBN] = {0};                   // (a window's clocks: 32-bit, fewer registers)
   uint pc_;
   ASM volatile("mov.u32 %0, %%clock;" : "=r"(pc_));
 #endif
@@ -617,20 +620,52 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   Q += wb; QM += (size_t)sl*QMT*32+(lid&31); LSX += sl*NG*3;
   D += LAY[sl*LS+5]; ST += (size_t)LAY[sl*LS+6]; IDX += sl*256; TID += sl*256;
   HS += (size_t)LAY[sl*LS+7]*H; LOSS += LAY[sl*LS+7];
-  SYM += ab; AH += (size_t)sl*(T+1)*NLP*H; AZ += ab*H; AR += ab*H; AC += ab*H; ARH += ab*H; AMK += ab*H;
-  ADY += ab*E; ADZ += ab*H; ADR += ab*H; ADC += ab*H;
-  EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
+  SYM += ab;
+  const uint voP = (uint)sl*NLP*255*E, voB = (uint)sl*NLP*255;
+  // the forward's activations by 32-bit indices, the slot's offsets in them
+  // (the buffers need no registers through it)
+  const uint aoA = (uint)sl*(T+1)*NLP*H, aoH = (uint)ab*H, aoE = (uint)ab*E;
   const uint w = SPI(w), lo = SPI(lo);
   const float alpha = SPF(alpha);
   // the groups' steps (z, r, c, O), 1 before quantizing
   const bool qn = SPI(qon)!=0;
   const float kz = qn ? exp2(LSX[3]) : 1.0f, kr = qn ? exp2(LSX[6]) : 1.0f, kc = qn ? exp2(LSX[9]) : 1.0f, ko = qn ? exp2(LSX[12]) : 1.0f;
-  __local uint xsw[2][LB][SWE], hsw[LB][SWH], rhsw[LB][SWH], dysw[2][LB][SWE], dgw[3][LB][SWH];   // dgw: dz dr dc
-  __local float hf[LB][H], yp[KS][LB][E], ep[KS][LB][E], gp[LB][4];
-  __local float erb[LB][8], sbb[LB][8], lbb[LB][8], dgb[LB][T], gq[H];
+  // local memory: the forward's and the backward's arrays in one union (a
+  // barrier between them), 3 work-groups a compute unit (cc 8.6: 100 KB)
+  __local union {
+    struct {
+      float vrow[LB][8][E+4];           // the nodes' rows of V (+4: a warp's float4 of 8 rows on 32 banks)
+      uint xsw[2][LB][SWE], hsw[LB][SWH], rhsw[LB][SWH];
+      float hf[LB][H], yp[2][KS][LB][E], gp[LB][4], erb[LB][8], sbb[LB][8], lbb[LB][8], gq[H];
+      uint nft[LB][8][TW], mvw[LB][8];
+      uchar syb[LB][T], ndb[LB][T][8];
+    } f;
+    struct {
+      uint dysw[2][LB][SWE], dgw[2][3][LB][SWH];   // dgw: dz dr dc
+      float ep[KS][LB][E];
+    } b;
+  } U __attribute__((aligned(16)));
+#define vrow U.f.vrow
+#define xsw U.f.xsw
+#define hsw U.f.hsw
+#define rhsw U.f.rhsw
+#define hf U.f.hf
+#define yp U.f.yp
+#define gp U.f.gp
+#define erb U.f.erb
+#define sbb U.f.sbb
+#define lbb U.f.lbb
+#define gq U.f.gq
+#define nft U.f.nft
+#define mvw U.f.mvw
+#define syb U.f.syb
+#define ndb U.f.ndb
+#define dysw U.b.dysw
+#define dgw U.b.dgw
+#define ep U.b.ep
+  __local float dgb[LB][T];
   __local ushort symb[LB][T];
-  __local uchar syb[LB][T], ndb[LB][T][8];
-  __local uint nft[LB][8][TW], eft[LB][TW], mvw[LB][8];
+  __local uint eft[LB][TW];
   MMA_LOC
   const uint t0 = w*T;
   const int TT = (int)min((uint)T, cs-t0);
@@ -703,7 +738,7 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
     const int row = R0+(i>>1), ln = 2*qq+(i&1);
     h[i] = w==0 ? 0.0f : HS[(lo+g0+ln)*H+row];
     hf[ln][row] = h[i];
-    STS(AH+ACT(0, g0+ln)*H+row, h[i]);
+    STS(AH+(aoA+ACT(0, g0+ln)*H+row), h[i]);
   }
   ALL(p, 2) hsw[2*qq+p][R0/2] = bf2(h[p], h[2+p]);
   PREP(0)
@@ -711,14 +746,25 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   uint4 fzx[TE], frx[TE], fcx[TE], fzh[TH], frh[TH], fch[TH], fo[TE];
   LDR(LD_ZR LD_C LD_O)
   float lossacc = 0, mg = 0;
+  float vp[NXP][8][2];                  // the old partial sums of the step whose sums come next
   barrier(CLK_LOCAL_MEM_FENCE);
   FBT(0)
-  for( int t = 0; t<TT; t++ ) {
+  // the steps pipelined: the recurrence's step t (z,r then c,h) beside O and
+  // the nodes of step t-1 and the partial sums of step t-2, 2 barriers a step.
+  // O of step t-1 and z,r of step t read the same h (of step t-1), so they
+  // are one phase; its nodes go with c,h of step t, their sums with z,r of
+  // step t+1 (yp by the step's parity).  Only the recurrence waits on the
+  // barriers: the nodes and the sums wait on nothing of their phase, and
+  // their latency is under its weights' loads.  Each value's operations as
+  // before, in the same order
+  for( int t = 0; t<TT+2; t++ ) {
     const int tb = t&1;
+    const bool rc = t<TT, oo = t>=1 && t<=TT, su = t>=2;
     float z[4], rr[4], rh[4];
     int mk[4];
-    {
-      LDP(LD_ZR)
+    // phase A: z,r of step t; the sums of step t-2; O and the gate of step t-1
+    if( rc ) { LDP(LD_ZR) }
+    if( rc ) {
       ZERO4(cz); ZERO4(cr);
       ALL(k, TE) { const uint b0 = B0(xsw[tb], k), b1 = B1(xsw[tb], k); MMAB(cz, fzx[k], b0, b1); MMAB(cr, frx[k], b0, b1); }
       ALL(k, TH) { const uint b0 = B0(hsw, k), b1 = B1(hsw, k); MMAB(cz, fzh[k], b0, b1); MMAB(cr, frh[k], b0, b1); }
@@ -730,10 +776,91 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
       }
       ALL(p, 2) rhsw[2*qq+p][R0/2] = bf2(rh[p], rh[2+p]);
     }
+    if( oo ) { LDP(LD_O) }
+    if( su ) {
+      const int s = t-2;
+      ALL(m, NXP) if( xl[m]<LB ) {
+        const int ln = g0+xl[m], r0 = 2*xw[m];
+        float y[2], dy[2] = {0.0f, 0.0f}, vq[8][2];
+        ALL(j, 2) { float s_ = 0; ALL(k, KS) s_ += yp[s&1][k][xl[m]][r0+j]; y[j] = ko*s_; }
+        ALL(b, 8) { const int nd = ndb[xl[m]][s][b]; ALL(j, 2) vq[b][j] = nd!=0xff ? vrow[xl[m]][b][r0+j] : 0.0f; }
+        ALL(b, 8) {
+          const int nd = ndb[xl[m]][s][b];
+          if( nd!=0xff ) {
+            const float e_ = erb[xl[m]][b];
+            ALL(j, 2) { dy[j] += e_*vq[b][j]; VP[voP+(nd*NLP+ln)*E+r0+j] = vp[m][b][j]+e_*clamp(y[j], -8.0f, 8.0f); }
+          }
+        }
+        ALL(j, 2) STS(ADY+(aoE+ACT(s, ln)*E+r0+j), dy[j]*(y[j]>-8.0f && y[j]<8.0f ? 1.0f : 0.0f));
+      }
+      if( nr && nb==0 ) {
+        float dg = 0;
+        ALL(b, 8) { dg += erb[nv][b]*sbb[nv][b]; lossacc += lbb[nv][b]; }
+        dgb[nv][s] = mg==1.0f || mg*dg>0.0f ? dg : 0.0f;
+      }
+    }
+    if( oo ) {
+      // O (a part of its inputs) and the gate (in float, by quarters), of h of step t-1
+      ZERO4(co);
+      ALL(k, TE) MMX(co, fo[k], hsw, ks*TE+k)
+      ALL(i, 4) yp[(t-1)&1][ks][2*qq+(i&1)][RE+(i>>1)] = co[i];
+      if( wp==TH-1 ) {
+        const int ln = (lid&31)>>2, pt = lid&3;
+        float s_ = 0;
+        ALL(k, H/4) s_ += gq[pt*(H/4)+k]*hf[ln][pt*(H/4)+k];
+        gp[ln][pt] = s_;
+      }
+    }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(2)
-    {
-      LDP(LD_C)
+    // phase B: the nodes of step t-1; c,h of step t; the next x
+    if( rc ) { LDP(LD_C) }
+    if( oo ) {
+      const int s = t-1;
+      if( nr ) {
+        float er = 0, sb = 0, lb = 0;
+        const uint at = ni+t0+s;
+        const int sy = syb[nv][s], nd = ndb[nv][s][nb];
+        const float ga = gbv+gp[nv][0]+gp[nv][1]+gp[nv][2]+gp[nv][3];
+        if( nb==0 ) mg = ga>-1.0f && ga<4.0f ? 1.0f : ga>=4.0f ? 2.0f : -2.0f;      // as the host's (train.inc)
+        if( nd!=0xff ) {
+          // the node's partial sum of VB, its own (no other work-item has
+          // the node: a bit's place has its own nodes)
+          const float vb = (nft[nv][nb][s>>5]>>(s&31))&1 ? 0.0f : VBP[voB+(g0+nv)*NN+nd];
+          const int bit = (sy>>(7-nb))&1;
+          // V's row 4 at a time (16-byte aligned: H, E and the slots' weights
+          // multiples of 16, 16, 4), the sums in fwdbwd's order; the row to
+          // vrow, for the sums
+          __global const float4* v4 = (__global const float4*)(Q+L.V+nd*E);
+          float p4 = 0;
+          PRAG(unroll 2) for( int k4 = 0; k4<E/4; k4++ ) {
+            const float4 v = v4[k4];
+            *(__local float4*)&vrow[nv][nb][4*k4] = v;
+            float y[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            ALL(s_, KS) ALL(j, 4) y[j] += yp[s&1][s_][nv][4*k4+j];
+            p4 += v.x*clamp(ko*y[0], -8.0f, 8.0f); p4 += v.y*clamp(ko*y[1], -8.0f, 8.0f);
+            p4 += v.z*clamp(ko*y[2], -8.0f, 8.0f); p4 += v.w*clamp(ko*y[3], -8.0f, 8.0f);
+          }
+          sb = ST[(size_t)at*8+nb]*(1.0f/256)*alpha;
+          const float p = sigm(clamp(sb*(1.0f+clamp(ga, -1.0f, 4.0f))+Q[L.VB+nd]+p4, -12.0f, 12.0f));
+          lb = -log2(bit ? p : 1.0f-p);
+          er = p-bit;
+          VBP[voB+(g0+nv)*NN+nd] = vb+er;
+        }
+        erb[nv][nb] = er; sbb[nv][nb] = sb; lbb[nv][nb] = lb;
+      }
+    }
+    if( oo ) {
+      // the old partial sums that the next phase's sums add to, by the words'
+      // owners (loaded here: fewer registers while z,r's weights are)
+      const int s = t-1;
+      ALL(m, NXP) if( xl[m]<LB ) ALL(b, 8) {
+        const int nd = ndb[xl[m]][s][b];
+        const bool ld = nd!=0xff && !((nft[xl[m]][b][s>>5]>>(s&31))&1);
+        ALL(j, 2) vp[m][b][j] = ld ? VP[voP+(nd*NLP+g0+xl[m])*E+2*xw[m]+j] : 0.0f;
+      }
+    }
+    if( rc ) {
       ZERO4(cx); ZERO4(ch);
       ALL(k, TE) MMX(cx, fcx[k], xsw[tb], k)
       ALL(k, TH) MMX(ch, fch[k], rhsw, k)
@@ -743,106 +870,34 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
         mk[i] |= ac>-8.0f && ac<8.0f ? 4 : 0;
         const float c = 2.0f*sigm(2.0f*clamp(ac, -8.0f, 8.0f))-1.0f;
         h[i] = (1.0f-z[i])*h[i]+z[i]*c;
-        const int al = ACT(t, g0+ln)*H+row;
-        STS(AH+al+NLP*H, h[i]); STS(AZ+al, z[i]); STS(AR+al, rr[i]); STS(AC+al, c); AMK[al] = (uchar)mk[i];
+        const uint al = aoH+ACT(t, g0+ln)*H+row;
+        STS(AH+(aoA-aoH+al+NLP*H), h[i]); STS(AZ+al, z[i]); STS(AR+al, rr[i]); STS(AC+al, c); AMK[al] = (uchar)mk[i];
         hf[ln][row] = h[i];
       }
       // r*h, which wgemm alone reads: bf16, a word of lanes 2qq and 2qq+1
       // (its k and k+1) for each row
-      STS2((__global uint*)ARH+(ACT(t, g0)/2+qq)*H+R0, bf2(rh[0], rh[1]), bf2(rh[2], rh[3]));
+      STS2((__global uint*)ARH+(aoH+(ACT(t, g0)/2+qq)*H+R0), bf2(rh[0], rh[1]), bf2(rh[2], rh[3]));
       ALL(p, 2) hsw[2*qq+p][R0/2] = bf2(h[p], h[2+p]);
+      if( t+1<TT ) PREP(t+1)
     }
-    barrier(CLK_LOCAL_MEM_FENCE);
+    barrier(CLK_LOCAL_MEM_FENCE);            // (after the last: the union's backward arrays next)
     FBT(3)
-    // O (a part of its inputs), the gate (in float, by quarters), the next x
-    {
-      LDP(LD_O)
-      ZERO4(co);
-      ALL(k, TE) MMX(co, fo[k], hsw, ks*TE+k)
-      ALL(i, 4) yp[ks][2*qq+(i&1)][RE+(i>>1)] = co[i];
-    }
-    if( wp==TH-1 ) {
-      const int ln = (lid&31)>>2, pt = lid&3;
-      float s_ = 0;
-      ALL(k, H/4) s_ += gq[pt*(H/4)+k]*hf[ln][pt*(H/4)+k];
-      gp[ln][pt] = s_;
-    }
-    if( t+1<TT ) PREP(t+1)
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(4)
-    // the partial sums this step adds to, loaded now (so that the next phase
-    // waits on none): VP by the words' owners, VBP by the lanes' nb 0
-    float vp[NXP][8][2], vb[8];
-    ALL(m, NXP) if( xl[m]<LB ) ALL(b, 8) {
-      const int nd = ndb[xl[m]][t][b];
-      const bool ld = nd!=0xff && !((nft[xl[m]][b][t>>5]>>(t&31))&1);
-      ALL(j, 2) vp[m][b][j] = ld ? VP[(nd*NLP+g0+xl[m])*E+2*xw[m]+j] : 0.0f;
-    }
-    if( nr && nb==0 ) ALL(b, 8) { const int nd = ndb[nv][t][b]; vb[b] = nd!=0xff && !((nft[nv][b][t>>5]>>(t&31))&1) ? VBP[(g0+nv)*NN+nd] : 0.0f; }
-    if( nr ) {
-      float er = 0, sb = 0, lb = 0;
-      const uint at = ni+t0+t;
-      const int sy = syb[nv][t], nd = ndb[nv][t][nb];
-      const float ga = gbv+gp[nv][0]+gp[nv][1]+gp[nv][2]+gp[nv][3];
-      if( nb==0 ) mg = ga>-1.0f && ga<4.0f ? 1.0f : ga>=4.0f ? 2.0f : -2.0f;      // as the host's (train.inc)
-      if( nd!=0xff ) {
-        const int bit = (sy>>(7-nb))&1;
-        // V's row 4 at a time (16-byte aligned: H, E and the slots' weights
-        // multiples of 16, 16, 4), the sums in fwdbwd's order
-        __global const float4* v4 = (__global const float4*)(Q+L.V+nd*E);
-        float p4 = 0;
-        PRAG(unroll 2) for( int k4 = 0; k4<E/4; k4++ ) {
-          const float4 v = v4[k4];
-          float y[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-          ALL(s_, KS) ALL(j, 4) y[j] += yp[s_][nv][4*k4+j];
-          p4 += v.x*clamp(ko*y[0], -8.0f, 8.0f); p4 += v.y*clamp(ko*y[1], -8.0f, 8.0f);
-          p4 += v.z*clamp(ko*y[2], -8.0f, 8.0f); p4 += v.w*clamp(ko*y[3], -8.0f, 8.0f);
-        }
-        sb = ST[(size_t)at*8+nb]*(1.0f/256)*alpha;
-        const float p = sigm(clamp(sb*(1.0f+clamp(ga, -1.0f, 4.0f))+Q[L.VB+nd]+p4, -12.0f, 12.0f));
-        lb = -log2(bit ? p : 1.0f-p);
-        er = p-bit;
-      }
-      erb[nv][nb] = er; sbb[nv][nb] = sb; lbb[nv][nb] = lb;
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(5)
-    // the partial sums (as fwdbwd's)
-    ALL(m, NXP) if( xl[m]<LB ) {
-      const int ln = g0+xl[m], r0 = 2*xw[m];
-      float y[2], dy[2] = {0.0f, 0.0f}, vq[8][2];
-      ALL(j, 2) { float s_ = 0; ALL(k, KS) s_ += yp[k][xl[m]][r0+j]; y[j] = ko*s_; }
-      ALL(b, 8) { const int nd = ndb[xl[m]][t][b]; ALL(j, 2) vq[b][j] = nd!=0xff ? Q[L.V+nd*E+r0+j] : 0.0f; }
-      ALL(b, 8) {
-        const int nd = ndb[xl[m]][t][b];
-        if( nd!=0xff ) {
-          const float e_ = erb[xl[m]][b];
-          ALL(j, 2) { dy[j] += e_*vq[b][j]; VP[(nd*NLP+ln)*E+r0+j] = vp[m][b][j]+e_*clamp(y[j], -8.0f, 8.0f); }
-        }
-      }
-      ALL(j, 2) STS(ADY+ACT(t, ln)*E+r0+j, dy[j]*(y[j]>-8.0f && y[j]<8.0f ? 1.0f : 0.0f));
-    }
-    if( nr && nb==0 ) {
-      const int ln = g0+nv;
-      float dg = 0;
-      ALL(b, 8) {
-        const int nd = ndb[nv][t][b];
-        dg += erb[nv][b]*sbb[nv][b];
-        lossacc += lbb[nv][b];
-        if( nd!=0xff ) VBP[ln*NN+nd] = vb[b]+erb[nv][b];
-      }
-      dgb[nv][t] = mg==1.0f || mg*dg>0.0f ? dg : 0.0f;
-    }
-    FBT(6)
   }
   if( nr && nb==0 ) { const uint lane = lo+g0+nv; LOSS[lane] = (w==0 ? 0.0f : LOSS[lane])+lossacc; }
+  ADZ += ab*H; ADR += ab*H; ADC += ab*H; EP += (size_t)sl*NLP*257*E; BP += sl*NLP*4*H; GBP += sl*NLP;
+  AH += aoA; AZ += aoH; AR += aoH; AC += aoH; ARH += aoH; AMK += aoH; ADY += aoE;
   ALL(i, 4) HS[(lo+g0+2*qq+(i&1))*H+R0+(i>>1)] = h[i];
-  // backward; dh: the gradient from the later steps.  A step's activations
-  // are loaded while the one after it is worked on
+  // backward; dh: the gradient from the later steps.  2 barriers a step: C'
+  // of step t with O' of step t-1 (its errors wait on no step of the
+  // recurrence: dy is the forward's), then Z', R' and X' of step t with the
+  // elementwise work of O' of step t-1 (its dh is this work-item's own); dz
+  // dr dc by the step's parity.  Each value's operations as before, in the
+  // same order.  A step's activations are loaded a step before they are
+  // needed (z1 ..: step t's; z ..: step t-1's), dy two phases before
   float dh[4], bz[4], br[4], bc[4], bg[4], bgb[2] = {0.0f, 0.0f};
-  float z[4], c[4], hp[4], rr[4], yd[NXP][2];
-  int mk[4];
-  int a = ACT(TT-1, g0)*H;               // + the lane's *H + the row
+  float z[4], c[4], hp[4], rr[4], yd[NXP][2], z1[4], c1[4], hp1[4], rr1[4], dhn[4], dz[4], dc[4], co[4];
+  int mk[4], mk1[4];
+  int a = ACT(TT-1, g0)*H, a1 = a;       // + the lane's *H + the row: step t-1's, step t's
   ALL(i, 4) {
     const int al = a+(2*qq+(i&1))*H+R0+(i>>1);
     dh[i] = 0; bz[i] = 0; br[i] = 0; bc[i] = 0; bg[i] = 0;
@@ -851,10 +906,37 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   ALL(m, NXP) if( xl[m]<LB ) {
     const int ay = ACT(TT-1, g0+xl[m])*E+2*xw[m];
     dysw[(TT-1)&1][xl[m]][xw[m]] = bf2(ADY[ay]*ko, ADY[ay+1]*ko);
+    if( TT>1 ) { yd[m][0] = ADY[ay-NLP*E]; yd[m][1] = ADY[ay-NLP*E+1]; }
   }
   const float gw[2] = {Q[L.G+R0], Q[L.G+R0+1]};
   uint4 bo[TE], bch[TH], bzh[TH], brh[TH], bx[3*TE];
   LDR(LD_B1 LD_B2 LD_B3)
+  barrier(CLK_LOCAL_MEM_FENCE);
+  // O' of step s: its activations become step t's and the next are loaded;
+  // its errors from co and dh
+#define OPR(s) { \
+    a1 = a; \
+    ALL(i, 4) { z1[i] = z[i]; c1[i] = c[i]; hp1[i] = hp[i]; rr1[i] = rr[i]; mk1[i] = mk[i]; } \
+    if( (s)>0 ) { \
+      a -= NLP*H; \
+      ALL(i, 4) { const int al = a+(2*qq+(i&1))*H+R0+(i>>1); z[i] = AZ[al]; c[i] = AC[al]; hp[i] = AH[al]; rr[i] = AR[al]; mk[i] = AMK[al]; } \
+    } \
+    ALL(i, 4) { \
+      const float dg = dgb[2*qq+(i&1)][s]; \
+      dhn[i] = dh[i]+dg*gw[i>>1]+co[i]; \
+      dz[i] = dhn[i]*(c1[i]-hp1[i])*z1[i]*(1.0f-z1[i])*(float)(mk1[i]&1); \
+      dc[i] = dhn[i]*z1[i]*(1.0f-c1[i]*c1[i])*(float)((mk1[i]>>2)&1); \
+    } \
+    ALL(p, 2) { dgw[(s)&1][0][2*qq+p][R0/2] = bf2(dz[p]*kz, dz[2+p]*kz); dgw[(s)&1][2][2*qq+p][R0/2] = bf2(dc[p]*kc, dc[2+p]*kc); } \
+  }
+  if( TT>0 ) {
+    LDP(LD_B1)
+    ZERO4(co_);
+    ALL(k, TE) MMX(co_, bo[k], dysw[(TT-1)&1], k)
+    ALL(i, 4) co[i] = co_[i];
+    OPR(TT-1)
+    if( TT>1 ) ALL(m, NXP) if( xl[m]<LB ) dysw[TT&1][xl[m]][xw[m]] = bf2(yd[m][0]*ko, yd[m][1]*ko);
+  }
   barrier(CLK_LOCAL_MEM_FENCE);
   FBT(7)
   // E's gradient: the X matrices' parts of step tt added up, into EP; its
@@ -875,56 +957,44 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   if( TT<1 ) EPLD(0)
   for( int t = TT-1; t>=0; t-- ) {
     const int tb = t&1;
-    float z1[4], c1[4], hp1[4], rr1[4];
-    int mk1[4];
-    const int a1 = a;
-    ALL(i, 4) { z1[i] = z[i]; c1[i] = c[i]; hp1[i] = hp[i]; rr1[i] = rr[i]; mk1[i] = mk[i]; }
-    if( t>0 ) {
-      a -= NLP*H;
-      ALL(i, 4) { const int al = a+(2*qq+(i&1))*H+R0+(i>>1); z[i] = AZ[al]; c[i] = AC[al]; hp[i] = AH[al]; rr[i] = AR[al]; mk[i] = AMK[al]; }
-      ALL(m, NXP) if( xl[m]<LB ) { const int ay = ACT(t-1, g0+xl[m])*E+2*xw[m]; yd[m][0] = ADY[ay]; yd[m][1] = ADY[ay+1]; }
-    }
+    float drh[4], dr[4];
+    // phase P: C' of step t; O' of step t-1 (the products); E's partial sums
+    // of step t+1 out and of step t in; dy of step t-2 loaded
+    if( t>0 ) { LDP(LD_B1) }
+    LDP(LD_B2)
     if( t<TT-1 ) EPST(t+1)
     EPLD(t)
-    float dhn[4], dz[4], dc[4], drh[4], dr[4];
+    if( t>1 ) ALL(m, NXP) if( xl[m]<LB ) { const int ay = ACT(t-2, g0+xl[m])*E+2*xw[m]; yd[m][0] = ADY[ay]; yd[m][1] = ADY[ay+1]; }
     {
-      LDP(LD_B1)
-      ZERO4(co);
-      ALL(k, TE) MMX(co, bo[k], dysw[tb], k)
-      ALL(i, 4) {
-        const float dg = dgb[2*qq+(i&1)][t];
-        dhn[i] = dh[i]+dg*gw[i>>1]+co[i];
-        dz[i] = dhn[i]*(c1[i]-hp1[i])*z1[i]*(1.0f-z1[i])*(float)(mk1[i]&1);
-        dc[i] = dhn[i]*z1[i]*(1.0f-c1[i]*c1[i])*(float)((mk1[i]>>2)&1);
-      }
-      ALL(p, 2) { dgw[0][2*qq+p][R0/2] = bf2(dz[p]*kz, dz[2+p]*kz); dgw[2][2*qq+p][R0/2] = bf2(dc[p]*kc, dc[2+p]*kc); }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(9)
-    {
-      LDP(LD_B2)
       ZERO4(d0); ZERO4(d1);
-      ALL(k, TH) { if( k&1 ) MMX(d1, bch[k], dgw[2], k) else MMX(d0, bch[k], dgw[2], k) }
+      ALL(k, TH) { if( k&1 ) MMX(d1, bch[k], dgw[tb][2], k) else MMX(d0, bch[k], dgw[tb][2], k) }
       ALL(i, 4) {
         drh[i] = d0[i]+d1[i];
         dr[i] = drh[i]*hp1[i]*rr1[i]*(1.0f-rr1[i])*(float)((mk1[i]>>1)&1);
       }
-      ALL(p, 2) dgw[1][2*qq+p][R0/2] = bf2(dr[p]*kr, dr[2+p]*kr);
+      ALL(p, 2) dgw[tb][1][2*qq+p][R0/2] = bf2(dr[p]*kr, dr[2+p]*kr);
+    }
+    if( t>0 ) {
+      ZERO4(co_);
+      ALL(k, TE) MMX(co_, bo[k], dysw[(t-1)&1], k)
+      ALL(i, 4) co[i] = co_[i];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(10)
+    // phase Q: Z', R' and X' of step t, dh; the elementwise work of O' of
+    // step t-1; dy of step t-2 in place
     {
       LDP(LD_B3)
       ZERO4(uz); ZERO4(ur); ZERO4(x0); ZERO4(x1);
-      ALL(k, TH) { MMX(uz, bzh[k], dgw[0], k) MMX(ur, brh[k], dgw[1], k) }
+      ALL(k, TH) { MMX(uz, bzh[k], dgw[tb][0], k) MMX(ur, brh[k], dgw[tb][1], k) }
       ALL(k, 3*TE) {
         const int kt = ks*3*TE+k, s_ = kt/TH, kl = kt%TH;
-        if( k&1 ) MMX(x1, bx[k], dgw[s_], kl) else MMX(x0, bx[k], dgw[s_], kl)
+        if( k&1 ) MMX(x1, bx[k], dgw[tb][s_], kl) else MMX(x0, bx[k], dgw[tb][s_], kl)
       }
       ALL(i, 4) ep[ks][2*qq+(i&1)][RE+(i>>1)] = x0[i]+x1[i];
-      if( t>0 ) ALL(m, NXP) if( xl[m]<LB ) dysw[(t-1)&1][xl[m]][xw[m]] = bf2(yd[m][0]*ko, yd[m][1]*ko);
+      if( t>1 ) ALL(m, NXP) if( xl[m]<LB ) dysw[tb][xl[m]][xw[m]] = bf2(yd[m][0]*ko, yd[m][1]*ko);
       ALL(i, 4) {
-        const int ln = 2*qq+(i&1), al = a1+ln*H+R0+(i>>1);
+        const int ln = 2*qq+(i&1);
         dh[i] = dhn[i]*(1.0f-z1[i])+drh[i]*rr1[i]+(uz[i]+ur[i]);
         const float dg = dgb[ln][t];
         bz[i] += dz[i]; br[i] += dr[i]; bc[i] += dc[i]; bg[i] += dg*h[i];
@@ -937,6 +1007,7 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
       STS2((__global uint*)ADR+ap, bf2(dr[0], dr[1]), bf2(dr[2], dr[3]));
       STS2((__global uint*)ADC+ap, bf2(dc[0], dc[1]), bf2(dc[2], dc[3]));
     }
+    if( t>0 ) OPR(t-1)
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(11)
   }
@@ -951,6 +1022,24 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   if( lid==0 ) { pf[13] = (ulong)TT; for( int k = 0; k<FBN; k++ ) atom_add(PRF+k, pf[k]); }
 #endif
 }
+#undef vrow
+#undef xsw
+#undef hsw
+#undef rhsw
+#undef hf
+#undef yp
+#undef gp
+#undef erb
+#undef sbb
+#undef lbb
+#undef gq
+#undef nft
+#undef mvw
+#undef syb
+#undef ndb
+#undef dysw
+#undef dgw
+#undef ep
 #endif
 
 // a slot's data cost at its final weights (Q, QF): fwdbwd's forward pass
@@ -1452,9 +1541,15 @@ struct NetClBatch {
       qword pf[14] = {0};
       if( D.Read(PRF, pf, sizeof(pf)) && pf[13] ) {
         static const char* const nm[14] = {"setup", "x", "z,r", "c,h", "o,g", "p", "sums", "bwd setup", "acts", "o'", "c'", "z',r',x'", "end", ""};
-        // (net_fbmma: no phase x nor acts, x in o,g)
+        // (net_fbmma: no phase x nor acts; forward, two: z,r with O, the gate
+        // and the sums a step behind; c,h with the nodes and the next x;
+        // backward, two: c' with the products of O' a step ahead; z',r',x'
+        // with its elementwise work)
         say("opencl: %s's clocks a step of a work-group (%llu steps):", mma ? "fbmma" : "fwdbwd", (unsigned long long)pf[13]);
-        for( int k = 0; k<13; k++ ) if( !mma || (k!=1 && k!=8) ) say(" %s %.0f", k==4 && mma ? "o,g,x" : nm[k], double(pf[k])/double(pf[13]));
+        for( int k = 0; k<13; k++ )
+          if( !mma ) say(" %s %.0f", nm[k], double(pf[k])/double(pf[13]));
+          else if( k!=1 && (k<4 || k>6) && k!=8 && k!=9 )
+            say(" %s %.0f", k==2 ? "z,r,o,sums" : k==3 ? "c,h,p" : k==10 ? "c',o'" : k==11 ? "z',r',x',o'" : nm[k], double(pf[k])/double(pf[13]));
         say("\n");
       }
     }

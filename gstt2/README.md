@@ -1509,9 +1509,8 @@ the epochs that are printed or may stop the training:
   barrier), and the weights before quantizing are not integers. A warp
   takes 40 `mma` a step (bf16's rate is fp16's: on a 3090, by
   `tools/mmabench.cpp`'s peak, one every 31 clocks or so of a
-  sub-partition); forward, 4 barriers a step (`net_fwdbwd` 6: the next
-  step's x goes in with O), backward 3 (4: the errors of O' are in place a
-  step ahead). Each phase's fragments are loaded as it starts, 80 KB a
+  sub-partition); forward, 2 barriers a step (`net_fwdbwd` 6), backward 2
+  (4); see below. Each phase's fragments are loaded as it starts, 80 KB a
   work-group and step from the caches (`net_fwdbwd` loads 160): then
   NVIDIA's compiler gives it 166 registers (clang's PTX for sm_86: 226,
   without spills at 168), and a compute unit holds 3 work-groups (enwik8's
@@ -1535,7 +1534,29 @@ the epochs that are printed or may stop the training:
   (EP) before they are added to: the last write of each is the same
   work-item's, so it is in place. The same operations in the same order:
   the stand-in's outputs are the earlier ones to the bit (h 32 to 128, 3 to
-  64 lanes, two windows), and so should the archives be. `GSTT2_CL_MMA=0`
+  64 lanes, two windows), and so should the archives be. Then the steps
+  were pipelined, so that only the recurrence waits on barriers: 2 a step
+  each way, not 4 and 3. Forward, O of step t-1 reads the same h as z,r of
+  step t, so they are one phase, and the nodes of step t-1 go with c,h of
+  step t, their partial sums with z,r of step t+1 (the node work-items keep
+  V's rows in local memory for them, 9 KB); none of these waits on its
+  phase, and their loads overlap the weights'. Backward, the products of O'
+  for step t-1 go with C' of step t (its errors are the forward's dy, so
+  they wait on no step), and its elementwise work follows dh at the end of
+  Z', R', X' of step t (dh is the same work-item's registers); dz, dr and dc
+  by the step's parity. To stay at 3 work-groups a compute unit (cc 8.6:
+  100 KB of local memory) the forward's arrays and the backward's share a
+  union: 24 KB a work-group. Each value's operations are as before and in
+  the same order: through the stand-in every buffer of three windows is
+  the committed kernel's to the bit (h 32 to 128, e 16 to 64, 3 to 64
+  lanes), planted mistakes in the steps' order show up, and book1's archive
+  is the same. clang's PTX for sm_86 takes 240 registers without a cap and
+  spills 40 bytes at 168, loop invariants (addresses, mostly the
+  backward's) reloaded from L1; loaded at the start of the sums' phase,
+  the old partial sums made it 92 bytes (h128 e32: 348, h64 e64: 504; now
+  68 and 244, where the earlier kernel spilled 0 and 24).
+  `GSTT2_CL_FBPROF=1` counts the phases as `z,r,o,sums`, `c,h,p`, `c',o'`
+  and `z',r',x',o'`. `GSTT2_CL_MMA=0`
   turns it off; `GSTT2_CL_MMA=2` runs
   the same through local memory on any device, a test (a CPU's with
   `GSTT2_CL_CPUK=0 GSTT2_CL_LB=8 GSTT2_CL_LP=2`): every buffer it writes is
