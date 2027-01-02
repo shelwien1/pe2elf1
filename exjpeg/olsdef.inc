@@ -22,7 +22,7 @@ inline u64 j_div(u64 a, u32 d, u64) { return a / d; }
 inline void *mem_alloc(sz n) {
   void *p = malloc(n);
   if(!p)
-    throw std::bad_alloc();
+    no_memory();
   return p;
 }
 inline void mem_free(void *p) { free(p); }

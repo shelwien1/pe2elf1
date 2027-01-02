@@ -7,10 +7,16 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 typedef std::vector<byte> Bytes;
 
-struct Error : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-[[noreturn]] inline void fail(const std::string &s) { throw Error(s); }
+extern const char g_name[]; // of the program
+extern const int g_error;   // its exit code for errors
+
+// All errors are final, and this also works without exceptions. Other threads may still be running, so no destructors
+[[noreturn]] inline void fail(const char *what, const char *arg = "") {
+  fflush(stdout);
+  fprintf(stderr, "%s: %s%s\n", g_name, what, arg);
+  _Exit(g_error);
+}
+[[noreturn]] inline void no_memory() { fail("out of memory"); }
 
 inline int iclamp(int x, int a, int b) { return x < a ? a : x > b ? b : x; }
 inline int cdiv(int a, int b) { return (a + b - 1) / b; }

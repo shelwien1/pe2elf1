@@ -1,7 +1,7 @@
 CXX      ?= g++
 CXXFLAGS ?= -O3 -march=x86-64-v3
 # the prediction must be reproducible: no FP contraction, no fast-math
-override CXXFLAGS += -std=c++17 -ffp-contract=off -fno-fast-math -fwrapv -pthread -Wall -Wextra -Wno-misleading-indentation
+override CXXFLAGS += -std=c++17 -fno-rtti -fno-exceptions -ffp-contract=off -fno-fast-math -fwrapv -pthread -Wall -Wextra -Wno-misleading-indentation
 INCS = $(wildcard *.inc)
 
 all: exjpeg

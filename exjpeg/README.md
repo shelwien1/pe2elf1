@@ -24,7 +24,7 @@ The quality is the one of the IJG standard tables (`cjpeg -quality`), for luma (
 custom table, and 98 is the standard quality with the most similar steps. `any`: no coefficient depends on the table.
 Exit codes: 0 = ok, 1 = error, 2 = the input doesn't look like a decoded JPEG, nothing written.
 
-Build with `make` (g++ or clang, C++17). The default is AVX2 code; `make CXXFLAGS=-O2` works everywhere, and the
+Build with `make` (g++ or clang, C++17, no exceptions or RTTI needed). The default is AVX2 code; `make CXXFLAGS=-O2` works everywhere, and the
 files are compatible. Files of older versions can still be restored; older versions of the tool can't read new ones.
 
 ## What is detected

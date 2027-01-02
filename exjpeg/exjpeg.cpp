@@ -13,8 +13,9 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <stdexcept>
+#include <new>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -39,6 +40,8 @@
 #include "search.inc"
 // clang-format on
 
+const char g_name[] = "exjpeg";
+const int g_error = 1;
 int g_threads = int(std::min(16u, std::max(1u, std::thread::hardware_concurrency())));
 int g_verbose = 0;
 static int o_effort = 1;
@@ -47,7 +50,7 @@ static bool o_force = false;
 static Bytes load(const char *name) {
   FILE *f = fopen(name, "rb");
   if(!f)
-    fail(std::string("cannot open ") + name);
+    fail("cannot open ", name);
   Bytes b;
   b.resize(1 << 16);
   size_t n = 0, k;
@@ -57,19 +60,21 @@ static Bytes load(const char *name) {
   bool e = ferror(f) != 0;
   fclose(f);
   if(e)
-    fail(std::string("cannot read ") + name);
+    fail("cannot read ", name);
   b.resize(n);
   return b;
 }
 static void save(const char *name, const Bytes &b) {
   FILE *f = fopen(name, "wb");
   if(!f)
-    fail(std::string("cannot create ") + name);
+    fail("cannot create ", name);
   bool ok = fwrite(b.data(), 1, b.size(), f) == b.size();
   ok &= fclose(f) == 0;
   if(!ok) {
-    remove(name);
-    fail(std::string("cannot write ") + name);
+    struct stat s;
+    if(!stat(name, &s) && (s.st_mode & S_IFMT) == S_IFREG) // (not a device)
+      remove(name);
+    fail("cannot write ", name);
   }
 }
 static void p32(Bytes &b, u32 v) {
@@ -386,14 +391,8 @@ int main(int argc, char **argv) {
   }
   if(a.size() < 2 || a.size() > 3)
     return usage();
-  try {
-    if(argv[1][0] == 'c')
-      return cmd_c(a[0], a[1], a.size() > 2 ? a[2] : nullptr);
-    return cmd_d(a[0], a.size() > 2 ? a[1] : nullptr, a.back());
-  } catch(std::bad_alloc &) {
-    fputs("exjpeg: out of memory\n", stderr);
-  } catch(std::exception &e) {
-    fprintf(stderr, "exjpeg: %s\n", e.what());
-  }
-  return 1;
+  std::set_new_handler(no_memory);
+  if(argv[1][0] == 'c')
+    return cmd_c(a[0], a[1], a.size() > 2 ? a[2] : nullptr);
+  return cmd_d(a[0], a.size() > 2 ? a[1] : nullptr, a.back());
 }
