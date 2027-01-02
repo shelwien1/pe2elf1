@@ -17,17 +17,21 @@ software ignores.
     -t<n>     number of threads
     -v        show details: of the analysis (c), of the image (d)
 
-`c` always decodes its own result and compares it with the input before it writes anything. `d` checks a CRC32 of
-the restored BMP. Both print the sizes, the decoder model and the number of differing samples; `d -v` adds the
-BMP and JPEG properties, coefficient statistics, quantization tables and the size of the differences.
+`c` always decodes its own result and compares it with the input before it writes anything. `d` checks a CRC32 of the
+restored BMP. An output never replaces an input. Both print the sizes, the decoder model and the number of differing
+samples; `d -v` adds the BMP and JPEG properties, coefficient statistics, quantization tables and the size of the
+differences.
 The quality is the one of the IJG standard tables (`cjpeg -quality`), for luma (Y) and chroma (Cb, Cr). `~98` means a
 custom table, and 98 is the standard quality with the most similar steps. `any`: no coefficient depends on the table.
 Exit codes: 0 = ok, 1 = error, 2 = the input doesn't look like a decoded JPEG, nothing written.
 
 Build with `make` (gcc or clang, C++17). The C++ standard library isn't used, neither its headers nor the binary, and no
-exceptions or RTTI; only the C library with pthreads is needed. The default is AVX2 code; `make CXXFLAGS=-O2` works
-everywhere, and the files are compatible. Files of older versions can still be restored; older versions of the tool can't
-read new ones.
+exceptions or RTTI; only the C library is needed, and pthreads except on Windows. The default is AVX2 code; `make
+CXXFLAGS=-O2` works everywhere (32-bit x86 also needs `-msse2 -mfpmath=sse`), and the files are compatible. Files of
+older versions can still be restored; older versions of the tool can't read new ones.
+
+Windows: `gcc -std=c++17 -O3 -march=x86-64-v3 -ffp-contract=off -fwrapv -fno-rtti -fno-exceptions exjpeg.cpp -o exjpeg.exe`
+with any MinGW-w64 gcc or clang. Microsoft's own compiler (cl) isn't supported, as the solver uses gcc's vector types.
 
 Everything with a fixed maximum size is in static arrays (about 225 MB of address space, only the used part takes RAM).
 Only data which grows with the area of the image is allocated: files, samples, coefficients and planes.
@@ -51,6 +55,7 @@ pixels are all preserved.
    the conversion can be inverted exactly.
 2. **Grid, tables.** DCT coefficients of a decoded JPEG sit on multiples of the quantization steps.
    Likelihood of that gives the grid position and the steps, which are then matched to the standard tables.
+   Text on white or black has clipped samples in every block. Then all standard tables are tried on some of them.
 3. **Candidates.** Detection only ranks the possible parameter sets. Several of them are then really solved on a
    small lively part of the image, and the one with the smallest JPEG + difference wins.
 4. **Coefficients.** Every decoded sample bounds the output of the IDCT to an interval. Rounding the forward DCT
@@ -58,6 +63,8 @@ pixels are all preserved.
    reproduce the block exactly. Clipped and missing samples only give one-sided or no bounds.
 5. **Residual.** The BMP is predicted from the decoded JPEG, and what is left is coded with an adaptive
    arithmetic coder.
+
+With 4x4 chroma the JPEG has one scan per component, as a common one would exceed the limit of 10 blocks per MCU.
 
 The prediction uses online least squares in fixed point (`ols.inc`). Its inputs are the decoded samples around the
 position in all channels, the differences that are already known there, and what the decoder's rounding removed. So it
@@ -82,14 +89,15 @@ libjpeg-turbo; 4 threads, restoring takes 0.1 s:
 |---|--:|--:|--:|--:|
 | BMP | 2,986,038 | | | |
 | original JPEG | 842,468 | | | |
-| `-e0` | 835,010 | 7,483 | 0.37% | 6 s |
-| `-e1` | 832,567 | 4,948 | 0.23% | 8 s |
-| `-e2` | 831,583 | 4,050 | 0.19% | 13 s |
+| `-e0` | 832,433 | 5,184 | 0.28% | 6 s |
+| `-e1` | 830,980 | 3,551 | 0.18% | 8 s |
+| `-e2` | 830,386 | 2,953 | 0.15% | 13 s |
 
-Decoded by ffmpeg instead, `-e1` gives 831,228 bytes with the metainfo inside of the JPEG.
+Decoded by ffmpeg instead, `-e1` gives 829,911 bytes with the metainfo inside of the JPEG.
 
 Synthetic test set: 6 images, different subsampling and quality, 4 decoders in 7 modes, sizes in bytes including the metainfo.
-Every file was restored exactly.
+Every file was restored exactly. The tables from here on were made before clipped samples got their exact bounds, which
+saves a bit more.
 
 | quality | files | BMP | original JPEG | exjpeg | metainfo | no difference at all | wrong samples |
 |---|--:|--:|--:|--:|--:|--:|--:|
@@ -121,12 +129,14 @@ The prediction matters most where the decoder isn't known or the image was chang
 | not from a JPEG: 256x256 pieces of a camera picture, with `-f` | 6 | 278,394 | 216,508 | -22% |
 
 The gain over the original JPEGs is only from optimized Huffman tables, which exjpeg always uses and these files
-don't have. With optimized tables A10.jpg has 824,441 bytes, so `-e1` is about 1% above the ideal result.
+don't have. With optimized tables A10.jpg has 824,441 bytes, so `-e1` is about 0.8% above the ideal result.
 Files at quality 100 are also the slow ones: more than a minute of CPU time for a 120 kilopixel image in the worst case
 (ifast), against 1-2 seconds at common qualities.
 
 ## Limits
 
+- A custom quantization table isn't found if nearly every block has clipped samples, and neither is the grid position of
+  such a page if it was cropped.
 - The input has to be the direct output of a decoder. Painting over some part is fine and only costs the
   blocks concerned. After scaling, rotation or colour changes there is mostly nothing left to find.
 - Decoders which don't work like one of the models above are still handled losslessly, but the difference is bigger, and

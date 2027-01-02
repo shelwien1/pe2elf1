@@ -39,7 +39,7 @@ class Search {
     if(hint) {
       A.hint_idct = hint->P.idct;
       for(int i = 0; i < 2; i++)
-        A.hint_ones[i] = hint->quality[i] == 100;
+        A.hint_ones[i] = hint->quality[i] == 100, A.hint_quality[i] = hint->quality[i];
     }
     for(int i = 0; i < 2; i++)
       A.want_ones[i] = h.ones[i];

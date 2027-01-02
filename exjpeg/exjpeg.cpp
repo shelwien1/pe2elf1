@@ -1,8 +1,8 @@
 // exjpeg - lossless conversion of decoded-JPEG BMPs back to JPEG + difference metainfo
 //   exjpeg c [options] input.bmp output.jpg [output.dif]
 //   exjpeg d [options] output.jpg [output.dif] restored.bmp
+#define __USE_MINGW_ANSI_STDIO 1 // old Windows libraries don't know %zu
 #include <math.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,7 +10,17 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <pthread.h>
 #include <unistd.h>
+#endif
 #ifdef __AVX2__
 #include <immintrin.h>
 #endif
@@ -40,7 +50,9 @@ const char g_name[] = "exjpeg";
 const int g_error = 1;
 static int cpus() {
 #ifdef _WIN32
-  return pthread_num_processors_np(); // (winpthreads)
+  SYSTEM_INFO s;
+  GetSystemInfo(&s);
+  return int(s.dwNumberOfProcessors);
 #else
   return int(sysconf(_SC_NPROCESSORS_ONLN));
 #endif
@@ -66,18 +78,57 @@ static void load(const char *name, Bytes &b) {
   if(e)
     fail("cannot read ", name);
 }
-static void save(const char *name, const byte *p, size_t n) {
+static void discard(const char *name) {
+  struct stat s;
+  if(name && is_file(name, s)) // (not a device)
+    remove(name);
+}
+// other: is of no use if this file can't be written
+static void save(const char *name, const byte *p, size_t n, const char *other = nullptr) {
   FILE *f = fopen(name, "wb");
-  if(!f)
+  if(!f) {
+    discard(other);
     fail("cannot create ", name);
+  }
   bool ok = fwrite(p, 1, n, f) == n;
   ok &= fclose(f) == 0;
   if(!ok) {
-    struct stat s;
-    if(is_file(name, s)) // (not a device)
-      remove(name);
+    discard(name);
+    discard(other);
     fail("cannot write ", name);
   }
+}
+static bool same_file(const char *a, const char *b) {
+#ifdef _WIN32
+  char x[_MAX_PATH], y[_MAX_PATH];
+  return _fullpath(x, a, _MAX_PATH) && _fullpath(y, b, _MAX_PATH) && !_stricmp(x, y);
+#else
+  struct stat s, t;
+  return is_file(a, s) && is_file(b, t) && s.st_dev == t.st_dev && s.st_ino == t.st_ino;
+#endif
+}
+// a failed write would destroy the input
+static void check_output(const char *out, const char *in) {
+  if(out && in && same_file(out, in))
+    fail("the output would overwrite the input: ", out);
+}
+// both or none of them
+static void save_both(const char *jpg, const Bytes &j, const char *dif, const Bytes &d) {
+  struct stat s;
+  const bool old = !stat(dif, &s);
+  if(!old || is_file(dif, s)) { // can it be created?
+    FILE *f = fopen(dif, "ab");
+    if(!f)
+      fail("cannot create ", dif);
+    fclose(f);
+  }
+  if(same_file(jpg, dif)) {
+    if(!old)
+      discard(dif);
+    fail("both output files are the same: ", dif);
+  }
+  save(jpg, j.p, j.n, old ? nullptr : dif);
+  save(dif, d.p, d.n, jpg);
 }
 
 // .dif file: header (magic, CRC32 of the JPEG), then the metainfo
@@ -265,6 +316,8 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
 }
 
 static int cmd_d(const char *in, const char *dif, const char *out) {
+  check_output(out, in);
+  check_output(out, dif);
   Bytes j, d;
   load(in, j);
   if(dif)
@@ -289,6 +342,8 @@ static int cmd_d(const char *in, const char *dif, const char *out) {
 }
 
 static int cmd_c(const char *in, const char *out, const char *dif) {
+  check_output(out, in);
+  check_output(dif, in);
   Bytes f, jpg, m;
   load(in, f);
   Bmp B;
@@ -321,9 +376,7 @@ static int cmd_c(const char *in, const char *out, const char *dif) {
   restore(jpg.p, jpg.n, dif ? m.p : nullptr, m.n, R);
   if(R.file.n != f.n || memcmp(R.file.p, f.p, f.n))
     fail("internal error: verification failed, nothing written");
-  save(out, jpg.p, jpg.n);
-  if(dif)
-    save(dif, m.p, m.n);
+  dif ? save_both(out, jpg, dif, m) : save(out, jpg.p, jpg.n);
   printf("%s: %zu -> %zu%s", in, f.n, size, dif ? "" : " bytes");
   if(dif)
     printf(" bytes (jpeg %zu, dif %zu)", jpg.n, m.n);
@@ -350,7 +403,7 @@ static int usage() {
 
 } // namespace
 
-int main(int argc, char **argv) {
+static int run(int argc, char **argv) {
   if(argc < 2 || strlen(argv[1]) != 1 || !strchr("cd", argv[1][0]))
     return usage();
   List<const char *, 4> a;
@@ -385,4 +438,22 @@ int main(int argc, char **argv) {
   if(argv[1][0] == 'c')
     return cmd_c(a[0], a[1], a.n > 2 ? a[2] : nullptr);
   return cmd_d(a[0], a.n > 2 ? a[1] : nullptr, a[a.n - 1]);
+}
+
+int main(int argc, char **argv) {
+  struct Args {
+    int n;
+    char **v;
+    int rc;
+    static void go(void *p) {
+      Args &A = *(Args *)p;
+      A.rc = run(A.n, A.v);
+    }
+  } A{argc, argv, 0};
+  Thread t; // the main thread of a Windows program may have a stack of only 1 MB
+  if(t.start(Args::go, &A))
+    t.join();
+  else
+    Args::go(&A);
+  return A.rc;
 }

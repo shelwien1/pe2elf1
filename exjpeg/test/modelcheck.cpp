@@ -1,11 +1,21 @@
 // decode a JPEG with every decoder model and report which one reproduces a reference PPM/PGM exactly
+#define __USE_MINGW_ANSI_STDIO 1 // old Windows libraries don't know %zu
 #include <math.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 // the order matters: later files use the earlier ones
 // clang-format off

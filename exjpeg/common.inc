@@ -6,6 +6,12 @@ typedef int16_t s16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
+#ifdef __MINGW_PRINTF_FORMAT
+#define PRINTF __MINGW_PRINTF_FORMAT
+#else
+#define PRINTF printf
+#endif
+
 enum { MAX_SIZE = 65536 + 64, MAX_BLOCKS = 8192 }; // limits of width and height: samples with padding, 8x8 blocks
 
 extern const char g_name[]; // of the program
@@ -178,6 +184,47 @@ template <class T, int N> struct List {
 
 // ---- threads ------------------------------------------------------------------------------------
 
+// Windows has its own ones, everything else uses pthreads
+struct Thread {
+  enum { STACK = 4 << 20 }; // Solver::kbest needs about 1 MB
+  void (*f)(void *);
+  void *arg;
+#ifdef _WIN32
+  HANDLE h;
+  static unsigned __stdcall entry(void *p) {
+    ((Thread *)p)->f(((Thread *)p)->arg);
+    return 0;
+  }
+  bool start(void (*fn)(void *), void *a) {
+    f = fn;
+    arg = a;
+    h = HANDLE(_beginthreadex(nullptr, STACK, entry, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
+    return h != nullptr;
+  }
+  void join() {
+    WaitForSingleObject(h, INFINITE);
+    CloseHandle(h);
+  }
+#else
+  pthread_t h;
+  static void *entry(void *p) {
+    ((Thread *)p)->f(((Thread *)p)->arg);
+    return nullptr;
+  }
+  bool start(void (*fn)(void *), void *a) {
+    f = fn;
+    arg = a;
+    pthread_attr_t t;
+    pthread_attr_init(&t);
+    pthread_attr_setstacksize(&t, STACK);
+    const bool ok = !pthread_create(&h, &t, entry, this);
+    pthread_attr_destroy(&t);
+    return ok;
+  }
+  void join() { pthread_join(h, nullptr); }
+#endif
+};
+
 enum { MAX_THREADS = 256 };
 extern int g_threads, g_verbose;
 
@@ -188,33 +235,33 @@ template <class F> void parfor(int n, F f) {
   struct Job {
     F &f;
     int n, next;
-    static void *run(void *p) {
+    static void run(void *p) {
       Job &J = *(Job *)p;
       for(int i; (i = __atomic_fetch_add(&J.next, 1, __ATOMIC_RELAXED)) < J.n;)
         J.f(i);
-      return nullptr;
     }
   } J{f, n, 0};
   const int nt = min(min(g_threads, int(MAX_THREADS)), n);
-  pthread_t th[MAX_THREADS];
+  Thread th[MAX_THREADS];
   int k = 0;
-  if(nt > 1) {
-    pthread_attr_t a;
-    pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, 4 << 20);                        // Solver::kbest needs about 1 MB
-    while(k < nt - 1 && !pthread_create(&th[k], &a, Job::run, &J)) // (works with less of them too)
-      k++;
-    pthread_attr_destroy(&a);
-  }
+  while(k < nt - 1 && th[k].start(Job::run, &J)) // (works with less of them too)
+    k++;
   Job::run(&J);
   while(k)
-    pthread_join(th[--k], nullptr);
+    th[--k].join();
 }
 
 inline double now() { // seconds
+#ifdef _WIN32
+  LARGE_INTEGER t, f;
+  QueryPerformanceCounter(&t);
+  QueryPerformanceFrequency(&f);
+  return double(t.QuadPart) / double(f.QuadPart);
+#else
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return double(t.tv_sec) + double(t.tv_nsec) * 1e-9;
+#endif
 }
 
 static const struct CrcTab {

@@ -88,6 +88,21 @@ struct Solver {
     }
     return e;
   }
+  // about the number of bits for the coefficients and the samples they get wrong
+  int bits(const Obs &o, const s16 *c) const {
+    int z[256], e = 0;
+    idct_block(D, c, z, G.w, G.h);
+    float k = frac ? 1.0f / 16 : 1.0f;
+    for(int i = 0; i < n; i++) {
+      float v = float(z[i]) * k, d = max(o.lo[i] - eps - v, v - o.hi[i] - half);
+      if(d > 0)
+        e += 4 + 2 * nbits(int(min(d, 255.f)) + 1);
+    }
+    for(int i = 0; i < 64; i++)
+      if(c[i])
+        e += 4 + nbits(c[i]);
+    return e;
+  }
   static s16 rq(float v, int k) { return s16(iclamp(int(lrintf(v)), k ? -1023 : -1024, 1023)); } // keeps DC differences within 11 bits, as baseline needs
   void round_all(const float *d, s16 *c) const {
     for(int k = 0; k < 64; k++)

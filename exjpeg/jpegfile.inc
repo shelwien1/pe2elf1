@@ -136,6 +136,29 @@ template <class DC, class AC> void code_block(const s16 *b, int &pred, DC dc, AC
     ac(0, 0, 0);
 }
 
+// an interleaved scan can't have more than 10 blocks per MCU, so 4x4 chroma needs one scan for each component
+inline bool scan_split(const Params &P) { return P.nc > 1 && P.hs * P.vs + 2 > 10; }
+// f(c,x,y) for all blocks of a scan, in order; only = its component, -1 = all of them; next() in front of each MCU
+template <class F, class N> void scan_blocks(const Params &P, int only, F f, N next) {
+  if(only >= 0) { // (without the padding of the MCUs)
+    const int w = cdiv(P.cw(only), 8), h = cdiv(P.ch(only), 8);
+    for(int y = 0; y < h; y++)
+      for(int x = 0; x < w; x++)
+        next(), f(only, x, y);
+    return;
+  }
+  for(int my = 0; my < P.mcuy(); my++)
+    for(int mx = 0; mx < P.mcux(); mx++) {
+      next();
+      for(int c = 0; c < P.nc; c++) {
+        const int h = (c || P.nc == 1) ? 1 : P.hs, v = (c || P.nc == 1) ? 1 : P.vs;
+        for(int y = 0; y < v; y++)
+          for(int x = 0; x < h; x++)
+            f(c, mx * h + x, my * v + y);
+      }
+    }
+}
+
 // meta: n bytes of metainfo
 inline void write_jpeg(const Params &P, const Coefs *K, const byte *meta, size_t mn, Bytes &o) {
   auto w8 = [&](int v) { o.push(v); };
@@ -209,18 +232,14 @@ inline void write_jpeg(const Params &P, const Coefs *K, const byte *meta, size_t
     w8(qi[c]);
   }
   HuffEnc H[4]; // dc0 ac0 dc1 ac1
-  auto scan = [&](auto &&fn) {
+  const bool split = scan_split(P);
+  auto scan = [&](int s, auto &&fn) {
     int pred[3] = {0, 0, 0};
-    for(int my = 0; my < P.mcuy(); my++)
-      for(int mx = 0; mx < P.mcux(); mx++)
-        for(int c = 0; c < P.nc; c++) {
-          int h = (c || P.nc == 1) ? 1 : P.hs, v = (c || P.nc == 1) ? 1 : P.vs;
-          for(int y = 0; y < v; y++)
-            for(int x = 0; x < h; x++)
-              fn(K[c].at(mx * h + x, my * v + y), pred[c], (c && !rgb) ? 2 : 0);
-        }
+    scan_blocks(P, split ? s : -1, [&](int c, int x, int y) { fn(K[c].at(x, y), pred[c], (c && !rgb) ? 2 : 0); }, [] {});
   };
-  scan([&](const s16 *b, int &p, int t) { code_block(b, p, [&](int s, int, int) { H[t].freq[s]++; }, [&](int s, int, int) { H[t + 1].freq[s]++; }); });
+  const int scans = split ? P.nc : 1;
+  for(int s = 0; s < scans; s++)
+    scan(s, [&](const s16 *b, int &p, int t) { code_block(b, p, [&](int s, int, int) { H[t].freq[s]++; }, [&](int s, int, int) { H[t + 1].freq[s]++; }); });
   int nh = P.nc > 1 && !rgb ? 4 : 2;
   for(int k = 0; k < nh; k++) {
     H[k].build();
@@ -230,27 +249,30 @@ inline void write_jpeg(const Params &P, const Coefs *K, const byte *meta, size_t
       w8(H[k].bits[i]);
     o.add(H[k].vals, H[k].nv);
   }
-  mark(0xDA, 6 + 2 * P.nc);
-  w8(P.nc);
-  for(int c = 0; c < P.nc; c++) {
-    w8(rgb ? "RGB"[c] : c + 1);
-    w8((c && !rgb) ? 0x11 : 0);
-  }
-  w8(0);
-  w8(63);
-  w8(0);
-  BitWriter B{o};
-  scan([&](const s16 *b, int &p, int t) {
-    auto em = [&](HuffEnc &h) {
-      return [&](int s, int v, int n) {
-        B.put(h.code[s], h.len[s]);
-        if(n)
-          B.put(v, n);
+  for(int s = 0; s < scans; s++) {
+    const int n = split ? 1 : P.nc;
+    mark(0xDA, 6 + 2 * n);
+    w8(n);
+    for(int c = s; c < s + n; c++) {
+      w8(rgb ? "RGB"[c] : c + 1);
+      w8((c && !rgb) ? 0x11 : 0);
+    }
+    w8(0);
+    w8(63);
+    w8(0);
+    BitWriter B{o};
+    scan(s, [&](const s16 *b, int &p, int t) {
+      auto em = [&](HuffEnc &h) {
+        return [&](int s, int v, int n) {
+          B.put(h.code[s], h.len[s]);
+          if(n)
+            B.put(v, n);
+        };
       };
-    };
-    code_block(b, p, em(H[t]), em(H[t + 1]));
-  });
-  B.flush();
+      code_block(b, p, em(H[t]), em(H[t + 1]));
+    });
+    B.flush();
+  }
   w8(0xFF);
   w8(0xD9);
 }
@@ -280,7 +302,7 @@ inline void read_jpeg(const byte *f, size_t n, JpegImage &J) {
     fail("jpeg: no SOI marker");
   u16 qt[4][64] = {};
   HuffDec H[8];
-  int id[3] = {}, hv[3] = {}, tq[3] = {}, rst = 0, adobe = -1;
+  int id[3] = {}, hv[3] = {}, tq[3] = {}, rst = 0, adobe = -1, found = 0; // found: components, bit mask
   bool sof = false;
   for(;;) {
     int m = g8();
@@ -327,6 +349,8 @@ inline void read_jpeg(const byte *f, size_t n, JpegImage &J) {
         h.ok = true;
       }
     else if(m == 0xC0 || m == 0xC1) {
+      if(sof)
+        fail("jpeg: more than one image");
       if(g8() != 8)
         fail("jpeg: only 8-bit precision is supported");
       P.H = g16();
@@ -350,13 +374,21 @@ inline void read_jpeg(const byte *f, size_t n, JpegImage &J) {
     else if(m == 0xDA) {
       if(!sof)
         fail("jpeg: SOS before SOF");
-      int ns = g8();
-      if(ns != P.nc)
-        fail("jpeg: non-interleaved scans are not supported");
+      int ns = g8(), only = -1;
+      if(ns != P.nc && ns != 1)
+        fail("jpeg: unsupported scan");
       int td[3], ta[3];
-      for(int c = 0; c < ns; c++) {
-        if(g8() != id[c])
+      for(int k = 0; k < ns; k++) {
+        const int i = g8();
+        int c = k;
+        if(ns < P.nc)
+          for(c = 0; c < P.nc - 1 && id[c] != i;)
+            c++;
+        if(id[c] != i || (found >> c & 1))
           fail("jpeg: bad scan");
+        found |= 1 << c;
+        if(ns < P.nc)
+          only = c;
         int t = g8();
         td[c] = t >> 4 & 3;
         ta[c] = 4 + (t & 3);
@@ -382,10 +414,18 @@ inline void read_jpeg(const byte *f, size_t n, JpegImage &J) {
       if(P.hs > 4 || P.vs > 4 || P.hs == 3 || P.vs == 3 || !P.hs || !P.vs)
         fail("jpeg: unsupported sampling");
       J.adobe_rgb = P.nc == 3 && (adobe == 0 || (adobe < 0 && id[0] == 'R' && id[1] == 'G' && id[2] == 'B'));
-      for(int c = 0; c < P.nc; c++) {
-        memcpy(P.q[c], qt[tq[c]], sizeof qt[0]);
-        J.K[c].init(P.bw(c), P.bh(c));
-      }
+      // at least 2 bits per block: don't allocate gigabytes because of a damaged size
+      size_t blocks = 0;
+      for(int c = 0; c < P.nc; c++)
+        if(only < 0 || c == only)
+          blocks += size_t(cdiv(P.cw(c), 8)) * cdiv(P.ch(c), 8);
+      if(blocks / 4 > n - i)
+        fail("jpeg: not enough data for the size of the image");
+      for(int c = 0; c < P.nc; c++)
+        if(only < 0 || c == only) {
+          memcpy(P.q[c], qt[tq[c]], sizeof qt[0]);
+          J.K[c].init(P.bw(c), P.bh(c));
+        }
       u32 a = 0;
       int nb = 0;
       auto bit = [&]() -> int {
@@ -423,38 +463,39 @@ inline void read_jpeg(const byte *f, size_t n, JpegImage &J) {
         return v < (1 << (s - 1)) ? v - (1 << s) + 1 : v;
       };
       int pred[3] = {0, 0, 0}, cnt = 0;
-      for(int my = 0; my < P.mcuy(); my++)
-        for(int mx = 0; mx < P.mcux(); mx++, cnt++) {
-          if(rst && cnt && cnt % rst == 0) {
-            nb = 0;
-            while(i + 1 < n && !(f[i] == 0xFF && f[i + 1] >= 0xD0 && f[i + 1] <= 0xD7))
-              i++;
-            i += 2;
-            pred[0] = pred[1] = pred[2] = 0;
+      auto block = [&](int c, int x, int y) {
+        s16 *b = J.K[c].at(x, y);
+        b[0] = s16(pred[c] += ext(sym(H[td[c]]) & 15));
+        for(int k = 1; k < 64; k++) {
+          int s = sym(H[ta[c]]);
+          if(!(s & 15)) {
+            if(s != 0xF0)
+              break;
+            k += 15;
+            continue;
           }
-          for(int c = 0; c < P.nc; c++) {
-            int h = (c || P.nc == 1) ? 1 : P.hs, v = (c || P.nc == 1) ? 1 : P.vs;
-            for(int y = 0; y < v; y++)
-              for(int x = 0; x < h; x++) {
-                s16 *b = J.K[c].at(mx * h + x, my * v + y);
-                b[0] = s16(pred[c] += ext(sym(H[td[c]]) & 15));
-                for(int k = 1; k < 64; k++) {
-                  int s = sym(H[ta[c]]);
-                  if(!(s & 15)) {
-                    if(s != 0xF0)
-                      break;
-                    k += 15;
-                    continue;
-                  }
-                  k += s >> 4;
-                  if(k > 63)
-                    fail("jpeg: bad AC run");
-                  b[zigzag[k]] = s16(ext(s & 15));
-                }
-              }
-          }
+          k += s >> 4;
+          if(k > 63)
+            fail("jpeg: bad AC run");
+          b[zigzag[k]] = s16(ext(s & 15));
         }
-      return;
+      };
+      auto restart = [&]() {
+        if(rst && cnt && cnt % rst == 0) {
+          nb = 0;
+          while(i + 1 < n && !(f[i] == 0xFF && f[i + 1] >= 0xD0 && f[i + 1] <= 0xD7))
+            i++;
+          i += 2;
+          pred[0] = pred[1] = pred[2] = 0;
+        }
+        cnt++;
+      };
+      scan_blocks(P, only, block, restart);
+      if(found == (1 << P.nc) - 1)
+        return;
+      while(i + 1 < n && !(f[i] == 0xFF && f[i + 1] >= 0xC0 && f[i + 1] < 0xFF && (f[i + 1] & 0xF8) != 0xD0)) // next marker
+        i++;
+      continue;
     }
     i = e;
   }

@@ -35,6 +35,23 @@ struct ObsPlane {
     }
     return true;
   }
+  // number of known samples, 0 if all of them are equal: such a block fits every table and every decoder
+  int content(int x0, int y0, int bw, int bh, int *unclipped = nullptr) const {
+    const size_t p = size_t(y0) * w + x0;
+    int known = 0, full = 0;
+    bool flat = true;
+    for(int y = 0; y < bh; y++)
+      for(size_t i = p + size_t(y) * w, e = i + bw; i < e; i++) {
+        known += wt[i] >= 0.9f;
+        full += wt[i] >= 1;
+        flat &= t[i] == t[p];
+      }
+    if(unclipped)
+      *unclipped = full;
+    return flat ? 0 : known;
+  }
+  // known, but only as a bound: nothing for statistics
+  bool clipped(size_t i) const { return wt[i] < 1 && (t[i] <= 0 || t[i] >= 255); }
   void block(int x0, int y0, int bw, int bh, Obs &o) const {
     for(int y = 0; y < bh; y++) {
       size_t p = size_t(y0 + y) * w + x0;
@@ -73,6 +90,7 @@ struct YccInv {
   s16 ir[1024], ib[1024];
   const ColorTab &T;
   bool stb;
+  s16 up[2][1024], dn[2][1024]; // for db and dr: first value with an offset >= i-512, last one with <= i-512
   explicit YccInv(int color) : T(color_tab(color)), stb(color == COL_STB) {
     for(int i = 0; i < 1024; i++)
       ir[i] = ib[i] = -1;
@@ -83,6 +101,17 @@ struct YccInv {
       db[i] = o[2];
       ir[dr[i] + 512] = s16(i);
       ib[db[i] + 512] = s16(i);
+    }
+    for(int c = 0; c < 2; c++) {
+      const int *d = c ? dr : db;
+      for(int i = 0, a = 0, b = -1; i < 1024; i++) {
+        while(a < 256 && d[a] < i - 512)
+          a++;
+        while(b < 255 && d[b + 1] <= i - 512)
+          b++;
+        up[c][i] = s16(a);
+        dn[c][i] = s16(b);
+      }
     }
   }
   int dg(int cb, int cr) const { return stb ? ((1 << 19) + T.gr[cr] + T.gb[cb]) >> 20 : (T.gr[cr] + T.gb[cb]) >> 16; }
@@ -103,6 +132,30 @@ struct YccInv {
       return true;
     }
     return false;
+  }
+  // ranges of Y, Cb, Cr for a pixel with clipped channels
+  bool range(const byte *s, int *lo, int *hi) const {
+    for(int i = 0; i < 3; i++)
+      lo[i] = 255, hi[i] = 0;
+    for(int y = 0; y < 256; y++) {
+      int a[3], b[3] = {0, 0, 0};
+      a[0] = a[1] = a[2] = 0;
+      for(int c = 0; c < 2; c++) {
+        const int v = s[c ? 0 : 2], d = v - y + 512;
+        a[c] = v > 0 ? up[c][d] : 0;
+        b[c] = v < 255 ? dn[c][d] : 255;
+      }
+      if(a[0] > b[0] || a[1] > b[1])
+        continue;
+      // (G falls with both of them)
+      if((s[1] > 0 && y + dg(a[0], a[1]) < s[1]) || (s[1] < 255 && y + dg(b[0], b[1]) > s[1]))
+        continue;
+      lo[0] = min(lo[0], y);
+      hi[0] = y;
+      for(int c = 0; c < 2; c++)
+        lo[c + 1] = min(lo[c + 1], a[c]), hi[c + 1] = max(hi[c + 1], b[c]);
+    }
+    return lo[0] <= hi[0];
   }
 };
 static const YccInv ycc_invs[6] = {YccInv(COL_YCC6), YccInv(COL_YCC9), YccInv(COL_STB), YccInv(COL_FFS), YccInv(COL_FFF), YccInv(COL_FFC)};
@@ -189,6 +242,7 @@ struct AnalyzerState {
   int want_idct = -1, hint_idct = -1;
   List<int, IDCT_N> idcts; // flavours which fit about as well
   bool want_ones[2] = {false, false}, hint_ones[2] = {false, false};
+  int hint_quality[2] = {0, 0};
   List<int, COL_N> similar; // colour models which fit almost as well as the best one
 };
 
@@ -214,7 +268,7 @@ struct Analyzer : AnalyzerState {
       k.clear();
   }
 
-  void log(const char *f, ...) const __attribute__((format(printf, 2, 3))) {
+  void log(const char *f, ...) const __attribute__((format(PRINTF, 2, 3))) {
     if(!g_verbose)
       return;
     fprintf(stderr, "[%6.2f] ", now() - g_start);
@@ -269,10 +323,18 @@ struct Analyzer : AnalyzerState {
         v[1] = 128 + (b - v[0]) * (1 / 1.772f);
         v[2] = 128 + (r - v[0]) * (1 / 1.402f);
         if(yi) {
-          int o[3];
-          if(yi->inv(r, g, b, o)) {
+          int o[3], lo[3], hi[3];
+          if(in ? yi->inv(r, g, b, o) : yi->range(s, lo, hi)) {
             for(int c = 0; c < 3; c++)
-              in ? F[c].exact(i, float(o[c]), true) : F[c].soft(i, float(o[c]), 0.5f);
+              if(in || lo[c] == hi[c])
+                F[c].exact(i, float(in ? o[c] : lo[c]), true);
+              else {
+                F[c].soft(i, min(max(v[c], float(lo[c])), float(hi[c])), 0.5f);
+                if(lo[c] > 0)
+                  F[c].lo[i] = lo[c] - 0.5f;
+                if(hi[c] < 255)
+                  F[c].hi[i] = hi[c] + 0.5f;
+              }
           } else
             for(int c = 0; c < 3; c++)
               F[c].soft(i, v[c], in ? 0.05f : 0.02f);
@@ -449,13 +511,18 @@ struct Analyzer : AnalyzerState {
   // about maxblk blocks of the grid at dx,dy
   void gather(const ObsPlane &A, const Geom &G, Stat &S, int maxblk = MAX_GATHER, float dcb = 0, int dx = 0, int dy = 0) const {
     const int bw = (A.w - dx) / G.w, bh = (A.h - dy) / G.h;
-    // 0: not known, 1: normal, 2: all rows or all columns are alike, so the rounding errors aren't independent
+    // 0: not known or clipped, 1: normal, 2: all rows or all columns are alike, so the rounding errors aren't independent
     auto kind = [&](int bx, int by) {
       const int x0 = bx * G.w + dx, y0 = by * G.h + dy;
       if(!A.known(x0, y0, G.w, G.h))
         return 0;
-      const float *t = &A.t[size_t(y0) * A.w + x0];
+      const size_t p = size_t(y0) * A.w + x0;
+      const float *t = &A.t[p];
       bool r = true, c = true;
+      for(int y = 0; y < G.h; y++)
+        for(int x = 0; x < G.w; x++)
+          if(A.clipped(p + size_t(y) * A.w + x))
+            return 0;
       for(int y = 0; y < G.h; y++)
         for(int x = 0; x < G.w; x++)
           r &= t[size_t(y) * A.w + x] == t[x], c &= t[size_t(y) * A.w + x] == t[size_t(y) * A.w];
@@ -599,7 +666,7 @@ struct Analyzer : AnalyzerState {
         for(int y = 0; y < 8; y++)
           for(int x = 0; x < 8; x++) {
             size_t p = size_t(y0 + y) * A.w + x0 + x;
-            ok &= A.wt[p] >= 0.9f;
+            ok &= A.wt[p] >= 0.9f && !A.clipped(p);
             s[y * 8 + x] = A.t[p] - 128;
           }
         if(!ok)
@@ -1347,7 +1414,7 @@ struct Analyzer : AnalyzerState {
     if(!rb && re < 0.5 && (!ib || ib->rate() > 0.03))
       take(&L[0]); // everything subsampled is contradicted: not subsampled at all
     take(first);
-    if(is)
+    if(is || re < 0.05)
       take(ib);
     take(rb);
     take(cb);
@@ -1667,6 +1734,7 @@ struct Analyzer : AnalyzerState {
     static Bl bl[MAX_BL];
     const int planes = P.nc == 3 && P.ups != UPS_DCT && !interp() ? 3 : 1;
     size_t full = 0, step = 1, m = 0;
+    bool weak = false;
     auto pick = [&](size_t lim) { // about lim of them, the number is m <= 2*lim
       step = max<size_t>(1, full / lim);
       m = (full + step - 1) / step;
@@ -1675,7 +1743,7 @@ struct Analyzer : AnalyzerState {
         const ObsPlane &A = O[c];
         const int bw = A.w / 8, bh = A.h / 8;
         for(int i = 0; i < bw * bh; i++)
-          if(A.known(i % bw * 8, i / bw * 8, 8, 8)) {
+          if(weak ? A.content(i % bw * 8, i / bw * 8, 8, 8) >= 40 : A.known(i % bw * 8, i / bw * 8, 8, 8)) {
             if(full && n % step == 0)
               bl[n / step] = {c, i};
             n++;
@@ -1683,11 +1751,18 @@ struct Analyzer : AnalyzerState {
       }
       full = n;
     };
-    pick(1); // counts them
+    int clean = 0; // without clipped samples
+    for(int c = 0; c < planes; c++)
+      for(int i = 0, bw = O[c].w / 8; i < bw * (O[c].h / 8) && clean < 16; i++) {
+        int k;
+        clean += O[c].content(i % bw * 8, i / bw * 8, 8, 8, &k) && k == 64;
+      }
+    weak = clean < 16; // then only the solver can tell
+    pick(1);           // counts them
     double sc[IDCT_N] = {}, mx = 0;
-    int b = 0;
+    int b = weak ? P.idct : 0;
     List<int, IDCT_N> cand;
-    for(int pass = 0; pass < 2; pass++) {
+    for(int pass = 0; pass < 2 && !weak; pass++) {
       pick(pass ? MAX_BL / 2 : 3000);
       for(int id = 0; id < IDCT_N; id++) {
         if(id == IDCT_THOR && P.color > COL_RGB)
@@ -1719,9 +1794,9 @@ struct Analyzer : AnalyzerState {
       if(sc[id] >= mx - 0.004 && !(id == IDCT_THOR && P.color > COL_RGB))
         cand.add(id);
     }
-    if(cand.n > 1 && mx < 0.995) { // small steps: simple rounding is not reliable, count blocks solved by a short search
+    if(m && cand.n > 1 && mx < 0.995) { // small steps: simple rounding is not reliable, count blocks solved by a short search
       double be = -1;
-      for(int deep = 0; deep < 2 && be < 0.5; deep++) {
+      for(int deep = weak; deep < 2 && be < 0.5; deep++) {
         be = -1;
         pick(deep ? 300 : 2500);
         for(int id : cand) {
@@ -1824,6 +1899,105 @@ struct Analyzer : AnalyzerState {
       add_to(ok, !S.direct(o, k) || !S.hard(o, k, 0));
     });
     return double(ok) / double(m);
+  }
+  // The statistics need blocks without clipped samples, but there may be next to none: text on a white background.
+  // Then see which standard table solves most of the blocks. Returns false if there's no need or none of them does
+  bool try_tables(int c) {
+    const ObsPlane &A = O[c];
+    const Geom &G = geom(c);
+    const int bw = A.w / G.w, bh = A.h / G.h;
+    enum { LIM = 64, MIN = 8, FEW = 100 };
+    // number of samples which are known and not clipped; 0: many unknown ones, or it's flat (fits every table)
+    auto kind = [&](int i) {
+      int full;
+      return A.content(i % bw * G.w, i / bw * G.h, G.w, G.h, &full) < G.n * 5 / 8 ? 0 : full;
+    };
+    int hist[257] = {}, num = 0, least = G.n, m = 0, sel[LIM];
+    for(int i = 0; i < bw * bh; i++)
+      hist[kind(i)]++;
+    for(int i = 1; i < G.n; i++)
+      num += hist[i];
+    if(num < MIN || hist[G.n] >= FEW || hist[G.n] > num)
+      return false;
+    for(num = hist[least]; num < LIM && least > 1;) // the ones with the fewest clipped samples
+      num += hist[--least];
+    const int lim = min(num, int(LIM));
+    for(int i = 0, j = 0; m < lim; i++)
+      if(kind(i) >= least && j++ == int(size_t(m) * num / lim))
+        sel[m++] = i;
+    const int c1 = c || P.color == COL_RGB ? P.nc - 1 : 0;
+    u16 old[3][64];
+    memcpy(old, P.q, sizeof old);
+    auto set = [&](int ql) {
+      for(int j = c; j <= c1; j++)
+        std_table(c ? std_chroma : std_luma, ql, true, P.q[j]);
+    };
+    // about the number of bits per block for coefficients and wrong samples: with small steps many blocks have a
+    // solution, but an expensive one. Every step-th block is used
+    auto score = [&](int step) {
+      const Solver V = solver(c);
+      size_t bits = 0;
+      const int n = cdiv(m, step);
+      parfor(n, [&](int j) {
+        const int i = sel[j * step];
+        Obs o;
+        s16 k[64];
+        A.block(i % bw * G.w, i / bw * G.h, G.w, G.h, o);
+        if(V.direct(o, k))
+          V.hard(o, k, -1);
+        add_to(bits, V.bits(o, k));
+      });
+      return double(bits) / n;
+    };
+    log("plane %d: %d blocks with %d+ unclipped samples\n", c, num, least);
+    double s0 = score(1);
+    if(hint_quality[c != 0] > 0 && hint_quality[c != 0] != std_quality(P.q[c], c)) { // from the window
+      set(hint_quality[c != 0]);
+      const double s = score(1);
+      if(s <= s0)
+        s0 = s, memcpy(old, P.q, sizeof old);
+      else
+        memcpy(P.q, old, sizeof old);
+    }
+    double sc[101] = {};
+    for(int q = 1; q <= 100; q++) {
+      set(q);
+      sc[q] = score(4);
+    }
+    int best = 0;
+    double bs = s0 * 0.98;       // no change without a reason
+    for(int k = 0; k < 5; k++) { // the best ones again with all blocks
+      int b = 1;
+      for(int q = 2; q <= 100; q++)
+        if(sc[q] < sc[b])
+          b = q;
+      sc[b] = 1e30;
+      set(b);
+      const double s = score(1);
+      log("plane %d: quality %d needs %.1f bits per block (%.1f before)\n", c, b, s, s0);
+      if(s < bs)
+        bs = s, best = b;
+    }
+    if(best)
+      set(best);
+    else {
+      memcpy(P.q, old, sizeof old);
+      best = std_quality(P.q[c], c);
+      if(!best)
+        return false;
+    }
+    for(int j = c; j <= c1; j++) {
+      quality[j] = best;
+      for(double &v : conf[j])
+        v = 1e9;
+    }
+    if(!c && P.color >= COL_YCC6 && quality[1] < 0) // no evidence for chroma at all: most likely the same quality
+      for(int j = 1; j < 3; j++) {
+        std_table(std_chroma, best, true, P.q[j]);
+        for(double &v : conf[j]) // requant() needs more than that to change it
+          v = 6;
+      }
+    return true;
   }
   // A JPEG recompressed with much smaller steps still shows the lattice of its previous life. If the fitted
   // tables do not work out, see if all steps = 1 do.
@@ -2379,7 +2553,9 @@ struct Analyzer : AnalyzerState {
     make_full();
     find_quant();
     P.idct = color_idct(P.color) >= 0 ? color_idct(P.color) : want_idct >= 0 ? want_idct : hint_idct >= 0 ? hint_idct : P.color >= COL_FFS ? IDCT_FF : fast ? IDCT_FAST : IDCT_SLOW;
-    if(want_idct < 0 && color_idct(P.color) < 0) { // the right tables need about the right flavour too
+    auto flavour = [&]() { // the right tables need about the right flavour too
+      if(want_idct >= 0 || color_idct(P.color) >= 0)
+        return;
       double be = -1;
       int b = P.idct;
       const int ids[] = {P.idct, IDCT_SLOW, IDCT_FLTC, IDCT_THOR, IDCT_STB, IDCT_FAST, IDCT_FAST9, IDCT_FLT6, IDCT_FF};
@@ -2394,9 +2570,13 @@ struct Analyzer : AnalyzerState {
           break;
       }
       P.idct = b;
-    }
+    };
+    try_tables(0);
+    flavour();
     check_quant(0, 1);
     find_idct();
+    if(P.color >= COL_YCC6)
+      try_tables(1);
     check_quant(1, 2);
     solve_all();
   }
