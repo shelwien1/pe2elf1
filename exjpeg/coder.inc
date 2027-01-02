@@ -1,7 +1,5 @@
 // exjpeg - binary arithmetic coder with logistic mixing of adaptive bit models.
 // One class serves both directions: bit(v,...) encodes v, or ignores it and returns the decoded bit.
-#pragma once
-#include "common.hpp"
 
 struct LogTab {
   int sq[4096];

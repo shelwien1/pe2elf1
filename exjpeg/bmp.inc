@@ -1,6 +1,4 @@
 // exjpeg - BMP parsing which keeps everything needed to restore the file byte by byte
-#pragma once
-#include "common.hpp"
 
 struct Bmp {
   int W = 0, H = 0, bpp = 0;

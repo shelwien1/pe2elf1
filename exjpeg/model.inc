@@ -3,8 +3,6 @@
 // The arithmetic (constants, rounding) reproduces IJG libjpeg 6b/9, libjpeg-turbo,
 // thorfdbg/libjpeg, stb_image and ffmpeg (mjpeg + swscale). Nothing here may depend on FP contraction,
 // since the unpacker has to reproduce the packer's prediction exactly.
-#pragma once
-#include "common.hpp"
 
 enum { IDCT_SLOW, IDCT_FAST, IDCT_FAST9, IDCT_FLTC, IDCT_FLTS, IDCT_FLT6, IDCT_FLT9, IDCT_STB, IDCT_THOR, IDCT_FF, IDCT_N };
 // SWF: swscale's bicubic filter in both directions, SWH: the same, but for pairs of pixels

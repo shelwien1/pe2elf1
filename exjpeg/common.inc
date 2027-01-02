@@ -1,21 +1,4 @@
 // exjpeg - common types and helpers
-#pragma once
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <cstdarg>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <thread>
-#include <type_traits>
-#include <vector>
 
 typedef uint8_t byte;
 typedef uint16_t u16;

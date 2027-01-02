@@ -1,8 +1,4 @@
 // exjpeg - choice of the decoder model: the detectors only propose candidates, the size of the result decides
-#pragma once
-#include "analyze.hpp"
-#include "jpegfile.hpp"
-#include "meta.hpp"
 
 struct Found {
   std::unique_ptr<Analyzer> a;

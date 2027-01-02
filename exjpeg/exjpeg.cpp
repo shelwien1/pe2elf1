@@ -1,7 +1,36 @@
 // exjpeg - lossless conversion of decoded-JPEG BMPs back to JPEG + difference metainfo
 //   exjpeg c [options] input.bmp output.jpg [output.dif]
 //   exjpeg d [options] output.jpg [output.dif] restored.bmp
-#include "search.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+// the order matters: later files use the earlier ones
+// clang-format off
+#include "common.inc"
+#include "model.inc"
+#include "jpegfile.inc"
+#include "solver.inc"
+#include "analyze.inc"
+#include "bmp.inc"
+#include "coder.inc"
+#include "meta.inc"
+#include "search.inc"
+// clang-format on
 
 int g_threads = int(std::min(16u, std::max(1u, std::thread::hardware_concurrency())));
 int g_verbose = 0;

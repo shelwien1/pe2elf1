@@ -1,8 +1,6 @@
 // exjpeg - per-block lattice search: find quantized coefficients whose decoded samples
 // fall into given per-sample intervals. Exact samples give intervals of width 1, clipped
 // samples one-sided intervals, samples outside of the image no constraint at all.
-#pragma once
-#include "model.hpp"
 
 static const float INF = std::numeric_limits<float>::infinity();
 

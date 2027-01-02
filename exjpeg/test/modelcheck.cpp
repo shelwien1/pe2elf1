@@ -1,5 +1,28 @@
 // decode a JPEG with every decoder model and report which one reproduces a reference PPM/PGM exactly
-#include "../jpegfile.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+// the order matters: later files use the earlier ones
+// clang-format off
+#include "../common.inc"
+#include "../model.inc"
+#include "../jpegfile.inc"
+// clang-format on
+
 int g_threads = 4, g_verbose = 0;
 static Bytes rd(const char *n) {
   FILE *f = fopen(n, "rb");

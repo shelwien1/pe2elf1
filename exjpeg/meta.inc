@@ -1,8 +1,4 @@
 // exjpeg - serialization of everything the JPEG does not carry: decoder model, BMP layout, residual
-#pragma once
-#include "bmp.hpp"
-#include "coder.hpp"
-#include "model.hpp"
 
 enum { META_VERSION = 1 };
 

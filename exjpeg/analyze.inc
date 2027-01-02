@@ -1,9 +1,5 @@
 // exjpeg - find the JPEG behind decoded pixels: colour transform, block grid, chroma
 // subsampling and upsampling filter, quantization tables, IDCT flavour, coefficients.
-#pragma once
-#include "jpegfile.hpp"
-#include "solver.hpp"
-#include <chrono>
 
 // sample observations: value must lie in [lo,hi], t = best guess, wt = 1 for exact samples
 struct ObsPlane {
