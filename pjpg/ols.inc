@@ -162,6 +162,9 @@ struct jols {
   i16* xs;
   void Init(int nn, int d = JOLS_DECAY, bool own = true) {
     n = nn, n4 = (nn + 3) & ~3, cnt = 0, dec = d, sdv = 1, nb = 0;
+#ifdef PJPG_JBD
+    D = nullptr;
+#endif
     memset(w, 0, sizeof w), memset(x, 0, sizeof x), memset(b, 0, sizeof b);
     const sz na = (sz)(n ? n : 1) * n4 * sizeof(i64) + 32, nx = own ? (sz)(n4 + 1) * JOLS_INTERVAL * sizeof(i16) : 0;
     A = (i64*)mem_alloc(na + nx);
@@ -171,20 +174,50 @@ struct jols {
     if (n > 0) w[0] = 1 << 15;
     if (n > 1) w[1] = 1 << 15;
   }
-  // the trained start: its weights (n of them, Q16: prior.inc), and as
-  // much in the sums as R on A's diagonal says (the solves after start
-  // from them, not from the few targets they have)
-  void prime(const i32* p, i64 R) {
-    memcpy(w, p, sizeof(i32) * n);
-    for (int i = 0; i < n; i++) A[(sz)i * n4 + i] = R, b[i] = (R * w[i]) >> 16;
-  }
-  // (version 60) the sums started again from its weights as they are, as
-  // prime() would from a table's
-  void reprime(i64 R) {
+  // the start: the sums as of K targets that the weights as they are fit
+  // and whose inputs vary together as C says (their mean products, 1/16,
+  // the lower half by rows; null none: version 156, before R alone), and R
+  // more on A's diagonal. The solves after start from them, not from the
+  // few targets they have
+  void start(const i32* C, i32 K, i64 R) {
     memset(A, 0, (sz)n * n4 * sizeof(i64)), memset(b, 0, sizeof b);
-    for (int i = 0; i < n; i++) A[(sz)i * n4 + i] = R, b[i] = (R * w[i]) >> 16;
+    for (int i = 0; i < n; i++) A[(sz)i * n4 + i] = R, b[i] = R * w[i];
+    for (int i = 0; C && i < n; i++)
+      for (int j = 0; j <= i; j++) {
+        const i64 v = ((i64)*C++ * K) >> 4;
+        A[(sz)j * n4 + i] += v, b[j] += v * w[i];  // (the upper half)
+        if (j < i) b[i] += v * w[j];
+      }
+    for (int i = 0; i < n; i++) b[i] >>= 16;
   }
+#ifdef PJPG_JBD
+  // (the dump, jbank.inc's: the sums of a fit's targets and inputs, as it quits)
+  double* D;
+  int tag;
+  i64 ns;
+  void fitd(int t) {
+    if (jbd_f('f')) tag = t, ns = 0, D = (double*)calloc((size_t)(n + 1) * (n + 1), 8);
+  }
+  void fita(const i32* xi, i32 y) {
+    ns++;
+    for (int i = 0; i <= n; i++) {
+      const double a = i < n ? xi[i] : y;
+      for (int j = 0; j < n; j++) D[i * (n + 1) + j] += a * xi[j];
+      D[i * (n + 1) + n] += a * y;
+    }
+  }
+  void fitq() {
+    if (D && ns) {
+      FILE* const f = jbd_f('f');
+      const i32 h[4] = {tag, n, (i32)ns, 0};
+      fwrite(h, 1, 16, f), fwrite(D, 8, (size_t)(n + 1) * (n + 1), f);
+    }
+    free(D), D = nullptr;
+  }
+  void Quit() { fitq(), mem_free(A), A = nullptr; }
+#else
   void Quit() { mem_free(A), A = nullptr; }
+#endif
   // the prediction from the inputs in, Q16 (kept for update()); in holds
   // n4 inputs, zeros past n
   INLINE i64 predict(const i32* in) {
@@ -243,6 +276,9 @@ struct jols {
   // target saturated as the inputs are)
   INLINE void keep(i32 y, int k) {
     const int m = n4;
+#ifdef PJPG_JBD
+    if (D) fita(x, y);
+#endif
 #ifdef PJPG_AVX2
     // (a row, packed eight at a time, the inputs saturated: a damaged
     // image's may be past 16 bits; n4 a multiple of 4)
@@ -464,8 +500,19 @@ struct jols {
     if (n > 0) w[0] = 0.5;
     if (n > 1) w[1] = 0.5;
   }
-  void prime(const i32* p, i64 R) {
-    for (int i = 0; i < n; i++) w[i] = p[i] / 65536.0, a[i * n + i] = (double)R, b[i] = R * w[i];
+  void start(const i32* C, i32 K, i64 R) {
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j < n; j++) a[i * n + j] = i == j ? (double)R : 0;
+    for (int i = 0; C && i < n; i++)
+      for (int j = 0; j <= i; j++) {
+        const double v = (double)*C++ * K / 16;
+        a[j * n + i] += v;
+        if (j < i) a[i * n + j] += v;
+      }
+    for (int i = 0; i < n; i++) {
+      b[i] = 0;
+      for (int j = 0; j < n; j++) b[i] += a[i * n + j] * w[j];
+    }
   }
   INLINE i64 predict(const i32* in) {
     double s = 0;

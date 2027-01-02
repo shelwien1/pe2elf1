@@ -2,7 +2,7 @@
 // rounds. Each image is a sample, compressed by itself (its archive
 // dropped) by models that start from what the rounds before learnt (the
 // first from prior.inc, or from the plain start); as each of them ends it
-// tells what its mixers' and SSEs' rows and its fits' weights have become,
+// tells what its mixers' and SSEs' rows have become,
 // and the mean over the round's models is the next round's start (ptab.inc).
 // Images that one of them may take as its context (sizes of one photograph,
 // a burst, a motion JPEG's frames) are then compressed together, from the
@@ -58,15 +58,13 @@ struct Trainer {
 #undef H_TAB2
 #undef H_TAB
 #undef H_VTAB
-    const PriorRef<i32> f = prior_ref(jp_fits);
-    table(T.fits, "jp_fits", false, 0, 0, f, f.n, plain);
   }
   void Quit() {
     for (PriorTab& t : T.jp) t.Quit();
     for (PriorTab& t : T.jc) t.Quit();
     for (PriorTab& t : T.ja) t.Quit();
     for (PriorCells& t : T.jk) t.Quit();
-    T.fits.Quit(), one.Quit(), grp.Quit(), T.g.close();
+    one.Quit(), grp.Quit(), T.g.close();
   }
 
   // the samples, from the index of in: each image from its text's lead on;
@@ -159,7 +157,6 @@ struct Trainer {
     for (PriorTab& t : T.jp) t.next();
     for (PriorTab& t : T.jc) t.next(true);
     for (PriorTab& t : T.ja) t.next();
-    T.fits.next();
   }
 
   static void put(Buf<u8>& b, const char* s) { b.append((const u8*)s, strlen(s)); }
@@ -228,8 +225,6 @@ struct Trainer {
         "//     values each, a stretch (Q12 + 32768) and its variance (Q20) (a0's and\n"
         "//     a1's contexts' 16 rows, the third's 32 x 16; ptab.inc: points_each());\n"
         "//     ah, eh and dh take ac's, ed's and dc's\n"
-        "//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,\n"
-        "//     Q16 (JModel::fits_prime())\n"
         "//   jk_FAM: the counters of its tables that a start is known of (ptab.inc:\n"
         "//     cells_each())\n"
         "// A family without them: nullptr.\n");
@@ -244,7 +239,6 @@ struct Trainer {
 #undef H_KTXT
 #undef H_TXT
 #undef H_ATXT
-    text(b, T.fits);
     const u64 n = b.size();
     of.put(0, b.p, b.size());
     b.Quit();

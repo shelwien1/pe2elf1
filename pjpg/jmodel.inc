@@ -71,6 +71,7 @@ struct JLocErr {
   i32 dc[8];        // the DC's predictions (the eighth 0)
   i32 ed[2][7][8];  // the edges': edge, coefficient 1..7, prediction
   i32 in[49];       // the interior fits', by position
+  i32 jb[2];        // version 156: the bank's surprise, its errors over those expected (1/256) and how many
   i64 bs[2];        // version 41: the block's errors (4 |e8| each) and those expected (code_block())
 };
 
@@ -86,6 +87,7 @@ struct JPlane {
   int w, h;           // blocks (whole MCUs)
   i32 q[64];          // natural order, at least 1
   u64 qm[64];         // j_divm() of each
+  i16 lq[64];         // (version 156) 256 log2 of each
   bool luma;
   int sx, sy;         // luma blocks per block, across and down
   bool dc_coded, ac_coded;
@@ -1620,23 +1622,43 @@ struct JModel : Model<f_DEC, LV> {
   // validation photographs and komla-jpeg's test images together 0.19 %
   // smaller with the closed forms, 2 to 4 % faster to decompress: less a
   // decision's tail masses, two table reads and a division a bound, than
-  // eight forms more in one vector.)
+  // eight forms more in one vector.) Version 156: an interior value's too
   bool zon_;
   jzx zq_;
+  // (version 156) the learnt logits of a value of place t, v (compressing:
+  // those of the decisions it takes made here): lgt_.x what its scale's
+  // model saw, e[0] its centre (1/8 steps) and that scale (1/32), the others
+  // the further predictions whose forms they see; into lg, sx
+  jlgt lgt_;
+  INLINE void zx_lg(int ch, int t, const i32 (&e)[5][2], int psn, i32* lg, i32* sx, i32 v) {
+    jlgt& g = lgt_;
+    g.w = jb_z[ch] + (t < 49 ? 10 * t : 490 + 22 * (t - 49)), g.q = jb_zq[ch][t], g.nz = t < 49 ? 4 : 16;
+    g.pa = jl_pa[(t >= 49) + (t == 63)];
+    for (int i = 0; i < 5; i++) g.am[i] = (i32)q_abs(e[i][0]), g.st[i] = jlt.t[q_clamp<i32>((i32)((i64)e[i][1] * psn / 64), 2, 4095)];
+    sx[0] = (g.x[1] - 2048) >> 1, sx[1] = q_clamp<i32>(g.x[2], -4095, 4095) >> 1;
+    g.x[0] = 1024;  // (the constant)
+    if (ENC)
+      for (int k = 0, n = v ? q_min<int>(32 - __builtin_clz((u32)q_abs(v)), 3) : 0; k <= n; k++) {
+        lg[k] = jlgt_up(g, k);
+        JB_DUMP(if (!(jbd_r & 3)) jbd_lg(ch, t, k, g.x, v));
+      }
+  }
   // their scales, from their errors e (av: -1 a prediction, 0 none) scaled
   // as the blend's error was by the block's so far (to over from)
+  // (OWN: the predictions, a bit each, whose scales are their own, as they are)
+  template <int OWN = 0>
   INLINE void zx_set(const i32* e, const i32* av, i32 to, i32 from, int psn) {
     const i32 f = to == from ? 256 : (i32)(q_min<i64>((i64)to * 256, (i64)1 << 30) / (from > 0 ? from : 1));
     const i32 g = q_min<i32>(f, 4096) * psn;
 #ifdef PJPG_AVX2
     const __m256i v = _mm256_min_epi32(_mm256_loadu_si256((const __m256i*)e), _mm256_set1_epi32(32767));
-    const __m256i s = _mm256_max_epi32(_mm256_min_epi32(_mm256_srli_epi32(_mm256_mullo_epi32(v, _mm256_set1_epi32(g)), 14), _mm256_set1_epi32(4095)), _mm256_set1_epi32(2));
+    const __m256i s = _mm256_max_epi32(_mm256_min_epi32(_mm256_srli_epi32(_mm256_mullo_epi32(v, _mm256_blend_epi32(_mm256_set1_epi32(g), _mm256_set1_epi32(256 * psn), OWN)), 14), _mm256_set1_epi32(4095)), _mm256_set1_epi32(2));
     alignas(32) i32 k[8];
     _mm256_store_si256((__m256i*)k, s);
     const __m256i t = _mm256_setr_epi32((i32)jlt.t[k[0]], (i32)jlt.t[k[1]], (i32)jlt.t[k[2]], (i32)jlt.t[k[3]], (i32)jlt.t[k[4]], (i32)jlt.t[k[5]], (i32)jlt.t[k[6]], (i32)jlt.t[k[7]]);
     _mm256_store_si256((__m256i*)zq_.t, _mm256_and_si256(t, _mm256_loadu_si256((const __m256i*)av)));
 #else
-    for (int j = 0; j < 8; j++) zq_.t[j] = av[j] ? jlt.t[q_clamp<i32>((i32)(((u32)q_min<i32>(e[j], 32767) * (u32)g) >> 14), 2, 4095)] : 0;
+    for (int j = 0; j < 8; j++) zq_.t[j] = av[j] ? jlt.t[q_clamp<i32>((i32)(((u32)q_min<i32>(e[j], 32767) * (u32)(OWN >> j & 1 ? 256 * psn : g)) >> 14), 2, 4095)] : 0;
 #endif
   }
 
@@ -1707,8 +1729,9 @@ struct JModel : Model<f_DEC, LV> {
     tm_on = true;
   }
   // a set's forgetting (A -= A >> it at each solve, ols.inc): s 0 the
-  // interior's, 1 the edges'; version 43: 7 and 5 (before, 6 each)
-  int fits_dec(int s) const { return s ? 5 : 7; }
+  // interior's, 1 the edges'; version 43: 7 and 5 (before, 6 each);
+  // version 156: 8, from a start that knows more (fits_start())
+  int fits_dec(int s) const { return s ? 5 : 8; }
   void fits_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49, false), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
     cc_rho[0] = cc_rho[1] = cc_rho[2] = 1 << 16;
@@ -1716,56 +1739,35 @@ struct JModel : Model<f_DEC, LV> {
       j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, false);
       els[i].Init(elsf[i].n, fits_dec(1));
     }
-    for (int i = 0; i < 2; i++) dls[i].Init(i ? 25 : 17);
+    for (int i = 0; i < 2; i++) dls[i].Init(i ? 26 : 18);
     fits_on = true;
-    if (this->primed_) fits_prime();
-    if (ENC && prior_train && prior_train->learn && !prior_train->cells) fits_told(false);
+    fits_start(true);
+#ifdef PJPG_JBD
+    int t = 0;
+    for (auto& f : ls) f.fitd(t++);
+    for (auto& f : els) f.fitd(t++);
+    for (auto& f : dls) f.fitd(t++);
+#endif
   }
-  // the fits' trained start (prior.inc): each fit's inputs and weights, in
-  // the order of ls, els, dls
-  void fits_prime() {
-    const PriorRef<i32> r = ENC && prior_train ? prior_train->fits.ref() : prior_ref(jp_fits);
-    if (!r.p) return;
-    const i32 *p = r.p, *const pe = p + r.n;
-    // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
-    auto put = [&](jols& f, i64 R) {
-      if (p[0] != f.n || f.n > JF_MAX) err_raise("internal: the fits are not prior.inc's");
-      i32 w[JF_MAX] = {};
-      memcpy(w, p + 1, f.n * sizeof *w);
-      f.prime(w, R), p += 1 + f.n;
+  // the fits' start, in the order of ls, els, dls (jb_fc: each one's inputs,
+  // its weights and its inputs' mean products, of the training images;
+  // version 156, before prior.inc's weights alone): w, its weights too, else
+  // its sums alone, as if of targets that its own fit (jols::start()). A fit
+  // that no image took has none
+  void fits_start(bool w) {
+    const i32* c = jb_fc;
+    auto st = [&](jols& f, i32 K, i64 R) {
+      const int n = *c++;
+      if (!n) return f.start(nullptr, 0, R);
+      if (n != f.n) err_raise("internal: the fits are not jbankt.inc's");
+      for (int i = 0; w && i < n; i++) f.w[i] = c[i];
+      f.start(c + n, K, 64), c += n + n * (n + 1) / 2;
     };
-    for (int i = 0; i < 2 * 49; i++) put(ls[i], 1 << 11);
-    for (int i = 0; i < 2 * 2 * 8; i++) put(els[i], 1 << 10);
-    for (int i = 0; i < 2; i++) put(dls[i], 1 << 10);
-    if (p != pe) err_raise("internal: the fits are not prior.inc's");
-  }
-  // (pjpg p, ptab.inc) the fits' weights, as they are after fits_init() and,
-  // end, as they end
-  NOINLINE void fits_told(bool end) {
-    constexpr int N = 2 * 49 + 2 * 2 * 8 + 2;
-    const jols* f[N];
-    PriorSec s[N];
-    const i32* w[N];
-    Buf<i32> v;
-    int m = 0;
-    sz n = 0;
-    for (const jols& x : ls) f[m++] = &x;
-    for (const jols& x : els) f[m++] = &x;
-    for (const jols& x : dls) f[m++] = &x;
-    for (int i = 0; i < N; i++) s[i] = {1, f[i]->n + 1, 0, false}, n += (sz)s[i].n;
-    v.Init(), v.reserve(n);
-    for (int i = 0; i < N; i++) {
-      w[i] = v.end(), v.push_back(f[i]->n);
-      for (int k = 0; k < f[i]->n; k++) v.push_back((i32)f[i]->w[k]);
-    }
-    prior_train->g.lock();
-    if (end) prior_train->fits.add(w, prior_train->kept);
-    else prior_train->fits.begin(s, w, N);
-    prior_train->g.unlock();
-    v.Quit();
+    for (auto& f : ls) st(f, 4000, 1 << 11);
+    for (auto& f : els) st(f, 1000, 1 << 10);
+    for (auto& f : dls) st(f, 200, 1 << 10);
   }
   void Quit() {
-    if (ENC && fits_on && prior_train && prior_train->learn && !prior_train->cells) fits_told(true);
     if (fits_on) {
       for (auto& f : ls) f.Quit();
       for (auto& f : els) f.Quit();
@@ -3511,11 +3513,7 @@ struct JModel : Model<f_DEC, LV> {
     // from the table's: those the small part left weigh as much as a large
     // part's first blocks would, a small image's before a photograph 1.5 %
     // of it; PLAN.md section 16)
-    if (fits_on && total >= 16 * fits_prev) {
-      for (auto& f : ls) f.reprime(1 << 11);
-      for (auto& f : els) f.reprime(1 << 10);
-      for (auto& f : dls) f.reprime(1 << 10);
-    }
+    if (fits_on && total >= 16 * fits_prev) fits_start(false);
     fits_prev = total;
     if (!fits_on) fits_init();
     state_pages(total);
@@ -3547,7 +3545,7 @@ struct JModel : Model<f_DEC, LV> {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
       // (a coefficient coded shifted right by sh: its step 2^sh times larger)
-      for (int k = 0; k < 64; k++) p.q[k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k], p.qm[k] = j_divm((u32)p.q[k]);
+      for (int k = 0; k < 64; k++) p.q[k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k], p.qm[k] = j_divm((u32)p.q[k]), p.lq[k] = (i16)jb_lg((u64)p.q[k]);
       p.luma = c == 0;
       p.sx = ji.hs[0] / ji.hs[c] > 1 ? ji.hs[0] / ji.hs[c] : 1;
       p.sy = ji.vs[0] / ji.vs[c] > 1 ? ji.vs[0] / ji.vs[c] : 1;
@@ -5780,47 +5778,18 @@ struct JModel : Model<f_DEC, LV> {
     }
     return r;
   }
-  // (version 135, the compressor's) whether a plane's edges are coded place
-  // by place (code_block()): a luma plane of kEpMin blocks or more where
-  // the zeros after an edge's last nonzero value, which the places code
-  // and the count does not, are kEpZeros/2 an edge or fewer over its coded
-  // blocks (both edges of each). Of 14 images coded with every plane's
-  // edges place by place (version 130's coding), decompressing (-t 1) took
-  // from 0.9 % less time to 0.8 % more on those of 2.2 such zeros an edge
-  // or fewer in the luma (scanned pages, A10, a textured photograph at
-  // quality 90), 3 to 4 % more at 3.1 and 3.3, 9 to 16 % more at 4.4 to 5.2
-  // (large photographs, 0.2 to 1.0 % smaller). A smaller plane learns too
-  // little of the places from ed's start (of 4,096 to 5,859 blocks 0.02 to
-  // 0.19 % larger, a thumbnail's larger; of 13,625 and 15,552 0.02 %
-  // smaller). A chroma plane (after version 135, the compressor's alone: a
-  // decompressor of version 135 reads every plane's flag) where the luma
-  // plane took it, of 4*kEpMin blocks or more, with kEpZerosC/2 such zeros
-  // an edge or fewer: the 11 scanned pages of Ramin_Djawadi.tar (chroma
-  // planes of 38,528 to 63,184 blocks, 1.6 to 5.3 such zeros) 0.14 %
-  // smaller, decompressing them (-t 1) 0.2 to 2.3 % slower and with the
-  // default threads within the noise (the luma's thread the longest); of
-  // the 135 photographs and others of the test sets two changed, at 4:4:4
-  // (bhimtal's Cb at 5.5 0.05 % smaller, coffee's at 2.2 and 1.7 95 bytes
-  // larger). Sparser chroma did not gain (6.0 such zeros: the kingfisher's
-  // 101 bytes larger, Disc.JPG's 20), nor A10's Cb of 15,552 blocks (334
-  // bytes larger at 2.3); and without the luma's (large photographs) one
-  // 0.1 % smaller decompressing 4 % slower (-t 1)
-  static constexpr u64 kEpZeros = 5, kEpZerosC = 11, kEpMin = 8192;
-  bool ep_pick(int c) const {
-    const JPlane& P = pl[c];
-    if (!P.ac_coded || (!P.luma && !epf_[0])) return false;
-    const int w = q_min(P.w, P.ac_w), h = q_min(P.h, P.ac_h);
-    if ((u64)w * (u64)h < (P.luma ? kEpMin : 4 * kEpMin)) return false;
-    u64 z = 0, e = 0;
-    for (int by = 0; by < h; by++)
-      for (int bx = 0; bx < w; bx++) {
-        const short* b = P.coef + ((sz)by * P.w + bx) * 64;
-        int la = 0, ll = 0;
-        for (int i = 1; i < 8; i++) la = b[i] ? i : la, ll = b[i * 8] ? i : ll;
-        z += (u64)(14 - la - ll), e += 2;
-      }
-    return e && 2 * z <= (P.luma ? kEpZeros : kEpZerosC) * e;
-  }
+  // (the compressor's) whether a plane's edges are coded place by place
+  // (code_block(), version 130) rather than each edge's count first: from
+  // version 156 every plane's. Before, those of 8,192 blocks or more with
+  // few zeros after an edge's last nonzero value, which the places code
+  // (versions 133 to 155, the compressor's guess of where that takes no
+  // longer to decompress); small and sparse planes' took more bits by the
+  // place until the bank's predictions and scales told the zeros
+#ifdef PJPG_JBD
+  bool ep_pick(int c) const { return pl[c].ac_coded && !jbd_f('v'); }  // (the scales are fitted to the places up to the last nonzero one)
+#else
+  bool ep_pick(int c) const { return pl[c].ac_coded; }
+#endif
   // a plane of the part (code_planes()): coded by this state (version 77:
   // a split part's luma plane by this one, its chroma planes by cw_, each
   // row after the luma rows it reads, gate_)
@@ -5887,6 +5856,7 @@ struct JModel : Model<f_DEC, LV> {
     // has) take the mixers' last four inputs, the edge values and the DCs
     // with their predictions in them
     zon_ = !vhon_ && !mth_;
+    this->v_ac.forms(zon_), this->v_ah.forms(zon_);
     this->v_ed.forms(zon_), this->v_eh.forms(zon_);
     this->v_dc.forms(zon_), this->v_dh.forms(zon_);
     this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
@@ -7150,58 +7120,64 @@ struct JModel : Model<f_DEC, LV> {
     }
   }
   INLINE void eupd(const H_ne_v&, u32) {}
+  // (jc: version 156, the distribution the bank gives the count, each
+  // decision's P(0) by it the mixers' outside prediction; null none)
   template <class F>
-  INLINE u32 etree(F& f, int nbits, int k, u32 v) {
-    if (k == 6) return (u32)this->tree(f, nbits, ENC ? (int)v : 0);
-    f.fetch(64 + k);
-    if (!f.bit(64 + k, ENC && (int)v >> k != 0)) {
-      int node = 64 >> k;
-      for (int i = k - 1; i >= 0; i--) node = node * 2 + f.bit(node, ENC && (v >> i & 1));
-      return (u32)(node - 64);
-    }
-    int node = 1;
-    const int fn = 1 << (5 - k);  // (the node of [0, 2T): its 1 known)
-    for (int i = 5; i >= 0; i--) node = node * 2 + (i == k && node == fn ? 1 : f.bit(node, ENC && (v >> i & 1)));
-    return (u32)(node - 64);
+  INLINE u32 etree(F& f, int nbits, int k, u32 v, const JbCount* jc = nullptr) {
+    if (k == 6 && !jc) return (u32)this->tree(f, nbits, ENC ? (int)v : 0);
+    return enodes(f, nbits, k, v, jc, [&](int node, int, bool b) { return f.bit(node, b); });
   }
   // (version 147) etree() with the candidate's count h: each decision's
   // hint state (f.hs) 1 or 2 while the count's decisions so far are h's
   // (h's here 0 or 1), then 3 where it went above h, 4 below
   template <class F>
-  INLINE u32 etree_h(F& f, int nbits, int k, u32 v, int h) {
+  INLINE u32 etree_h(F& f, int nbits, int k, u32 v, int h, const JbCount* jc = nullptr) {
     f.hint_on();
     int st = 1;
-    auto dec = [&](int node, int hb, bool b1) {
+    v = enodes(f, nbits, k, v, jc, [&](int node, int i, bool b1) {
+      const int hb = node < 64 ? h >> i & 1 : h >> i != 0;
       f.hs = st == 1 ? 1 + hb : st;
       const int b = f.bit(node, b1);
       if (st == 1 && b != hb) st = b ? 3 : 4;
       return b;
-    };
-    int node = 1;
-    if (k == 6) {
-      for (int i = nbits - 1; i >= 0; i--) node = node * 2 + dec(node, h >> i & 1, ENC && (v >> i & 1));
-      f.hs = 0;
-      return (u32)(node - (1 << nbits));
-    }
-    f.fetch(64 + k);
-    if (!dec(64 + k, h >> k != 0, ENC && (int)v >> k != 0)) {
-      node = 64 >> k;
-      for (int i = k - 1; i >= 0; i--) node = node * 2 + dec(node, h >> i & 1, ENC && (v >> i & 1));
-    } else {
-      const int fn = 1 << (5 - k);
-      for (int i = 5; i >= 0; i--) node = node * 2 + (i == k && node == fn ? 1 : dec(node, h >> i & 1, ENC && (v >> i & 1)));
-    }
+    });
     f.hs = 0;
-    return (u32)(node - 64);
+    return v;
+  }
+  // the decisions of both: dec(node, i, b) codes node's, bit i of the count
+  // (node 64 + i: whether it is 2^i or more)
+  template <class F, class DEC>
+  INLINE u32 enodes(F& f, int nbits, int k, u32 v, const JbCount* jc, DEC dec) {
+    int node = 1, i = nbits - 1;
+    i32 T = 0;  // (the count known to be T or more)
+    if (k < 6) {
+      f.fetch(64 + k);
+      if (jc) f.prp = jc->p0(0, 1 << k, 50);
+      if (dec(64 + k, k, ENC && (int)v >> k != 0))
+        T = 1 << k;
+      else
+        node = 64 >> k, i = k - 1;
+    }
+    for (; i >= 0; i--) {
+      const i32 lo = (node << (i + 1)) - (1 << nbits);
+      if (T && lo == 0 && i == k) {  // (the node of [0, 2T): its 1 known)
+        node = node * 2 + 1;
+        continue;
+      }
+      if (jc) f.prp = jc->p0(lo ? lo : T, lo + (1 << i), lo + (2 << i));
+      node = node * 2 + dec(node, i, ENC && (v >> i & 1));
+    }
+    if (jc) f.prp = -1;
+    return (u32)(node - (1 << nbits));
   }
   // a count of nonzeros: 6 bits (the interior) or 3 (an edge); h the
   // candidate's (version 147), -1 none
   template <class F, class D>
-  u32 count(F& f, const D& d, int nbits, u32 v, int h = -1) {
+  u32 count(F& f, const D& d, int nbits, u32 v, int h = -1, const JbCount* jc = nullptr) {
     tcx X;
     f.make(d, X);
     f.select(X);
-    v = h >= 0 ? etree_h(f, nbits, ekind(d), v, h) : etree(f, nbits, ekind(d), v);
+    v = h >= 0 ? etree_h(f, nbits, ekind(d), v, h, jc) : etree(f, nbits, ekind(d), v, jc);
     eupd(d, v);
     this->rco_->tc_syms[this->rco_->tc_stage]++;
     return v;
@@ -7223,8 +7199,9 @@ struct JModel : Model<f_DEC, LV> {
   // above-left and above-right (null none; the one above-right missing,
   // the one above's last column again), and it by the coherence; 0
   // without one of the other three (false); lp the luma's pixels inside a
-  // chroma block (j_dir_pred(), null none)
-  static bool dp_fill(const JPlane& P, int bx, int by, const short* a, const short* l, const short* al, const short* ar, const i32* lp, i32* out) {
+  // chroma block (j_dir_pred(), null none); and the bank's predictions
+  // (bk, ch: version 156)
+  static bool dp_fill(const JPlane& P, int bx, int by, const short* a, const short* l, const short* al, const short* ar, const i32* lp, i32* out, JBank& bk, int ch) {
     if (!a || !l || !al) {
       memset(out, 0, 128 * sizeof(i32));
       return false;
@@ -7238,7 +7215,9 @@ struct JModel : Model<f_DEC, LV> {
       pr = dp_px(P, ar, bx + 1 < P.w ? P.ri(bx + 1, by - 1) : -1, br);
     else
       for (int k = 0; k < 64; k++) br[k] = pa[(k & ~7) + 7];
-    j_dir_pred(pq, pa, pr, pl_, lp, out);
+    jdir D;
+    j_dir_pred(pq, pa, pr, pl_, lp, out, D);
+    bk.run(D.R, D.cl, D.E, ch);
     return true;
   }
   // (compressing) a plane's decisions coded by a thread of their own:
@@ -7262,7 +7241,8 @@ struct JModel : Model<f_DEC, LV> {
   // (a value's: sel's bit 0 vs_[k], bit 1 the trial's (two jvx after it,
   // else one), bit 2 whether it may be zero, bit 3 whether it takes the
   // prefix counters, whose hash (px_hash()) pxa | pxb << 16; bit 6 whether
-  // its predictions (jzx) follow the rest)
+  // its predictions (jzx) follow the rest; a count's: bit 0 whether the
+  // bank's distribution is p8 and s8)
   struct PpHead {
     u32 len;
     u8 t, sel;  // kind; the sets
@@ -7331,7 +7311,7 @@ struct JModel : Model<f_DEC, LV> {
   // a count's decision: its contexts made here (px: the prefix counters';
   // r: version 147's row, -1 none; hc: the candidate's count, -1 none)
   template <class F, class D>
-  INLINE void pp_count(F& f, int t, const D& d, u32 v, bool px = false, int r = -1, int hc = -1) {
+  INLINE void pp_count(F& f, int t, const D& d, u32 v, bool px = false, int r = -1, int hc = -1, const JbCount* jc = nullptr) {
     u8* p = pp_put((u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u);
     PpHead h = {};
     h.len = (u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u, h.t = (u8)t, h.v = (i32)(v | (u32)ekind(d) << 8);
@@ -7341,6 +7321,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     if (r >= 0) h.sel |= 16, h.pxa = (u16)r;
     if (hc >= 0) h.sel |= 32, h.mb = (u8)hc;
+    if (jc) h.sel |= 1, h.p8 = jc->mu, h.s8 = jc->is;
     eupd(d, v);
     memcpy(p, &h, sizeof h);
     tcx X;
@@ -7352,7 +7333,7 @@ struct JModel : Model<f_DEC, LV> {
   template <class FA, class FH, class V>
   INLINE void pp_value(const FA& a, const FH& h, int k, int t, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
     const int nx = (vt_ >> k & 1) ? 2 : 1;
-    const bool zz = zon_ && k;  // (the predictions, after the extras)
+    const bool zz = zon_ || zq_.l;  // (the predictions, after the extras)
     const u32 xo = (u32)(sizeof(PpHead) + nx * sizeof(jvx)), zo = xo + (pq_xf_ ? (u32)sizeof(PpExt) : 0), n = (u32)(zo + (zz ? sizeof(jzx) : 0) + 7) & ~7u;
     u8* p = pp_put(n);
     PpHead e = {};
@@ -7443,6 +7424,7 @@ struct JModel : Model<f_DEC, LV> {
     if (e.xf) memcpy(&q, x + nx * sizeof(jvx), sizeof q), pp_xon(a, h, e, q, dc);
     jzx z;
     if (e.sel & 64) memcpy(&z, x + nx * sizeof(jvx) + (e.xf ? sizeof q : 0), sizeof z), a.zx = h.zx = &z;
+    a.zl = h.zl = e.sel & 64 && z.l ? &z : nullptr;
     this->stage(st), pp_vcode(a, h, e, X), this->rco_->tc_syms[st]++;
     pp_xadd(e, q);
   }
@@ -7475,10 +7457,11 @@ struct JModel : Model<f_DEC, LV> {
     f.select(X);
     if (e.sel & 8) px_take(f, (u32)e.pxa | (u32)e.pxb << 16);
     if (e.sel & 16) px_row(f, e.pxa);
+    const JbCount jc = {e.p8, e.s8}, *const jp = e.sel & 1 ? &jc : nullptr;
     if (e.sel & 32)
-      etree_h(f, nbits, e.v >> 8, (u32)(e.v & 255), e.mb);
+      etree_h(f, nbits, e.v >> 8, (u32)(e.v & 255), e.mb, jp);
     else
-      etree(f, nbits, e.v >> 8, (u32)(e.v & 255));
+      etree(f, nbits, e.v >> 8, (u32)(e.v & 255), jp);
     f.pxl = nullptr;
     this->rco_->tc_syms[st]++;
   }
@@ -7697,13 +7680,35 @@ struct JModel : Model<f_DEC, LV> {
     const jfeats* ELSF = tm ? telsf : elsf;
     jols* ELS = tm ? tels : els;
     const short* blk5[6] = {a, l, al, ar, zero, tm ? pv : nullptr};
-    alignas(32) i32 T[12 * 64];  // the fits' inputs (j_ls_table(), dp_fill(), version 121's)
+    alignas(32) i32 T[13 * 64];  // the fits' inputs (j_ls_table(), dp_fill(), version 121's, the bank's)
     alignas(32) i32 At[64];      // T's source 0 transposed (j_ls_x())
     j_ls_table(T, blk5, q, lc, cc);
     j_ls_tr0(T, At);
     if (!luma)
       for (int k = 0; k < 64; k++) T[11 * 64 + k] = j_sat16((lc[k] * cs1) >> 16);
-    const bool dpo = dp_fill(P, bx, by, has_a ? a : nullptr, has_l ? l : nullptr, has_al ? al : nullptr, has_ar ? ar : nullptr, has_px ? px : nullptr, T + 9 * 64);
+    JBank bk;
+    const bool dpo = dp_fill(P, bx, by, has_a ? a : nullptr, has_l ? l : nullptr, has_al ? al : nullptr, has_ar ? ar : nullptr, has_px ? px : nullptr, T + 9 * 64, bk, ucls);
+    // (version 156) the bank's predictions as source 12: each place's as the
+    // block's values before it leave it, at the count the neighbours'
+    // alone. Its surprise starts from the blocks' around, above's and to the
+    // left's twice
+    i32* const bt = T + 12 * 64;
+    JbAround ba;
+    i16* const bx_s = lgt_.x;
+    auto bk_to = [&](int t) { bt[jbp.at[t]] = bk.at(t); };
+    if (dpo) {
+      for (int t = 0; t < 64; t++) bk_to(t);
+      bk.Lq = P.lq;
+      i32 s0 = 2 * 8 * 256, n0 = 2 * 8;
+      for (int i = 0; i < 4; i++)
+        if (const JLocErr* p = i == 0 ? lea : i == 1 ? lel : i == 2 ? leq : ler) s0 += p->jb[0] << (i < 2), n0 += p->jb[1] << (i < 2);
+      bk.s0 = s0, bk.n0 = n0;
+      const short* const nbs[4] = {a, l, al, has_ar ? ar : nullptr};
+      ba.set(nbs, luma ? nullptr : lc, q, qm, has_cc ? pl[1].coef + bi * 64 : nullptr);
+    } else {
+      memset(bt, 0, 64 * sizeof *bt);
+      bk.on = false, bk.ss = bk.sn = 0;
+    }
     // each interior fit's inputs, put in its x for the count (this
     // block's zero in T until the values) and its sum of their products
     // kept: for its value, its weights the same until its update, the
@@ -7768,6 +7773,16 @@ struct JModel : Model<f_DEC, LV> {
         D.lact = (int)q_mb((u32)q_min<u64>(s >> 3, (u64)1 << 30));
         D.lnz = has_cc ? (int)pl[1].nz77[bi] : (int)k;
       }
+      // (version 156) the count's distribution by the bank: its decisions'
+      // (etree()), and its centre the count expected
+      JbCount jc;
+      if (dpo) {
+        const i32 nz4[4] = {(i32)nz_a, (i32)nz_l, (i32)nz_al, (i32)(has_ar ? nz_ar : nz_a)};
+        jc = bk.count(ba, ucls, nz4, (i32)lnz, lact, bx_s);
+        if (!tm) D.pred = (jc.mu + 128) >> 8;
+        JB_DUMP(jbd_cnt(ucls, bx_s, cur));
+      }
+      const JbCount* const jp = dpo ? &jc : nullptr;
       // (version 86) the candidate's count, and the flag whether it is
       // this one's (mt_bit()); (version 103) where the block is copied, its
       // own (it is the candidate's, or the kept block's, kb_flag())
@@ -7783,10 +7798,10 @@ struct JModel : Model<f_DEC, LV> {
         // (version 147: by the candidate's count, a row and the hint)
         const int r = pxt_ && mtc_ ? mtk_ * 50 + (int)mc : -1, hc = r >= 0 ? (int)mc : -1;
         if (ENC && pp_on_)
-          pp_count(this->f_nz, PP_NZ, D, nzt, false, r, hc), nz77 = nzt;
+          pp_count(this->f_nz, PP_NZ, D, nzt, false, r, hc, jp), nz77 = nzt;
         else {
           if (r >= 0) px_row(this->f_nz, (u32)r);
-          nz77 = count(this->f_nz, D, 6, nzt, hc);
+          nz77 = count(this->f_nz, D, 6, nzt, hc, jp);
           this->f_nz.pxl = nullptr;
         }
       }
@@ -7835,9 +7850,11 @@ struct JModel : Model<f_DEC, LV> {
     // contexts (vmake())
     struct AcCtx {
       i32 pls, lsm, lsx, lse, pd8;
+      i32 zm[8], ze[8], lg[4], sx[2];  // (version 156) its eight predictions, their scales, its learnt logits
       H_ac_v D;
       jvx X[2];
     };
+    static const i32 zall[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     auto actx = [&](int j, u32 left, u32 rem, u32 act, u32 run, u32 last_nz, u32 hs, u32 vs, i64 bsa, i64 bsx, AcCtx& o) __attribute__((always_inline)) {
       const int n = jz.inter[j];
       int u = n & 7, v = n >> 3;
@@ -7855,6 +7872,9 @@ struct JModel : Model<f_DEC, LV> {
         j_ls_x(F, T, At + n % 8 * 8, T + 64 + n / 8 * 8, fx);
         for (int i = F.o0; i < F.o0 + F.on; i++) fx[i] = 0;
         snb[j] = LS[lsi].dot(fx);
+      } else {  // (the bank's as it is by now)
+        i32& xb = LS[lsi].x[F.n - 1];
+        snb[j] += (i64)LS[lsi].w[F.n - 1] * (bt[n] - xb), xb = bt[n];
       }
       i32 pls = j_ls8m(LS[lsi].predict_part(snb[j], T, F.g, F.o0, F.on), q[n], qm[n]);
       // version 40: the fit's error the mean of the one tracked and the
@@ -7862,6 +7882,24 @@ struct JModel : Model<f_DEC, LV> {
       const i32 lsm = le ? j_loc_mean(lea ? lea->in[j] : 0, lel ? lel->in[j] : 0, leq ? leq->in[j] : 0, ler ? ler->in[j] : 0, ls_err[lsi]) : 0;
       const i32 lsx = le ? (ls_err[lsi] + lsm) / 2 : ls_err[lsi];
       const i32 lse = bsc ? j_loc_scale(lsx, bsa, bsx, 8) : lsx;
+      // version 156: the value's eight predictions, the bank's, the fit's
+      // and the directional one's (chroma: the luma's by the scale), each
+      // two or three times as the mixers' pairs take them, all but the last
+      // two at the learnt scale, those at the bank's
+      {
+        i32 *const m = o.zm, *const e = o.ze;
+        i32 b8 = pls, sv = lse, sb = lse;
+        if (dpo) {
+          b8 = j_ls8m((i64)bt[n] << 16, q[n], qm[n]);
+          const i32 lv = bk.lscale(ba, ucls, j, cur, lse, pls, b8, (i32)left, bx_s);
+          JB_DUMP(jbd_val(ucls, j, bx_s, pls, cur[n]));
+          sv = q_clamp<i32>(jb_ex(lv, 5) + 1, 1, 32767), sb = q_min<i32>(jb_ex(bk.ls(j), 5), 32766) + 1;
+          const i32 ex[5][2] = {{pls, sv}, {b8, sb}, {luma ? j_t8(T[9 * 64 + n], q[n], qm[n]) : px, sv}, {b8, sv}, {pls, lse}};
+          zx_lg(ucls, j, ex, this->v_ac.psn(), o.lg, o.sx, cur[n]);
+        }
+        m[0] = m[1] = m[7] = b8, m[2] = m[3] = m[6] = pls, m[4] = m[5] = luma ? j_t8(T[9 * 64 + n], q[n], qm[n]) : px;
+        e[0] = e[1] = e[2] = e[3] = e[4] = e[5] = sv, e[6] = e[7] = sb;
+      }
       u32 lsconf = q_mb((u32)(lse >> 5));
       if (lsconf > 7) lsconf = 7;
       i32 prev_c = j > 0 ? cur[jz.inter[j - 1]] : 0;
@@ -7915,6 +7953,7 @@ struct JModel : Model<f_DEC, LV> {
     AcCtx ctx[2];
     int cx = 0;
     bool ahead = false;
+    int bkn = 0;  // (the values the bank knows)
     for (int j = 0; j < 49; j++) {
       int n = jz.inter[j];
       if (!left) {
@@ -7935,6 +7974,7 @@ struct JModel : Model<f_DEC, LV> {
           sa += 4 * (i64)(ae < (1u << 20) ? ae : (1u << 20)), sx += lsx;
         }
         j_ls_set(T, n, sv, q[n]);
+        if (dpo) bk.known(j, sv * q[n]), bk_to(j + 1), bkn = j + 1;
         const u32 sh = (n & 7) > (n >> 3) ? q_abs(sv) : 0, sw = (n & 7) < (n >> 3) ? q_abs(sv) : 0;
         actx(j + 1, sleft, rem - 1, sv ? act + q_abs(sv) : act, sv ? 0 : run + 1, sv ? q_abs(sv) : last_nz, hs + sh, vs + sw, sa, sx,
              ctx[cx ^ 1]);
@@ -7945,12 +7985,21 @@ struct JModel : Model<f_DEC, LV> {
       const int lsi = ucls * 49 + j;
       const bool pq = ENC && pp_on_;
       if (vhon_ && !pq) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
+      zq_.l = dpo ? &lgt_ : nullptr, zq_.ws = jb_zs[ucls][j];
+      if (zon_ || dpo) {
+        memcpy(zq_.mu, c.zm, sizeof zq_.mu);
+        memcpy(zq_.lg, c.lg, sizeof zq_.lg), memcpy(zq_.sx, c.sx, sizeof zq_.sx);
+        zx_set<0xFF>(c.ze, zall, c.lse, lsx, this->v_ac.psn());
+        if (!pq) this->v_ac.zx = this->v_ah.zx = &zq_;  // (else the coding thread's)
+      }
+      if (!pq) this->v_ac.zl = this->v_ah.zl = zq_.l ? &zq_ : nullptr;
       i32 mcv = 0;  // (version 86: the candidate's, where the plane takes the match model)
       if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ac, this->v_ah, mcv);
       if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
       i32 val = mtcp_ ? (i32)cur[n]
-                : pq  ? (pp_value(this->v_ac, this->v_ah, 0, PP_AC, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse), (i32)cur[n])
-                      : vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
+                : pq  ? (pp_value(this->v_ac, this->v_ah, 0, PP_AC, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, (c.lse + c.ze[0]) / 2), (i32)cur[n])
+                      : vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, (c.lse + c.ze[0]) / 2);
+      JB_DUMP(jbd_sgn(val));
       if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
       if (pq)
         pp_vdone(mtcp_, STG_AC);
@@ -7961,6 +8010,7 @@ struct JModel : Model<f_DEC, LV> {
       j_ls_set(T, n, val, q[n]);
       LS[lsi].update(val * q[n]);
       j_track(ls_err[lsi], 8 * val - pls);
+      if (dpo && bkn == j) bk.known(j, val * q[n]), bk_to(j + 1), bkn = j + 1;
       if (le) le->in[j] = j_loc_keep(c.lsm, 8 * val - pls);
       if (bsc) bs_add(8 * val - pls, lsx);
       if (val) {
@@ -7972,6 +8022,11 @@ struct JModel : Model<f_DEC, LV> {
       rem--;
       ahead = ahead && val == sv;
       if (ahead) cx ^= 1;
+    }
+
+    if (dpo) {
+      for (; bkn < 49; bkn++) bk.known(bkn, cur[jbp.at[bkn]] * q[jbp.at[bkn]]);
+      for (int t = 49; t < 63; t++) bk_to(t);
     }
 
     // ---- 3. the edges: the first row from the block above, the first
@@ -8019,6 +8074,7 @@ struct JModel : Model<f_DEC, LV> {
       if (dpo) {
         avail[has_cc ? 1 : 5] = true;
         if (luma) avail[4] = true;
+        avail[3] = true;  // (version 156: the bank's, in place of the side block's value)
       }
       jblend* const bl = eb[edge].bl;
       memset(bl, 0, sizeof eb[edge].bl);
@@ -8041,6 +8097,7 @@ struct JModel : Model<f_DEC, LV> {
         if (dpo) {
           pr[i][has_cc ? 1 : 5] = j_t8(T[9 * 64 + n], q[n], qm[n]);
           if (luma) pr[i][4] = j_t8(T[10 * 64 + n], q[n], qm[n]);
+          pr[i][3] = j_ls8m((i64)bt[n] << 16, q[n], qm[n]);
         }
         const i32* eg = edge_err[(pcls * 2 + edge) * 8 + i];
         if (le) {  // version 40: each error the mean of the one tracked and the blocks around's
@@ -8048,10 +8105,10 @@ struct JModel : Model<f_DEC, LV> {
           memcpy(g, eg, 8 * sizeof *g);
           loc8([edge, i](const JLocErr& b) { return b.ed[edge][i - 1]; }, g, em[i], e);
           bl[i] = j_blend4(pr[i], avail, e, 8);
-          if (zon_) memcpy(eb[edge].er[i], e, sizeof e);
+          if (zon_ || dpo) memcpy(eb[edge].er[i], e, sizeof e);
         } else {
           bl[i] = j_blend(pr[i], avail, eg, 8);
-          if (zon_) memcpy(eb[edge].er[i], eg, 8 * sizeof *eg);
+          if (zon_ || dpo) memcpy(eb[edge].er[i], eg, 8 * sizeof *eg);
         }
         npred += q_abs(bl[i].p) >= 4;
         spred += q_abs(bl[i].p) >> 3;
@@ -8168,10 +8225,11 @@ struct JModel : Model<f_DEC, LV> {
         if (!eleft) {
           cur[n] = 0;
           if (ccon) jc_known(jcc, edge * 7 + i - 1, 0, q);
+          if (dpo) bk.known(48 + edge * 7 + i, 0);
           continue;
         }
         if (ccon) jc_adj(jcc, edge * 7 + i - 1, q, qm, bl[i]);
-        i32 p1 = pr[i][0], p2 = pr[i][1], pn = pr[i][2], ps = pr[i][3];
+        i32 p1 = pr[i][0], p2 = pr[i][1], pn = pr[i][2], ps = 8 * (i32)side[n];
         i32 px = has_cc ? pr[i][5] : pr[i][4];
         i32 pbl = bl[i].p, econf = bsc ? j_loc_scale(bl[i].e, bsa, bsx, 8) : bl[i].e;
         i32 vn = nb[n];
@@ -8201,17 +8259,38 @@ struct JModel : Model<f_DEC, LV> {
         if (P.l51 && !luma) D.xpbl = j_l32b(lc[n], (u32)q[n], qm[n]);  // (version 51: the luma's coefficient, unscaled)
         if (tm) D.svn = q_clip(pv[n], 8) + 8;  // the kept block's value
         D.tm = tm;  // (version 78: the mixers' contexts by it)
+        // version 156: the bank's prediction pb, by the edge's values so far
+        // too, its own expected error sb, and the learnt one se of the value
+        i32 pb = pbl, sb = econf, se = econf;
+        zq_.l = nullptr;
         const i32 p6 = pr[i][6];
         // version 43: the centre a quarter of the way from the blend to
         // the fit's prediction, the error 4/5 of the blend's plus half
         // the two's difference (as the coder's scale 12/64 of that sum
-        // rather than 15/64)
-        const i32 mu = (p6 + 3 * pbl) / 4, ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
-        if (zon_) {
+        // rather than 15/64); version 156: the blend's and the bank's
+        // mean, and the mean of it all and the learnt one
+        const i32 mu = (p6 + 3 * pbl) / 4;
+        if (dpo) {
+          const int t = 48 + edge * 7 + i;
+          bk_to(t), pb = j_ls8m((i64)bt[n] << 16, q[n], qm[n]);
+          sb = q_min<i32>(jb_ex(bk.ls(t) + bk.lsur(), 5), 32766) + 1;
+          se = q_clamp<i32>(jb_ex(bk.escale(ba, ucls, t, cur, econf, mu, pb, pbl, p6, (i32)nz77, act, bx_s), 5), 0, 32766) + 1;
+          JB_DUMP(jbd_val(ucls, t, bx_s, mu, cur[n]));
+          const i32 ex[5][2] = {{mu, se}, {pb, sb}, {p6, se}, {pb, se}, {pr[i][0], eb[edge].er[i][0]}};
+          zx_lg(ucls, t, ex, this->v_ed.psn(), zq_.lg, zq_.sx, cur[n]);
+          zq_.l = &lgt_, zq_.ws = jb_zs[ucls][t];
+        }
+        i32 ev = (i32)(((i64)econf + sb + q_abs(p6 - pbl)) * 2 / 5);
+        if (dpo) ev = (ev + se) / 2;
+        D.ls2 = q_clamp<i32>((3 * jb_lg((u64)sb + 1) - 768) >> 8, 0, 23), D.bpb = (int)q_pb(pb);
+        if (zon_ || dpo) {
+          i32* const er = eb[edge].er[i];
           memcpy(zq_.mu, pr[i], sizeof zq_.mu);
-          zx_set(eb[edge].er[i], eav, econf, bl[i].e, this->v_ed.psn());
+          if (dpo) zq_.mu[2] = zq_.mu[3] = pb, er[2] = sb, er[3] = se;
+          zx_set<0x0C>(er, eav, econf, bl[i].e, this->v_ed.psn());
           if (!(ENC && pp_on_)) this->v_ed.zx = this->v_eh.zx = &zq_;  // (else the coding thread's)
         }
+        if (!(ENC && pp_on_)) this->v_ed.zl = this->v_eh.zl = zq_.l ? &zq_ : nullptr;
         const bool pq = ENC && pp_on_;
         if (vhon_ && !pq) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
         i32 mcv = 0;
@@ -8220,6 +8299,7 @@ struct JModel : Model<f_DEC, LV> {
         i32 val = mtcp_ ? (i32)cur[n]
                   : pq  ? (pp_value(this->v_ed, this->v_eh, 1, PP_ED, D, nullptr, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
                         : vpair(this->v_ed, this->v_eh, 1, D, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev);
+        JB_DUMP(jbd_sgn(val));
         if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
         if (pq)
           pp_vdone(mtcp_, STG_ED);
@@ -8231,6 +8311,7 @@ struct JModel : Model<f_DEC, LV> {
         if (val) eleft -= !epl, enz++, act += q_abs(val);
         if (bsc) bs_add(8 * val - pbl, bl[i].e);
         if (ccon) jc_known(jcc, edge * 7 + i - 1, val, q);
+        if (dpo) bk.known(48 + edge * 7 + i, val * q[n]);
       }
       nze_total += epl ? enz : cnt;
       if (ccon && edge == 1) jc_noise(jcc, cc_rho[pcls]);
@@ -8252,6 +8333,7 @@ struct JModel : Model<f_DEC, LV> {
     }
 
     // ---- 4. the DC, from the neighbours' boundary pixels and this block's AC
+    if (dpo) bk_to(63);
     i32 pix0[64];
     j_idct(cur, q, pix0);
     const i32 q0 = q[0];
@@ -8428,6 +8510,7 @@ struct JModel : Model<f_DEC, LV> {
         // blend's without it), luma's input 16, chroma's 20. 0.009, 0.007
         // and 0.02 % smaller over the tuning, validation and test sets
         xp[4] = dpo ? j_sat16(8 * (i64)T[9 * 64] / q0) : b0;
+        x[luma ? 17 : 25] = dpo ? j_sat16(8 * (i64)bt[0] / q0) : b0;  // (version 156: the bank's)
       }
       i64 s = (tm ? tdls : dls)[ucls].predict(x);
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);
@@ -8455,6 +8538,9 @@ struct JModel : Model<f_DEC, LV> {
           else if (t > hi8) dp[j] = (i32)q_clamp<i64>(hi8 / q0, -10000000, 10000000);
         }
     }
+    // (version 156: the bank's in place of the gradient's, D.d4's)
+    const i32 dp4 = dp[4];
+    if (dpo) dp[4] = (i32)(8 * (i64)bt[0] / q0), dav[4] = true;
     jblend pe = j_blend4(dp, dav, dce, ndp);
     const i32 pdc = pe.p, econf = bsc ? j_loc_scale(pe.e, bsa, bsx, 4) : pe.e;
     PJ_TR("D %d\n", pdc);
@@ -8479,7 +8565,7 @@ struct JModel : Model<f_DEC, LV> {
       D.frac = pdc - 8 * pred_dc + 4;
       D.d0 = q_clip(q_r8(dpp[0]) - pred_dc, 15) + 16, D.d1 = q_clip(q_r8(dpp[1]) - pred_dc, 15) + 16;
       D.d2 = q_clip(q_r8(dp[2]) - pred_dc, 15) + 16, D.d3 = q_clip(q_r8(dp[3]) - pred_dc, 15) + 16;
-      D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
+      D.d4 = q_clip(q_r8(dp4) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
       D.sur = sur_of(bsa, bsx);
       D.tm = tm;  // (version 78: the mixers' contexts by it, a kept part's plane)
@@ -8494,13 +8580,32 @@ struct JModel : Model<f_DEC, LV> {
       i32 p8 = pdc - 8 * pred_dc;
       // (version 43: the centre the fit's prediction, where there is one)
       const i32 mu = dav[5] ? dp[5] - 8 * pred_dc : p8;
-      if (zon_) {
+      // (version 156: and the error half the learnt one, a quarter each of the
+      // blend's and the bank's)
+      i32 ed = econf;
+      zq_.l = nullptr;
+      if (dpo) {
+        const i32 sb = q_min<i32>(jb_ex(bk.ls(63) + bk.lsur(), 5), 32766) + 1;
+        ed = (econf + sb) / 2;
+        i32 r8[8];
+        for (int j = 0; j < 8; j++) r8[j] = dav[j] ? q_clamp<i32>(dp[j] - 8 * pred_dc, -(1 << 24), 1 << 24) : p8;
+        const i32 dn[6] = {has_a ? 8 * (a[0] - pred_dc) : 0, has_l ? 8 * (l[0] - pred_dc) : 0, has_al ? 8 * (al[0] - pred_dc) : 0, has_ar ? 8 * (ar[0] - pred_dc) : 0, 8 * rsa, 8 * rsl};
+        const i32 lv = bk.dscale(ba, ucls, econf, dn, r8, mu, p8, (i32)nz77, spread, cur, bx_s);
+        JB_DUMP(jbd_val(ucls, 63, bx_s, mu, (i32)cur[0] - pred_dc));
+        const i32 se = q_clamp<i32>(jb_ex(lv, 5), 0, 32766) + 1;
+        const i32 ex[5][2] = {{mu, se}, {r8[4], sb}, {p8, econf}, {r8[6], dce[6]}, {r8[0], dce[0]}};
+        zx_lg(ucls, 63, ex, this->v_dc.psn(), zq_.lg, zq_.sx, (i32)cur[0] - pred_dc);
+        zq_.l = &lgt_, zq_.ws = jb_zs[ucls][63];
+        ed = (ed + se) / 2;
+      }
+      if (zon_ || dpo) {
         i32 av[8] = {};
         for (int j = 0; j < 8; j++) zq_.mu[j] = q_clamp<i32>(dp[j] - 8 * pred_dc, -(1 << 24), 1 << 24);
         for (int j = 0; j < ndp; j++) av[j] = -dav[j];
         zx_set(dce, av, econf, pe.e, this->v_dc.psn());
         if (!(ENC && pp_on_)) this->v_dc.zx = this->v_dh.zx = &zq_;  // (else the coding thread's)
       }
+      if (!(ENC && pp_on_)) this->v_dc.zl = this->v_dh.zl = zq_.l ? &zq_ : nullptr;
       const bool pq = ENC && pp_on_;
       if (vhon_ && !pq) {
         this->v_dc.hf = this->v_dh.hf = vd(ci);
@@ -8513,9 +8618,10 @@ struct JModel : Model<f_DEC, LV> {
       }
       if (pq && vhon_) pp_hf(vd(ci), pred_dc, jd_bin(cur[0]), true);
       i32 r = mtcp_ ? (i32)cur[0] - pred_dc
-              : pq  ? (pp_value(this->v_dc, this->v_dh, 2, PP_DC, D, nullptr, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf), (i32)cur[0] - pred_dc)
-                    : vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
+              : pq  ? (pp_value(this->v_dc, this->v_dh, 2, PP_DC, D, nullptr, (i32)cur[0] - pred_dc, true, p8, p8, mu, ed), (i32)cur[0] - pred_dc)
+                    : vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, ed);
       if (!pq) this->rco_->tc_syms[STG_DC]++;
+      JB_DUMP(jbd_sgn(r));
       i32 v = pred_dc + r;
       if (pq)
         pp_vdone(mtcp_, STG_DC);
@@ -8538,7 +8644,9 @@ struct JModel : Model<f_DEC, LV> {
       dcv = cur[0];
     }
     cur[0] = (short)dcv;
+    JB_DUMP(if (dpo) bk.dump(cur, q); jbd_r = jbd_r * 1664525 + 1013904223; jbd_r ^= jbd_r >> 17);
     if (bsc) le->bs[0] = bsa, le->bs[1] = bsx;
+    if (le) le->jb[0] = bk.ss, le->jb[1] = bk.sn;
 
     // ---- what later blocks read
     P.nz77[bi] = (u8)nz77;

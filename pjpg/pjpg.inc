@@ -84,6 +84,7 @@ using pjpg_fw::Max;
 #include "jfam.inc"
 #include "levels.inc"
 #include "jpred.inc"
+#include "jbank.inc"
 #include "ols.inc"
 #include "prior.inc"
 #include "metaprime.inc"

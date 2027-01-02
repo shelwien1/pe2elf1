@@ -15,6 +15,13 @@
 #      ./mk.sh dump DIR FILE...
 #                             what each family codes, a directory of dumps per
 #                             file in DIR (built with -DPJPG_DUMP; fam.inc)
+#      ./mk.sh jbank DIR FILE...
+#                             jbankt.inc learnt of the images FILE (two of
+#                             each photograph, its name up to the first _; the
+#                             second alone for the last two stages), their dumps in DIR
+#                             meanwhile (6 to 40 MB a megapixel; built with
+#                             -DPJPG_JBD; tools/jbank.py, with numpy and
+#                             PyTorch in $PYTHON): the archives change
 #      ./mk.sh famtune        ./famtune against the tuning tables (IDX/famtune.cpp)
 #      ./mk.sh tables         rebuild tools/gentab with the host compiler and
 #                             rewrite tables.inc (only when a table's
@@ -180,6 +187,28 @@ case "${1:-}" in
       n=$((n + 1))
     done
     echo "mk.sh: dumps of $n files in $dir"
+    ;;
+  jbank)
+    dir=${2:?usage: ./mk.sh jbank DIR FILE...}
+    case $dir in /*) ;; *) dir=$orig/$dir ;; esac
+    shift 2
+    mkdir -p "$dir"
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"; cleanup' EXIT
+    cpus=$(getconf _NPROCESSORS_ONLN)
+    for stage in bank fits models logits; do
+      case $stage in bank) kinds=b ;; fits) kinds=f ;; models) kinds=vn ;; *) kinds=z ;; esac
+      build "$tmp/pjpg" -DPJPG_JBD
+      n=0
+      for s in "$@"; do
+        case $s in /*) ;; *) s=$orig/$s ;; esac
+        n=$((n + 1))
+        case $stage$((n % 2)) in models1 | logits1) ;; *) printf '%s\0' "$s" ;; esac
+      done |
+        JBD_K=$kinds xargs -0 -P "$cpus" -n 1 sh -c 'b=${3##*/}; JBD="$2/${b%.*}" "$1" c -q -t 1 "$3" "$2/${b%.*}.p"; rm -f "$2/${b%.*}.p"' sh "$tmp/pjpg" "$dir"
+      ${PYTHON:-python3} tools/jbank.py $stage "$dir" jbankt.inc
+      rm -f "$dir"/*.[bfvnz]
+    done
     ;;
   famtune)
     tmp=$(mktemp -d)

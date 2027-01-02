@@ -759,7 +759,8 @@ static void j_edge_pred(const short* cur, const short* nb, int edge, const i32* 
 // 8 the kept part's block in this place (version 8: Motion JPEG's frame
 // before), 9 the directional prediction and 10 it by its coherence
 // (version 120, j_dir_pred()), 11 the luma's coefficient by the scale of
-// the blocks around (version 121)
+// the blocks around (version 121), 12 the bank's prediction (version 156,
+// jbank.inc)
 enum { JF_MAX = 44 };
 // (g: the inputs' cells in a block's table, j_ls_table(); past n, a cell
 // that is always zero, so that the inputs are read 8 at a time)
@@ -807,6 +808,7 @@ static void j_ls_feats(jfeats& f, int cls, int j, bool tmp) {
   f.add(7, 0);
   f.add(9, n), f.add(10, n);
   if (cls == 1) f.add(11, n);
+  f.add(12, n);
   f.pad();
 }
 // edge coefficient i (edge 0: first row, across the top boundary; 1: first
@@ -823,6 +825,7 @@ static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp) {
   f.add(7, 0);
   f.add(9, at(i, 0)), f.add(10, at(i, 0));
   if (cls == 1) f.add(11, at(i, 0));
+  f.add(12, at(i, 0));
   f.pad();
 }
 static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
@@ -905,10 +908,18 @@ static INLINE i64 j_dp_sum(__m256i v) {
   return _mm_cvtsi128_si64(s) + _mm_extract_epi64(s, 1);
 }
 #endif
-static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16* bl, const i32* lp, i32* out) {
-  // the region: rows y -5..7, columns x -8..15 (R[y + 5][x + 8]); where y
-  // >= 0, x -8..-1 alone
+// (version 156) what the bank sees of it: the region's pixels, the edge's
+// class (its direction, 32 of them, and its coherence, 3) and the
+// gradients' energy
+struct jdir {
+  // rows y -5..7, columns x -8..15 (R[y + 5][x + 8]); where y >= 0, x
+  // -8..-1 alone
   alignas(32) i32 R[13][24];
+  i64 E;
+  int cl;
+};
+static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16* bl, const i32* lp, i32* out, jdir& jd) {
+  i32(&R)[13][24] = jd.R;
   // the gradients separably: vs (1 2 1) down a column, hs along a row; at
   // (r, c) gx = vs(r, c + 1) - vs(r, c - 1), gy = hs(r + 1, c) - hs(r - 1,
   // c): the three rows' rows 1 to 3, columns 4 to 19, then the three
@@ -1034,6 +1045,7 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
   while (sm >= ((i64)1 << 26)) sm >>= 1, a >>= 1, b >>= 1;
   const i64 c2 = sm ? q_min<i64>(((a * a + b * b) << 8) / (sm * sm), 256) : 0;
   for (int i = 0; i < 64; i++) out[64 + i] = (i32)((out[i] * c2) >> 8);
+  jd.E = jxx + jyy, jd.cl = (k >> 1) * 3 + (c2 >= 23) + (c2 >= 92);
 }
 // source 0's 64 cells of T transposed into At (j_ls_x())
 static INLINE void j_ls_tr0(const i32* T, i32* At) {

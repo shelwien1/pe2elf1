@@ -307,9 +307,18 @@ static INLINE i32 jl_sign(i32 mu, i32 m, u32 t) { return -((q_clamp<i32>(mu, -m,
 // (version 151) a value's eight predictions, one by one (1/8 steps), and
 // their scales' jlt.t (0: none): their closed forms, the mean of each two,
 // are the mixers' last four inputs where nothing else takes those
+struct jlgt;
+static i32 jlgt_up(jlgt& g, int k);
+static i32 jlgt_sign(const i16* f, int lm, const struct jzx& z);
 struct jzx {
   alignas(32) i32 mu[8];
   u32 t[8];
+  // (version 156) the learnt logits: l null none; compressing, those of the
+  // decisions the value takes (jlgt_up()), else made when they are asked
+  // for; of the sign, ws its weights, sx what scales its inputs
+  struct jlgt* l;
+  const i16* ws;
+  i32 lg[4], sx[2];
 };
 
 template <int f_DEC, class C>
@@ -554,9 +563,10 @@ struct jv_fam {
   // these inputs
   bool zon, pon;
   const jzx* zx;
+  const jzx* zl;  // (version 156) the value's learnt logits, null none
   i32* zw;
   static INLINE int psn() { return C::psn; }  // (value()'s scale)
-  static constexpr bool HZX = jv_full<typename C::V>::zx;  // (the family's values have predictions: ed's, dc's)
+  static constexpr bool HZX = jv_full<typename C::V>::zx;  // (the family's values have predictions: ac's, ed's, dc's)
   static INLINE sz zrows() { return mix_rows(0) + mix_rows(1) + mix_rows(2) + mix_rows(3); }
   // a plane's forms, as it starts
   void forms(bool on) {
@@ -621,7 +631,7 @@ struct jv_fam {
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
     pxl = nullptr, pxc = 0, pxd = pxi = 0;
     dry = meter = false, cost = 0;
-    zon = pon = false, zx = nullptr, zw = nullptr;
+    zon = pon = false, zx = zl = nullptr, zw = nullptr;
     ptab = pctab = patab = nullptr, pcells = nullptr;
     ck = {nullptr, 0}, laid = false;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
@@ -1012,7 +1022,9 @@ struct jv_fam {
       for (int j = 0; j < 4; j++) x[JV_NX + j] = zv[j];
 #endif
     if (pxl) pxset();
-    const int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
+    // (version 156) the fourth mixer's row by the first two decisions'
+    // learnt logit, not pin
+    const int s3 = q_clamp<i32>((((Z == 2 || zl) && (K == 0 || n == JS_EXP) ? pin2 : pin) + 2048) >> 8, 0, 15);
     const sz nx = (sz)n * JV_NIN;
     i32* w3 = W[3] + (sz)(s3 * 16) * JV_NIN + nx;
     i32* wf = wfb + (sz)n * 8;
@@ -1178,6 +1190,11 @@ struct jv_fam {
 #endif
     }
   }
+  // (version 156) the learnt logit of whether the magnitude is 2^k or more,
+  // given half that or more, in pin2's place where there is one
+  INLINE void zlg(int k) {
+    if (HZX && zl) pin2 = f_DEC ? jlgt_up(*zl->l, k) : zl->lg[k];
+  }
   // a mantissa bit: the middle of its range a8, half the range d
   template <int Z>
   INLINE void zhalf(i32 a8, i32 d) {
@@ -1194,22 +1211,41 @@ struct jv_fam {
 #endif
     }
   }
-  // the value of magnitude m8 is negative
+  // the value of magnitude m is negative
   template <int Z>
-  INLINE void zneg(i32 m8) {
+  INLINE void zneg(i32 m) {
+    const i32 m8 = m < 4095 ? 8 * m : 32767;
     zpin(jl_sign(pmu8, m8, zt), 2 * (jl_bend(m8 - pmu8, zt) - jl_bend(m8 + pmu8, zt)));
-    if constexpr (Z == 2) {
+    if (HZX && (Z == 2 || zl)) {
+      const jzx& z = Z == 2 ? *zx : *zl;
+      alignas(16) i16 s[8];
 #ifdef PJPG_AVX2
-      const __m256i rc = _mm256_and_si256(zld(zx->t), _mm256_set1_epi32(0xffff));
-      const __m256i v = _mm256_max_epi32(_mm256_min_epi32(zld(zx->mu), _mm256_set1_epi32(m8)), _mm256_set1_epi32(-m8));
-      zv = zfold(_mm256_sub_epi32(_mm256_setzero_si256(), _mm256_srai_epi32(_mm256_madd_epi16(v, rc), 7)));
+      const __m256i rc = _mm256_and_si256(zld(z.t), _mm256_set1_epi32(0xffff));
+      const __m256i v = _mm256_max_epi32(_mm256_min_epi32(zld(z.mu), _mm256_set1_epi32(m8)), _mm256_set1_epi32(-m8));
+      const __m256i f = _mm256_sub_epi32(_mm256_setzero_si256(), _mm256_srai_epi32(_mm256_madd_epi16(v, rc), 7));
+      if (Z == 2) zv = zfold(f);
+      __m128i p = _mm_packs_epi32(_mm256_castsi256_si128(f), _mm256_extracti128_si256(f, 1));
+      _mm_store_si128((__m128i*)s, _mm_max_epi16(_mm_min_epi16(p, _mm_set1_epi16(2047)), _mm_set1_epi16(-2047)));
 #else
       i32 f[8];
-      for (int j = 0; j < 8; j++) f[j] = jl_sign(zx->mu[j], m8, zx->t[j]);
-      zfold(f);
+      for (int j = 0; j < 8; j++) f[j] = jl_sign(z.mu[j], m8, z.t[j]), s[j] = (i16)q_clamp<i32>(f[j], -2047, 2047);
+      if (Z == 2) zfold(f);
 #endif
+      if (zl) pin2 = jlgt_sign(s, 31 - __builtin_clz((u32)m), *zl);
     }
   }
+#ifdef PJPG_DUMP
+  // (the dump: the learnt logits of the decisions the value takes, and its sign's)
+  void zdump(i32 v) {
+    if (!HZX || !zl) return;
+    const i32 m = (i32)q_abs(v), m8 = m < 4095 ? 8 * m : 32767;
+    const int n = m ? 32 - __builtin_clz((u32)m) : 0;
+    i16 s[8];
+    for (int j = 0; j < 8; j++) s[j] = (i16)q_clamp<i32>(jl_sign(zl->mu[j], m8, zl->t[j]), -2047, 2047);
+    auto lg = [&](int k) { return k <= n ? zl->lg[k] : 0; };
+    TC_DUMP(rec('L', lg(0), lg(1), lg(2), lg(3), m ? jlgt_sign(s, n - 1, *zl) : 0));
+  }
+#endif
   // (the lossless family's: value_t<0>()) pin and pin2 for the decision "|value| in
   // [a, b)" given "in [lo, b)" (b 0: unbounded), from the tails' masses
   INLINE void set_param(i64 a, i64 lo, i64 b) {
@@ -1287,6 +1323,9 @@ struct jv_fam {
   NOINLINE i32 value_t(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 err) {
     if constexpr (Z == 2)
       for (int j = 0; j < 8; j++) TC_DUMP(rec('X', j, zx->mu[j], zx->t[j]));
+#ifdef PJPG_DUMP
+    zdump(v);
+#endif
     TC_DUMP(rec('V', v, (int)may_be_zero, pred8, spred8, mu8, err));
 #ifdef PJPG_AVX2
     const gt_val gv{gtn ? this : nullptr, gtn ? __builtin_ia32_rdtsc() : 0, gtc};
@@ -1320,7 +1359,7 @@ struct jv_fam {
       }
       set_dist(JS_ZERO, pa - ((8 << e0) - 4));
       if constexpr (Z)
-        zup<Z>(0, 4, kJlLn4);
+        zup<Z>(0, 4, kJlLn4), zlg(0);
       else if (on)
         set_param((i64)1 << e0, 0, 0);
       if (hh) hset((i64)1 << e0, 0, 0);
@@ -1355,9 +1394,10 @@ struct jv_fam {
     while (up && e < 15) {
       int slot = JS_EXP + (int)(e < 7 ? e : 7);
       set_dist(slot, pa - (((i64)16 << e) - 4));
-      if constexpr (Z)
+      if constexpr (Z) {
         zup<Z>((8 << e) - 4, 8 << e < 32767 ? 8 << e : 32767, jl_ln8[e]);
-      else if (on)
+        if (e < 3) zlg((int)e + 1);
+      } else if (on)
         set_param((i64)2 << e, (i64)1 << e, 0);
       if (hh) hset((i64)2 << e, (i64)1 << e, 0);
       mset(2, (i64)2 << e, (i64)1 << e, 0);
@@ -1394,7 +1434,7 @@ struct jv_fam {
     u32 mc = q_mb(close);
     dc = gt + q_db(spred8) * 8 + (mc < 7 ? mc : 7), dcx = JV_X0;
     if constexpr (Z)
-      zneg<Z>(m < 4095 ? 8 * m : 32767);
+      zneg<Z>(m);
     else if (on) {
       i64 m8 = 8 * (i64)m;
       i64 fp = cdf(m8 + 4, 0) - cdf(m8 - 4, 0);

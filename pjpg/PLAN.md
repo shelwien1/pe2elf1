@@ -151,6 +151,10 @@ pjpg/
                         holds XMP (version 32, section 16)
   md5.inc               new: MD5, an ICC profile's ID (version 33, section 16)
   jpred.inc             new: fdct, idct, edge_pred, blend, track, quantizers
+  jbank.inc             new: the bank, linear models of a block learnt offline (version
+                        156, section 7.11)
+  jbankt.inc            written by tools/jbank.py (`./mk.sh jbank`), kept in the tree:
+                        its tables
   famvars.inc           family list and variable structs
   lv3.inc  levels.inc   the level
   model.inc             Model<f_DEC, LV>: families, block coding
@@ -172,6 +176,8 @@ pjpg/
         l3p/  par.idx par.inc                                            predictor parameters
   MOD/l3/               generated <family>_h.inc and <family>_p.inc, kept in the tree
   tools/gentab.cpp      table generator; uses floating point; not part of the codec
+  tools/jbank.py        learns jbankt.inc from a build's dumps (Python, numpy, PyTorch;
+                        not part of the codec)
   test/                 rt.sh, planes dump, trace compare, damage, thumbnails, corpus list,
                         ols_ref.inc (floating-point reference fits, test build only)
 ```
@@ -217,6 +223,7 @@ build needs only a C++ compiler.
 | `tuning` | IDX step with `Const 0`, UseNew 1 (`!MAP!` patterns in the binary), compile `pjpg-tune` |
 | `check [FILE...]` | build tuning, release, release without AVX2; compress each file with all three; outputs must be byte-identical; decompress and compare |
 | `dump DIR FILE...` | build with `-DPJPG_DUMP`, write family dumps |
+| `jbank DIR FILE...` | build with `-DPJPG_JBD`, dump what the bank's models see of the images, learn `jbankt.inc` from it, in four stages (section 11) |
 | `famtune` | build `IDX/famtune.cpp` against the tuning tables |
 | `tables` | build `tools/gentab` with the host compiler and rewrite `tables.inc`; run only when a table's definition changes |
 | `ref` | test build with the floating-point reference fits (`-DPJ_REF_FLOAT`, section 7.10) |
@@ -730,7 +737,8 @@ Ported from komla-jpeg. All of it is integer there already, except where noted:
   error widened by twice its distance from the one weighted by the weights (`j_blend4()`);
   version 43: an edge value's parametric centre `(pls + 3 * blend) / 4` and its error
   `(2 e + |pls - blend|) * 2 / 5` (e the blend's), a DC value's centre the fit's `dp[5]`, and the
-  fits forgetting `A >> 7` (interior) and `A >> 5` (edges) at each solve (`fits_dec()`);
+  fits forgetting `A >> 7` (interior; from version 156 `A >> 8`) and `A >> 5` (edges) at each
+  solve (`fits_dec()`);
   version 44: a luma interior value's `pred8` (the distance contexts', and the sign's `cl`)
   the fit's `pls` rather than `2 * wavg` (`JPlane::lpd`); version 93: an edge's eighth prediction
   `p3`, `p2` of its values each pushed 3/4 of a step from 0 and extrapolated 3/4 of a pixel
@@ -847,7 +855,52 @@ start; `jols::sdv` 4), each batch still merged into the sums at once: their forg
 once a solve, so they remember four times as many samples. The interior and DC fits, and the
 kept image's fits (`tels`), solve at every batch. From version 133 the edge fits solve there at
 every eighth batch and the interior fits (`ls`) at every second, each with `dec` one less
-(`fits_dec()` - 1: 4 and 6), as many samples remembered as at version 132.
+(`fits_dec()` - 1: 4 and 6, from version 156 4 and 7), as many samples remembered as at version
+132.
+
+### 7.11 The bank (`jbank.inc`, version 156)
+
+Linear models of a block, learnt offline from 320 photographs' crops (`jbankt.inc`; section 11
+says how). In a block with one above, to the left and above left (`dpo`); integer throughout.
+
+- A block's coefficients have *places*, the order they are coded in: 0 to 48 the 7x7 interior in
+  zigzag order, 49 to 55 the top row, 56 to 62 the left column, 63 the DC.
+- **Classes**: 96 for each kind of plane (luma, chroma): 32 directions of the edge around the
+  block by 3 coherences, both `j_dir_pred()`'s (version 120); its gradients' energy scales the
+  expected errors.
+- **Predictions** (`JBank::run()`, `known()`, `at()`): 32 pixels, the 24 of the row above (8 left,
+  8 above, 8 right) and the 8 of the column to the left, less the mean of the 16 that touch the
+  block, give the 64 coefficients, dequantized, in 1/1024. Each coefficient known then corrects
+  those after it by its error times a gain: the measurement updates of a Kalman filter whose
+  state is the block, with gains that depend on the class alone (learnt from the residuals'
+  covariance by its LDL^T). A place's prediction is so the best linear one of the pixels and the
+  values before it.
+- **Expected errors** (`ls()`, 256 log2 of steps): the class's of the place, by the energy, and by
+  the block's surprise so far (`lsur()`: errors over those expected, started from the blocks
+  around).
+- **Scales** (`jb_w`; `lscale()`, `escale()`, `dscale()`): for each place a linear model of up to
+  48 logarithms (the tracked error, the bank's, the predictions' magnitudes and differences, the
+  quantization step, the count left, the same and nearby places in the blocks around, their
+  sums by bands, the block's own values before it) gives the logarithm of the mean error about
+  the value's centre, learnt by the value's code length.
+- **Count** (`jb_cw`; `count()`): the 7x7 count's distribution, a logistic one whose centre and
+  scale are linear in how many coefficients the bank expects not to be 0, and the counts and
+  magnitudes around; each decision's P(0) by it is an input of `nz`'s mixers (`etree()`).
+- **Logits** (`jb_z`, `jb_zs`; `jlgt_up()`, `jlgt_sign()`): a value's first four decisions (not
+  0; magnitude 2, 4, 8 or more) and its sign. A logit is linear in what the scale's model saw,
+  the decision's closed form (section 7.5) about the centre at the learnt scale, its square and
+  magnitude, the forms about four other predictions and their squares, and eight products. The
+  first decision has weights by quarters of the bank's expected error (an edge value's and the
+  DC's by quarters of the 7x7 count as well: 16 sets), the second by the former. The sign's is
+  linear in the eight predictions' forms, each times three scales. The logit is a mixer input
+  (in `pin2`'s place) and picks the fourth mixer's row at the first two decisions. Compressing
+  makes those a value takes ahead of the coding thread; decompressing, each as it is asked for.
+- **Fits' start** (`jb_fc`; `fits_start()`, `jols::start()`): each fit's weights and its inputs'
+  mean products over the images, so the sums start as if of 4,000, 1,000 or 200 targets
+  (interior, edges, DC), not as a multiple of the identity.
+- Where its predictions go: an input more of each interior and DC fit (source 12), an edge
+  value's blend in place of the side block's value and the DC's in place of the gradient's, the
+  value mixers' distributions, and the contexts `ls2` and `bpb` of `ed`.
 
 ## 8. IDX declarations
 
@@ -1245,6 +1298,20 @@ GCC's and Clang's plain ones: not added to the build.
   21,675 bytes, not 12,616), and a context that makes up for such an input wins there alone. Tune
   on photographs saved once, and compare archives in the end.
 - Predictor constants (`par`) cannot be tuned from dumps; they need the whole codec.
+- The bank's tables (section 7.11): `./mk.sh jbank DIR FILE...` builds with `-DPJPG_JBD`,
+  compresses the images FILE for their dumps and has `tools/jbank.py` learn `jbankt.inc` from
+  those, in four stages, each with the table as the one before left it: `bank` (the classes'
+  moments, and weights, gains and expected errors from them), `fits`, `models` (the scales and the
+  count), `logits` (with the closed forms at the new scales). Two images of each photograph, the
+  second alone for the last two stages; `HELD=1` leaves every 8th photograph out of those two
+  and prints its bits. Version 156's is of 160 photographs of picsum.photos (drawn at random
+  from its catalogue's pages 4 to 10, 2400 to 5000 pixels at the long side; none is in a set
+  measured below), each reduced to 0.3 to 0.5 of its size, two crops of it up to about 1120 x
+  896, saved by libjpeg at qualities 50 to 96, 4:2:0, 4:2:2 or 4:4:4: 22 minutes on four CPUs,
+  7 GB of dumps at most. More photographs would give little: 140 instead of 70 took 0.17 % off.
+  An edge value's scale is to be learnt from the places up to its edge's last value not 0 (the
+  dump's build codes the edges' counts first): of every place 0.01 % worse.
+  The start (`prior.inc`) is to be learnt again after it, and both change every archive.
 - Order: `ac` first (most of the output), then `ed`, `dc`, `nz`, `ne`, then `bin`.
 - `bin` needs raw data in its dumps besides the images' headers: text, binary files, and a
   long stretch of entropy-coded data (a JPEG cut short). Tuned on short files alone, its
@@ -1281,6 +1348,7 @@ GCC's and Clang's plain ones: not added to the build.
   mask of those that an image moved and their two values (`points_each()` in `ptab.inc`), a sixth to
   a quarter of all. `ls` has one too; `ah`, `eh` and `dh` start with `ac`'s, `ed`'s and `dc`'s
   (`PJ_SSE_ah` and on in `famvars.inc`), so their `a0` and `a1` are to stay the main set's.
+  From version 156 the fits' start is in `jbankt.inc` (`jb_fc`, below), no longer in `prior.inc`.
   Version 155's is 6 rounds from the plain start on 161 images: those 77, 28 photographs of a
   photo site at their own size, 40 of it at 160 to 800 pixels, and 16 of the 77's own saved twice
   (Pillow, progressive or baseline). Large photographs alone beside the 77 drew the counters'
@@ -1289,6 +1357,9 @@ GCC's and Clang's plain ones: not added to the build.
   a row each after the final mixer's), told by planes that have one alone; the match model's and
   the prefix counters' still start plain: hardly a training image has them. A mixer's weight is
   averaged by how much it learnt itself, no longer by how much its row did.
+  Version 156's is 6 rounds from the plain start on those 161 images and 8 drawn pages of ours
+  (a form, a spreadsheet, a terminal, a plot, an article, a slide, a flat picture, a map; 4 % of
+  the bytes): of photographs alone it makes the six drawn images it has not seen larger.
   Tune a family's parameters after it (its dumps record the primed start, `famtune`
   replays it), then train the tables again (version 75's tune kept version 74's: learnt
   again, the 82 tuning photographs 346 bytes larger); a change of a mixer's contexts changes the
@@ -1639,7 +1710,7 @@ around too; version 69's decoder reads versions 1 to 68 too, version 70's versio
 | Cross builds (9) | a cross-compiler run in `test/`; 32-bit where built | `make pjpg.exe` (MinGW-w64), run under wine on the test sets and compared with the Linux archives; `make pjpg32` (`-m32`, a multilib compiler), its four builds (GCC and Clang, i686 and AVX2) the same archives as x86-64's |
 | Match model | filled at start | its ring and hash tables mapped (zero pages): a run no longer clears 20 MB first; the hash tables sized by the size class (below) |
 | Parametric scale | applied by the caller | inside `value()` (`err * psn / 64`, at least 2), so that `psn` is tuned from dumps |
-| Dumps of value families (11) | record `V` | records `C` (table cap; from version 153 where the tables' start is laid), `L` (mixer rate; until version 151), `F` and `X` (from version 151: a plane's forms, a value's predictions), `M` (variables) and `V` (a value and what it is given); `IDX/famtune.cpp` replays them |
+| Dumps of value families (11) | record `V` | records `C` (table cap; from version 153 where the tables' start is laid), `L` (until version 151 the mixers' rate; from version 156 the logits of `jbankt.inc` for the value after it), `F` and `X` (from version 151: a plane's forms, a value's predictions), `M` (variables) and `V` (a value and what it is given); `IDX/famtune.cpp` replays them |
 | Optimization level | `-O3 -flto -static` | `-O2`: `-O3` measured no faster (images and raw data within the noise, about 3 %); `mk.sh`'s test builds use `-O3`, with the same archives; `-static` for the Windows build |
 | Header tables | every blob byte through `bin` | after the first byte of each DHT or DQT table, `ctl` (fields `kCtlDht`, `kCtlDqt`) says whether the rest is one of the four Huffman tables of T.81 Annex K or an IJG quantization table at quality 1 to 100 (`jstd.inc`); those bytes are not coded. A small image's headers cost about 60 % less |
 | Optimized Huffman tables | coded as bytes | a DHT table may instead be named libjpeg's optimal table (`jpeg_gen_optimal_table`, ported in `jstd.inc`) for the scan after it, with its number of symbols (`kCtlHufN`): the compressor counts each scan's symbols in the verify walk; the decompressor keeps a placeholder table in the blob and makes the real one from a counting pass of the writer just before the scan, then writes the blob up to it. Progressive images (whose tables libjpeg always optimizes) and `-optimize` ones: headers about 3 times smaller |
@@ -2087,6 +2158,7 @@ around too; version 69's decoder reads versions 1 to 68 too, version 70's versio
 | Version 153 reviewed (after it) | none: every archive the same | two errors, both in learning and tuning after a change of the model. `pjpg p` did not look whether `prior.inc`'s counters' start is of this model's tables: after a context changed a table's size every image of the first comparison failed and was stored, the percentage told was of those (−26.8 %), and a family that the training images lack (`ls`) kept the old start, with which a build stored each lossless image as it is. Such a start is now left out, said so, and learnt anew (`Trainer::cells()`). `famtune` ended with an error at every flip that changed a table's size (56 of 60 tried), which `ftune.py` counts as the worst: without `FTUNE_LEARN` no context of a counter could win, and with it none of a value family's SSEs (11 of `dc`'s 11): version 153's tuning has not tried those of `ac`, `ed`, `dc` and `ls`. Both are now coded without that start; to compare such flips fairly set `FTUNE_LEARN` or `FT_PLAIN=1`. Less: the time left `pjpg p` shows counted the related runs in the counters' pass too, which does not take them. |
 | Version 154: the contexts of the value families' SSEs (after version 153 reviewed) | `a0` and `a1` of `ac`, `ed`, `dc` and `ls` as tuned for the APMs of version 75 and before, 152 + 240, 96 + 72, 16 + 32 and 252 + 160 contexts of a place, a magnitude and the surprise so far; the output's weights by hand; `ls`'s and the other set's SSEs from the plain start | archive version 154 (asked: “Tune SSE contexts”). **Search**: what the SSEs make teaches no mixer and no counter, so they alone are coded again: the compressor wrote each decision's mixer output, its slot, `pin` and value, and the variables, once, and a program read those back with other contexts and weights, a family in seconds, its sizes those of the archives. Moves: a variable with a cut put in, a cut set or cleared, a weight; from nothing and from what was there, four to sixteen climbs a family, each trial's start learnt from one half of the images and the other half coded, on the 63 photographs of the start, 16 others and 8 progressive ones of a photo site. **Found**: contexts of signs, where those before were of sizes: the values beside (`s1`, `s8`, `pc`), the values inside an edge (`sin`), the predictions' sides of the blend (`d4`, `d2`, `d0`), the gradients of lossless samples (`xa`, `xb`, `xc`), each cut at 0 or near it. The climbs ended within 0.02 % of each other. 162 + 192, 384 + 360, 540 + 504 and 480 + 500 contexts; up to 1,944 gave `ed` 0.01 % more, `ac` nothing. Other weights on the old contexts gave nothing. On images that no climb saw (23 photographs, 30 small ones, 6 drawings) `ac` 0.07, 0.13 and 0.08 % smaller, `ed` 0.12, 0.15 and 0.37, `dc` 0.22, 0.10 and 0.18, `ls` (8 lossless images) 0.18: the SSEs' whole worth had been 0.03 % of photographs. **Start**: `ls`'s learnt too (0.02 % of it); `ah`, `eh` and `dh` with the main set's contexts, weights and start: 0.2 to 0.6 % smaller in their trials (none of the 146 images here takes that set, nor 8 more of quality 97 to 100). Stored sparse (section 11), 1.77 million values in 0.36. **An error on the way**: the first climbs replayed `famtune`'s dumps, which lack the histograms' and the match model's inputs (section 11); there `dc` by `d4` whole won 2.4 % on 23 photographs (6.2 % of one saved twice), of which the archives kept 0.2: it stood in for the histogram. The climbs were run again on what the compressor itself codes. Sizes, time and memory: README.md. |
 | Version 155: the start learnt of photographs saved twice too (after version 154) | 77 training images, 8 of its 63 photographs with a plane that has a histogram of values (versions 83 and 84), 2 a luma; that input's weights from 0 in every archive | archive version 155 (asked: “Retrain with them”, re-saved progressive photographs). **Which images**: every photograph that the site serves at its own size (53 tried) has the histogram on in luma, of 66 that it scaled first none; of 26 photographs saved twice with Pillow 10. **Mixes**, 6 rounds each, on images not learnt from (12 and 8 of the site at their own size; 20 small ones of it; 15 other photographs; ten of 160 pixels): the 77 and 28 of their own size −0.26 and −0.14 %; +0.08; +0.03; +0.35. With 40 small ones −0.28 and −0.14; +0.03; +0.03; +0.19. With 16 saved twice by Pillow as well −0.28 and −0.14; +0.03; +0.02; +0.14: taken. The 28 alone −0.36 and −0.18, other photographs +0.63: what a start of their own could give at most, not worth twice the tables. **Where it comes from**: with one kind of table of the first mix and the others of version 154, 160-pixel images took 0.18 % more by the mixers' (the 12: −0.08), 0.52 by the counters' (−0.14), 0.01 by the SSEs' and the fits' (−0.06): a counter's start is the images' mean, its count how alike they are, and large photographs move both. **The histogram's input**: its weights learnt, by row, 0.03 and 0.015 % of the 12 and the 8, nothing elsewhere; averaging each weight by what it learnt itself, 294 bytes of 18.06 MB after two rounds. The small losses on other photographs are in part the end of a home advantage: 25 of those 28 are of the Kodak set, as are 45 of the 77. The program is 0.48 MB larger (more counters have a start). Sizes and time: README.md. |
+| Version 156: a bank of linear models learnt offline (after version 155) | each image's own fits start from a few hundred samples' weights; an interior value's, an edge's and a DC's predictions from the block's own fits, edge search and neighbours; a value's spread from the errors around (one tracked mean), its first decisions' closed form from those two; where a luma is sparse, an edge's count first | archive version 156 (asked: “continue improving compression”). **What was left**: by family `ac` 46 %, `ed` 41, `dc` 7, `nz` 5 of the 24 tuning photographs; contexts, SSEs and mixers as tuned since version 75 gave hundredths of a per cent. What one image cannot teach in time is what photographs share, so: section 7.11's tables, 2.2 MB, learnt from 160 photographs. **Gains**, one after another on the 24 tuning photographs, with a start learnt again in part: predictions by class, the scales, the count, the fits' start, edges by place and the first two logits −0.90 %; logits of 4 and 8 or more and of the sign −0.95; logits in planes with a histogram too −0.99; the DC's scale and logits −1.01; the logits' weights by quarters of the expected error and the count −1.04; lower gains of the mixers' and SSEs' filters (`kg` 83 to 66, `kf` 64 to 48, `sg` 108 and 152 to 80 and 115: with stronger inputs the mixers have less to learn) about −1.06; the whole start learnt again −1.15. **Held out** (77 photographs not learnt from nor tuned on, none of them larger): −0.86 to −1.65 %, the small ones most; README's table. **Overfitting**: the bank learnt without 8 photographs codes those at their full size 0.006 % larger than the one learnt with them, and 12 others alike (+31 bytes of 5.3 MB); twice the photographs took 0.17 % off the logits' bits, so more would give little. **Drawn images**: with a start of photographs alone the six drawings +0.55 %, `chart_92` +2.8; 8 drawn pages of other layouts, fonts and texts among the training images +0.33 and +1.5, photographs the same within 0.01 %. `chart_92` pays 180 of its bytes for edges by place. **Not worth it**: a logit for magnitudes of 16 or more or for the mantissa's bits; other output weights, `psn`, `ke` (each within 0.01 %). Of the time added (45 % with one thread), half is the tables' (16 % of the whole), the rest more decisions an edge, longer forms and another input of the fits; no one place stands out. <br>Checked: 271 files round-trip (39 of them of every kind: progressive, cut, damaged, lossless, raw); the plain C++, GCC, 32-bit and no-floating-point builds write the same archives of the 39; one thread the same as four; ASan and UBSan nothing, on 6 files and 84 damaged archives; 560 more damaged ones refused; `p -n 0` writes `prior.inc` again; `famtune` replays the learnt logits from the dump (a new record, `L`), to the byte |
 | Repeated blocks (after images stored on their side) | none | not taken. A block equal to one coded before could be coded as a flag and copied (a match model's skip). Measured on the planes (`-DPJ_PLANES`): in screenshots saved as JPEG (Chromium, 1280x900, a web page and code, quality 75 and 90) 10 to 13 % of the luma blocks with an AC coefficient equal one before (7.6 and 11.7 % of the AC coefficients' cost, taken as 2 + 2 log2 abs(v) each), the chroma's nearly all (flat), and the last block coded after the same left and above blocks (else the same left, else the same above) is the block for 5 to 8 % of those luma blocks (there is a candidate for half of them, mostly wrong); in text drawn by Pillow at whole pixels, every glyph alike, 76 % equal one before and 58 % are so predicted; in photographs none (a candidate for 1 to 3 % of the blocks, wrong). A browser's text lies at fractions of a pixel, so its glyphs' blocks seldom repeat: at most a few per cent of a screenshot, nothing of a photograph, for a block's bookkeeping (the statistics its neighbours read) made apart from its coding, or a match input to every value decision |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the

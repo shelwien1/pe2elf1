@@ -585,10 +585,15 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 155: the start learnt also of photographs saved twice, as photo sites
 // serve them, at full and at web sizes, and with it the histogram's input's
 // weights (Model's jv_fam::prime()). Such photographs 0.15 to 0.3 % smaller.
+// 156: linear models learnt offline of many photographs (jbank.inc, tables in
+// jbankt.inc): a block's coefficients from the pixels beside it and those
+// known, their expected errors, its count, a value's first decisions and sign,
+// and the fits' start; every edge place by place. Photographs 0.9 to 1.6 %
+// smaller, drawn images 0.3 % larger.
 // The decompressor reads its own version alone: an older archive needs the
 // pjpg that wrote it (from version 100 to 151 each read those before it,
 // from 100 on).
-const u8 kVersion = 155;
+const u8 kVersion = 156;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name

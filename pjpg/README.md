@@ -375,6 +375,37 @@ others a little larger. None of these files was learnt from:
 Every photograph of the first row is smaller, by up to 1 %. The time is the same within 1.5 %, the
 memory 1 to 2 MB more, and the program 0.48 MB larger: more counters have a start.
 
+Version 156 gives the model what photographs have in common, learnt offline from 320 crops of 160
+photographs and kept as tables of integers (`jbank.inc`, `PLAN.md` section 7.11): linear
+predictions of a block's coefficients from the pixels above and to the left, for 96 classes of the
+edges around it, each corrected by the coefficients already known; and how far off a value is
+likely to be, the block's count of nonzeros, a value's first decisions and its sign, from the
+values around. They are more inputs and contexts of the predictions and mixers, which go on
+learning from each image as before. Every edge is coded place by place (as in version 130), now
+that its zeros are foreseen. The start is learnt again, of 8 drawn pages too. Every photograph
+measured gets smaller, a small one the most; drawn images get a little larger; lossless ones stay.
+None of these files was learnt from, and no parameter tuned on those of the first five rows:
+
+| | Files | Input | Version 155 | Version 156 | Size |
+|---|---:|---:|---:|---:|---:|
+| photographs, 2500 to 5000 pixels at the long side | 12 | 9,247,945 | 5,340,516 | 5,294,598 | -0.86 % |
+| photographs of a photo site, as large as they came to it | 20 | 9,799,249 | 5,809,401 | 5,751,118 | -1.00 % |
+| scaled by the site, 160 to 800 pixels | 20 | 406,838 | 282,990 | 278,334 | -1.65 % |
+| photographs saved twice | 10 | 841,433 | 608,859 | 601,668 | -1.18 % |
+| other photographs | 15 | 2,073,620 | 1,478,881 | 1,460,227 | -1.26 % |
+| lossless JPEG | 16 | 4,088,061 | 2,472,959 | 2,472,955 | -0.00 % |
+| photographs tuned on | 24 | 4,234,484 | 3,047,588 | 3,012,648 | -1.15 % |
+| some of those at quality 97 to 100 | 8 | 2,590,679 | 1,896,948 | 1,886,933 | -0.53 % |
+| 480 pixels wide | 10 | 450,555 | 327,127 | 322,715 | -1.35 % |
+| 320 pixels | 10 | 184,017 | 130,020 | 128,064 | -1.50 % |
+| 160 pixels | 10 | 49,516 | 32,230 | 31,702 | -1.64 % |
+| at three sizes each | 10 | 757,760 | 387,740 | 382,912 | -1.25 % |
+| clips of 20 frames (panning, still, of two qualities) | 15 | 3,445,226 | 1,461,401 | 1,450,180 | -0.77 % |
+| screenshots of code, text, a chart | 6 | 1,538,509 | 577,804 | 579,719 | +0.33 % |
+
+It costs time: 45 % more to compress with one thread, 42 to 47 % more to decompress. The memory is
+up to 6 MB more (160 MB for a photograph of 17 megapixels), and the program 2.3 MB larger.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -2372,7 +2403,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x9B 0x03                       magic, format version 155, level 3 (0x43 with -r;
+"PJPG" 0x9C 0x03                       magic, format version 156, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the archive ends with the trials' choices:
                                        below; version 117)
@@ -2839,11 +2870,12 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 155 alone: it names another archive's version and stops. An
+`pjpg d` reads archives of version 156 alone: it names another archive's version and stops. An
 older archive is read by the pjpg of an older commit:
 
 | Archive's version | pjpg of commit |
 |---|---|
+| 155 | 82482edf |
 | 154 | c5e1ed9f |
 | 153 | 7dbe24f2 |
 | 152 | e0890117 |

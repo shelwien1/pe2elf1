@@ -132,19 +132,6 @@ struct PriorTab {
   // the first row of section i that counts where the rows of planes that take
   // kept parts alone do (kept): the upper halves by tm
   sz first(sz i, bool kept) const { return !kept ? 0 : sec[i].tm ? sec[i].rows / 2 : sec[i].rows; }
-  // every row that moved, alike (the fits)
-  template <class T>
-  void add(const T* const* w, bool kept) {
-    if (fix || !was.size()) return;
-    for (sz i = 0, o = 0; i < sec.size(); o += sec[i].rows * (sz)sec[i].n, i++) {
-      const sz n = (sz)sec[i].n;
-      for (sz k = first(i, kept); k < sec[i].rows; k++) {
-        bool mv = false;
-        for (sz j = 0; j < n; j++) mv |= mean(w[i][k * n + j], 1) != was[o + k * n + j];
-        row(i, k, w[i] + k * n, mv);
-      }
-    }
-  }
   static i64 fdiv(i64 a, i64 b) { return a / b - (a % b < 0); }
   // (a / c in the table's unit, to the nearest)
   i64 mean(i64 a, i64 c) const {
@@ -316,15 +303,15 @@ struct PriorCells {
 };
 
 // The tables, by family (Model's kFam_ numbers): the mixers' weights
-// (jp_FAM), their covariances (jc_FAM), the SSEs' points (ja_FAM), the fits'
-// (jp_fits), and the counters' (jk_FAM)
+// (jp_FAM), their covariances (jc_FAM), the SSEs' points (ja_FAM) and the
+// counters' (jk_FAM)
 struct PriorTrain {
   static constexpr int N = 16;
   Gate g;
   bool learn;  // the round's models tell what they learnt
   bool cells;  // (and only their counters, which start plain)
   bool kept;   // (their rows of planes that take kept parts alone)
-  PriorTab jp[N], jc[N], ja[N], fits;
+  PriorTab jp[N], jc[N], ja[N];
   PriorCells jk[N];
 };
 // pjpg p's, which the compressor's models then start from in place of

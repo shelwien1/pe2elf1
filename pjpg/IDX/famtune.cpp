@@ -79,6 +79,12 @@ using pjpg_fw::Min;
 using pjpg_fw::Max;
 #include "../famvars.inc"
 #include "../jfam.inc"
+// (version 156: a value's learnt logits, jbank.inc's, are the dump's)
+struct jlgt {
+  i32 sign;
+};
+static i32 jlgt_up(jlgt&, int) { return 0; }  // (a decompressor's)
+static i32 jlgt_sign(const i16*, int, const jzx& z) { return z.l->sign; }
 #include "../levels.inc"
 #include "../prior.inc"
 typedef LvDefault FtLv;
@@ -244,6 +250,8 @@ void vreplay(char** files, int n, tc_rc<0>& rc) {
   typename C::T* t = nullptr;
   typename C::V D;
   jzx z{};  // (version 151: a value's predictions)
+  jlgt l{};
+  z.l = &l;
   Buf<char> d;
   d.Init();
   for (int i = 0; i < n; i++) {
@@ -288,10 +296,15 @@ void vreplay(char** files, int n, tc_rc<0>& rc) {
           z.t[j] = (u32)tc_dump_get(p, e);
           break;
         }
+        case 'L':
+          for (i32& k : z.lg) k = (i32)tc_dump_get(p, e);
+          l.sign = (i32)tc_dump_get(p, e), f->zl = &z;
+          break;
         case 'V': {
           i32 a[6];
           for (int k = 0; k < 6; k++) a[k] = (i32)tc_dump_get(p, e);
           f->value(a[0], a[1] != 0, a[2], a[3], a[4], a[5]);
+          f->zl = nullptr;
           break;
         }
         default:

@@ -97,11 +97,13 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
   X(cc, 0) X(orb, 0) X(sur, 0) X(tm, 0)
 //   ed: an edge coefficient (PLAN.md 8.3); from version 68 (0 before) e2d
 //       the interior's extent along the edge in the two rows or columns
-//       beside it less this place, -3..3, plus 3
+//       beside it less this place, -3..3, plus 3; from version 156 (0
+//       before) ls2 three times the log2 of the error that the bank expects
+//       of it, and bpb its prediction by the bank (q_pb())
 #define H_ed_VARS(X)                                                                                              \
   X(ei, 0) X(edge, 0) X(cls, 0) X(left, 0) X(cnt, 0) X(pbl, 0) X(pbr, 0) X(pbq, 0) X(p1, 0) X(p2, 0) X(pn, 0)    \
   X(ps, 0) X(r1, 0) X(r2, 0) X(conf, 0) X(lconf, 0) X(inn, 0) X(sin, 0) X(svn, 0) X(nz, 0) X(act, 0) X(an, 0)   \
-  X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0) X(e2d, 0) X(sur, 0) X(tm, 0)
+  X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0) X(e2d, 0) X(sur, 0) X(tm, 0) X(ls2, 0) X(bpb, 0)
 //   dc: a DC residual (PLAN.md 8.4); from version 69 (0 before) gla which
 //       side of the prediction the DCs above and to the left are (4 times
 //       above's and left's: 1 below by more than half a step, 2 above, 3
@@ -171,6 +173,11 @@ template <>
 struct jv_full<H_ls_v> {
   static constexpr int m = 2, s = LL_START, par = LL_PARAM, dc = 0;
   static constexpr bool zx = false, tm = false;
+};
+template <>
+struct jv_full<H_ac_v> {
+  static constexpr int m = 16, s = 0, par = 1, dc = 0;
+  static constexpr bool zx = true, tm = true;
 };
 template <>
 struct jv_full<H_dc_v> {

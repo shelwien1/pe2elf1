@@ -158,10 +158,10 @@ Index z
 Number lim, 1, 0!1111101000
 Number limz, 1, 0!0001000000
 Number psn, 1, 0!00010000
-Number kg, 1, 0!01010011
+Number kg, 1, 0!01000010
 Number ke, 1, 0!01011
-Number kf, 1, 0!01000000
-Number sg, 1, 0!01101100
+Number kf, 1, 0!00110000
+Number sg, 1, 0!01010000
 Number se, 1, 0!01111
 Number bz0, 1, 0!00100
 Number bz1, 1, 0!00100
