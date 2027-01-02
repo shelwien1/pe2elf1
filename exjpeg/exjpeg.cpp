@@ -18,9 +18,7 @@ static void save( const char* name, const Bytes& b ) {
   bool ok=fwrite(b.data(), 1, b.size(), f)==b.size(); ok&=fclose(f)==0; if( !ok ) { remove(name); fail(std::string("cannot write ")+name); }
 }
 
-static void p32( Bytes& b, u32 v ) {
-  for( int i=0; i<4; i++ ) b.push_back(byte(v>>(i*8)));
-}
+static void p32( Bytes& b, u32 v ) { for( int i=0; i<4; i++ ) b.push_back(byte(v>>(i*8))); }
 
 static const byte DIF_MAGIC[4]={'E', 'X', 'J', 'D'};
 

@@ -8,10 +8,7 @@
 // sample observations: value must lie in [lo,hi], t = best guess, wt = 1 for exact samples
 struct ObsPlane {
   int w=0, h=0; std::vector<float> lo, hi, t, wt;
-  void init( int W, int H ) {
-    w=W; h=H; size_t n=size_t(W)*H; lo.assign(n, -INF); hi.assign(n, INF); t.assign(n, 128); wt.assign(n, 0);
-  }
-
+  void init( int W, int H ) { w=W; h=H; size_t n=size_t(W)*H; lo.assign(n, -INF); hi.assign(n, INF); t.assign(n, 128); wt.assign(n, 0); }
   void block( int x0, int y0, int bw, int bh, Obs& o ) const {
     for( int y=0; y<bh; y++ ) { size_t p=size_t(y0+y)*w+x0; for( int x=0; x<bw; x++ ) { int i=y*bw+x; o.lo[i]=lo[p+x]; o.hi[i]=hi[p+x]; o.t[i]=t[p+x]; o.wt[i]=wt[p+x]; } }
   }
@@ -20,9 +17,7 @@ struct ObsPlane {
     t[i]=v; wt[i]=1; lo[i]=v-0.5f; hi[i]=v+0.5f;
     if( clip ) { if( v<=0 ) lo[i]=-INF, wt[i]=0.95f; if( v>=255 ) hi[i]=INF, wt[i]=0.95f; } }
 
-  void soft( size_t i, float v, float w ) {
-    t[i]=v; wt[i]=w; lo[i]=-INF; hi[i]=INF;
-  }
+  void soft( size_t i, float v, float w ) { t[i]=v; wt[i]=w; lo[i]=-INF; hi[i]=INF; }
 };
 
 // integer colour transforms with separable offsets: R=Y+dr[Cr], G=Y+dg(Cb,Cr), B=Y+db[Cb]
@@ -33,10 +28,7 @@ struct YccInv {
     for( int i=0; i<256; i++ ) { int o[3]; ycc2rgb(color, T, 0, i, i, o); dr[i]=o[0]; db[i]=o[2]; ir[dr[i]+512]=s16(i); ib[db[i]+512]=s16(i); }
   }
 
-  int dg( int cb, int cr ) const {
-    return stb ? ((1<<19)+T.gr[cr]+T.gb[cb])>>20 : (T.gr[cr]+T.gb[cb])>>16;
-  }
-
+  int dg( int cb, int cr ) const { return stb ? ((1<<19)+T.gr[cr]+T.gb[cb])>>20 : (T.gr[cr]+T.gb[cb])>>16; }
   // exact integer preimage of an unclipped pixel (unique if it exists)
   bool inv( int r, int g, int b, int* o ) const {
     int y0=int(0.299f*r+0.587f*g+0.114f*b+0.5f);
@@ -69,22 +61,13 @@ struct Analyzer {
   float pv[3][64]; double conf[3][64]={};  // prior variances; evidence for each quantizer step
   int effort=1;
   std::unique_ptr<YccInv> yi, yt;           // inverse colour tables: normal lines, last lines of swscale
-  const YccInv* inv_of( int y ) const {
-    return yt&&P.tail(y) ? yt.get() : yi.get();
-  }
+  const YccInv* inv_of( int y ) const { return yt&&P.tail(y) ? yt.get() : yi.get(); }
+  bool half_known() const { return P.color==COL_FFX||P.color==COL_FFH; }     // integer luma, fractional chroma
 
-  bool half_known() const {
-    return P.color==COL_FFX||P.color==COL_FFH;
-  }                                                                          // integer luma, fractional chroma
-
-  Analyzer( int w, int h, int n, const byte* p ) : W0(w), H0(h), nc(n), px(p) {
-    memset(&P, 0, sizeof P);
-  }
+  Analyzer( int w, int h, int n, const byte* p ) : W0(w), H0(h), nc(n), px(p) { memset(&P, 0, sizeof P); }
 
   std::chrono::steady_clock::time_point t0=std::chrono::steady_clock::now();
-  void log( const char* f, ... ) const __attribute__((format(printf, 2, 3))) {
-    if( !g_verbose ) return; fprintf(stderr, "[%6.2f] ", std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count()); va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a);
-  }
+  void log( const char* f, ... ) const __attribute__((format(printf, 2, 3))) { if( !g_verbose ) return; fprintf(stderr, "[%6.2f] ", std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count()); va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); }
 
   // ---- colour --------------------------------------------------------------------------------
 
@@ -126,10 +109,7 @@ struct Analyzer {
   }
 
   // half_known(): range of (fractional, zero-centered) chroma c for a given difference of its main channel to the luma
-  void linear( int c, int d, int& l, int& h ) const {
-    const int sh=P.color==COL_FFX?22:16, r=P.color==COL_FFX?1<<21:0, k=c==1?14516:11485; l=-(1<<20); h=1<<20; bound(d, d, k, r, sh, l, h);
-  }
-
+  void linear( int c, int d, int& l, int& h ) const { const int sh=P.color==COL_FFX?22:16, r=P.color==COL_FFX?1<<21:0, k=c==1?14516:11485; l=-(1<<20); h=1<<20; bound(d, d, k, r, sh, l, h); }
   // intersect l..h with the solutions of lo <= (k*a+r)>>sh <= hi
   static void bound( int lo, int hi, int k, long long r, int sh, int& l, int& h ) {
     auto fl=[]( long long a, long long b ) {
@@ -166,10 +146,7 @@ struct Analyzer {
       }
     }
 
-    float at( float r ) const {
-      int i=int(fabsf(r)*R+0.5f); return size_t(i)<g.size() ? g[i] : 0;
-    }
-
+    float at( float r ) const { int i=int(fabsf(r)*R+0.5f); return size_t(i)<g.size() ? g[i] : 0; }
     double ll( const std::vector<float>& d, float q, float thr ) const {
       double s=0; float iq=1.0f/q; bool small=q<6*sigma*3;
       // d is sorted; noise of zero coefficients must not count against large steps
@@ -206,12 +183,7 @@ struct Analyzer {
     for( auto& v : S.d ) std::sort(v.begin(), v.end());
   }
 
-  static int max_cand( const std::vector<float>& d, float thr ) {
-    float mn=1e9f, mx=0; for( float v : d ) {
-      mx=std::max(mx, v); if( v>=thr ) mn=std::min(mn, v);
-    }
-    return std::min<int>(mn>200&&mn<1e8f ? int(MAXQ) : 255, int(mx+2));
-  }
+  static int max_cand( const std::vector<float>& d, float thr ) { float mn=1e9f, mx=0; for( float v : d ) { mx=std::max(mx, v); if( v>=thr ) mn=std::min(mn, v); } return std::min<int>(mn>200&&mn<1e8f ? int(MAXQ) : 255, int(mx+2)); }
 
   // best quantizer step per coefficient; several planes may share the table
   // plausible step from the surrounding known ones (log-domain average); mode = value shared by most neighbours
@@ -224,9 +196,7 @@ struct Analyzer {
 
   bool fast=false;                        // steps follow the integer AAN scaling
   float dcb=0;                            // DC shift of decoders which truncate instead of rounding
-  bool fast_of( int c ) const {
-    return fast&&!(c&&P.ups==UPS_DCT&&P.hs*P.vs>1);
-  }
+  bool fast_of( int c ) const { return fast&&!(c&&P.ups==UPS_DCT&&P.hs*P.vs>1); }
 
   void fit_q( std::vector<Stat*> S, float sigma, float thr, u16* q, double* ll, bool fs, const float* g=nullptr, const int* mode=nullptr ) const {
     Dens N(sigma);
@@ -244,9 +214,7 @@ struct Analyzer {
     double s=0; for( int k=0; k<64; k++ ) s+=std::max(0.0, ll[k]-3); return s/S.blocks;
   }
 
-  float sigma_of( int c ) const {
-    return P.color==COL_THOR ? 0.2f : P.color==COL_FFH ? 0.36f : 0.31f+0*c;
-  }
+  float sigma_of( int c ) const { return P.color==COL_THOR ? 0.2f : P.color==COL_FFH ? 0.36f : 0.31f+0*c; }
 
   // offset of the 8x8 grid by the number of vanishing high frequencies
   void find_grid( const ObsPlane& A, int& gx, int& gy, int lim=8 ) const {
@@ -303,21 +271,10 @@ struct Analyzer {
     if( viol ) { *viol=*act=0; for( int y=0; y<C.h; y++ ) *viol+=nv[y], *act+=nv[y]+na[y]; }
   }
 
-  struct Tap { int n; int i[8]; float w[8]; void add( int k, float v ) {
-                 for( int j=0; j<n; j++ ) if( i[j]==k ) {
-                     w[j]+=v; return;
-                   }
-                 i[n]=k; w[n++]=v;
-               }
-  };
+  struct Tap { int n; int i[8]; float w[8]; void add( int k, float v ) { for( int j=0; j<n; j++ ) if( i[j]==k ) { w[j]+=v; return; }i[n]=k; w[n++]=v; } };
   struct Ker { std::vector<Tap> t; std::vector<std::vector<std::pair<int, float> > > inv;
-               void init( int N, int n ) {
-                 t.assign(N, Tap{}); inv.assign(n, {});
-               }
-
-               void done() {
-                 for( int x=0; x<int(t.size()); x++ ) for( int j=0; j<t[x].n; j++ ) inv[t[x].i[j]].push_back({x, t[x].w[j]});
-               }
+               void init( int N, int n ) { t.assign(N, Tap{}); inv.assign(n, {}); }
+               void done() { for( int x=0; x<int(t.size()); x++ ) for( int j=0; j<t[x].n; j++ ) inv[t[x].i[j]].push_back({x, t[x].w[j]}); }
   };
   static void make_ker( int ups, bool horz, int s, int N, int n, Ker& k, bool h2v1=false ) {
     k.init(N, n);
@@ -469,9 +426,7 @@ struct Analyzer {
     else merge(F[c], P.rh(), P.rv(), C);
   }
 
-  const Geom& geom( int c ) const {
-    return Geom::get(P.ibw(c), P.ibh(c));
-  }
+  const Geom& geom( int c ) const { return Geom::get(P.ibw(c), P.ibh(c)); }
 
   // liveliest window of the image in units of 64 pixels (JPEG coordinates); false = take all of it
   bool window( int& bx, int& by, int& w, int& h, int mx=10, int my=7 ) const {
@@ -487,13 +442,10 @@ struct Analyzer {
     w=tw*T; h=th*T; return true;
   }
 
-  struct Layout { int hs, vs, ups, dx, dy; double v=0, a=0, ev=0; int nb=0; double rate() const {
-                    return a>0?v/a:0;
-                  }
-
-                  double score() const {
-                    return rate()>0.3 ? -1 : ev*(1-rate());
-                  }
+  struct Layout {
+    int hs, vs, ups, dx, dy; double v=0, a=0, ev=0; int nb=0;
+    double rate() const { return a>0?v/a:0; }
+    double score() const { return rate()>0.3 ? -1 : ev*(1-rate()); }
   };
 
   // plausible chroma layouts, best guess first; dx,dy = extra offset of the chroma grid (in steps of 8 pixels)
@@ -645,9 +597,7 @@ struct Analyzer {
 
   // ---- IDCT flavour -------------------------------------------------------------------------------------
 
-  Solver solver( int c ) const {
-    Solver S(geom(c), c&&P.ups==UPS_DCT&&P.hs*P.vs>1 ? int(IDCT_SLOW) : P.idct, P.q[c]); if( P.color<=COL_RGB ) S.half_open(); return S;
-  }
+  Solver solver( int c ) const { Solver S(geom(c), c&&P.ups==UPS_DCT&&P.hs*P.vs>1 ? int(IDCT_SLOW) : P.idct, P.q[c]); if( P.color<=COL_RGB ) S.half_open(); return S; }
 
   void find_idct() {
     if( color_idct(P.color)>=0 ) { P.idct=color_idct(P.color); return; }
@@ -731,9 +681,7 @@ struct Analyzer {
 
   // ---- coefficients -----------------------------------------------------------------------------------------
 
-  bool inside( int c, int bx, int by ) const {
-    int w=P.ibw(c), h=P.ibh(c); int cw = c ? cdiv(P.W, P.rh()) : P.W, ch = c ? cdiv(P.H, P.rv()) : P.H; if( c&&P.ups!=UPS_DCT ) cw=P.cw(c), ch=P.ch(c); return bx*w<cw&&by*h<ch;
-  }
+  bool inside( int c, int bx, int by ) const { int w=P.ibw(c), h=P.ibh(c); int cw = c ? cdiv(P.W, P.rh()) : P.W, ch = c ? cdiv(P.H, P.rv()) : P.H; if( c&&P.ups!=UPS_DCT ) cw=P.cw(c), ch=P.ch(c); return bx*w<cw&&by*h<ch; }
 
   // solve all (or the flagged) blocks of a component; returns number of unsolved blocks
   int solve( int c, int eff, std::vector<char>* only=nullptr, bool quick=false ) {
@@ -765,9 +713,7 @@ struct Analyzer {
     return un;
   }
 
-  bool interp() const {
-    return P.nc==3&&P.ups!=UPS_DCT&&ups_interpolates(P.ups, P.hs, P.vs);
-  }
+  bool interp() const { return P.nc==3&&P.ups!=UPS_DCT&&ups_interpolates(P.ups, P.hs, P.vs); }
 
   // (re)solve chroma plane c from F[c]; with interpolating upsamplers only blocks touching contradicting pixels
   // get the full treatment. U = resulting full-resolution plane
@@ -854,11 +800,7 @@ struct Analyzer {
     } );
   }
 
-  void planes( Plane* U ) const {
-    Plane C; for( int c=0; c<P.nc; c++ ) {
-      decode_plane(P, c, K[c], c?C:U[0]); if( c ) upsample(P, C, P.cw(c), P.ch(c), U[c]);
-    }
-  }
+  void planes( Plane* U ) const { Plane C; for( int c=0; c<P.nc; c++ ) { decode_plane(P, c, K[c], c?C:U[0]); if( c ) upsample(P, C, P.cw(c), P.ch(c), U[c]); } }
 
   size_t compare( const Plane* U, std::vector<char>* fl ) {
     render(P, U, pred); std::vector<size_t> n(H0, 0); std::vector<std::vector<int> > cols(H0);

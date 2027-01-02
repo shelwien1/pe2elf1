@@ -15,10 +15,7 @@ struct JpegImage { Params P; Coefs K[3]; Bytes meta; bool adobe_rgb=false; };
 
 struct HuffEnc {
   u32 freq[257]; byte bits[17]; std::vector<byte> vals; u16 code[256]; byte len[256];
-  HuffEnc() {
-    memset(this->freq, 0, sizeof freq);
-  }
-
+  HuffEnc() { memset(this->freq, 0, sizeof freq); }
   // optimal lengths limited to 16 bits (ITU T.81 annex K.2)
   void build() {
     int cs[257], oth[257]; u32 f[257]; memcpy(f, freq, sizeof f); f[256]=1;
@@ -44,20 +41,11 @@ struct HuffEnc {
 };
 
 struct BitWriter { Bytes& o; u64 a=0; int n=0;
-                   void put( u32 v, int l ) {
-                     a=(a<<l)|v; n+=l; while( n>=8 ) {
-                       byte b=byte(a>>(n-8)); n-=8; o.push_back(b); if( b==0xFF ) o.push_back(0);
-                     }
-                   }
-
-                   void flush() {
-                     if( n ) put((1u<<(8-n))-1, 8-n);
-                   }
+                   void put( u32 v, int l ) { a=(a<<l)|v; n+=l; while( n>=8 ) { byte b=byte(a>>(n-8)); n-=8; o.push_back(b); if( b==0xFF ) o.push_back(0); } }
+                   void flush() { if( n ) put((1u<<(8-n))-1, 8-n); }
 };
 
-inline int nbits( int v ) {
-  v=abs(v); int n=0; while( v ) n++, v>>=1; return n;
-}
+inline int nbits( int v ) { v=abs(v); int n=0; while( v ) n++, v>>=1; return n; }
 
 template<class DC, class AC> void code_block( const s16* b, int& pred, DC dc, AC ac ) {
   int d=b[0]-pred; pred=b[0]; int s=nbits(d); dc(s, d<0 ? d+(1<<s)-1 : d, s);

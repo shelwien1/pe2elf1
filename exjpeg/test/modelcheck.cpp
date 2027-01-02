@@ -1,10 +1,7 @@
 // decode a JPEG with every decoder model and report which one reproduces a reference PPM/PGM exactly
 #include "../jpegfile.hpp"
 int g_threads=4, g_verbose=0;
-static Bytes rd( const char* n ) {
-  FILE* f=fopen(n, "rb"); if( !f ) fail(std::string("open ")+n); Bytes b; byte t[65536]; size_t k; while( (k=fread(t, 1, 65536, f))>0 ) b.insert(b.end(), t, t+k); fclose(f); return b;
-}
-
+static Bytes rd( const char* n ) { FILE* f=fopen(n, "rb"); if( !f ) fail(std::string("open ")+n); Bytes b; byte t[65536]; size_t k; while( (k=fread(t, 1, 65536, f))>0 ) b.insert(b.end(), t, t+k); fclose(f); return b; }
 int main( int ac, char** av ) {
   try {
     if( ac!=3 ) { puts("modelcheck x.jpg x.ppm"); return 2; }

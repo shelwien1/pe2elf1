@@ -10,10 +10,7 @@ static const float INF = std::numeric_limits<float>::infinity();
 struct Geom {
   int w, h, n; float nrm;                   // nrm = squared norm of every basis function
   alignas(32) float bb[64*256];            // basis images, n samples each
-  const float* B( int k ) const {
-    return bb+k*n;
-  }
-
+  const float* B( int k ) const { return bb+k*n; }
   float bx[8][16], by[8][16];
   Geom( int W, int H ) : w(W), h(H), n(W*H), nrm(float(W*H)/64) {
     for( int u=0; u<8; u++ ) {
@@ -45,13 +42,8 @@ struct Solver {
   float pv[64];                           // prior variance of dequantized coefficients
   bool noisy;                             // inexact integer arithmetic
   bool frac;                              // samples carry fractional bits
-  Solver( const Geom& g, int idct, const u16* Q ) : G(g), n(g.n) {
-    D.init(idct, Q); for( int k=0; k<64; k++ ) q[k]=eff_step(is_fast(idct), Q[k], k); frac=idct==IDCT_THOR; noisy=is_fast(idct); eps=half=frac?0.02f:0.001f; for( float& p : pv ) p=2500;
-  }
-
-  void half_open() {
-    if( frac ) half=-0.02f;
-  }                                              // upper interval bounds are exclusive (1/16 steps, no colour conversion)
+  Solver( const Geom& g, int idct, const u16* Q ) : G(g), n(g.n) { D.init(idct, Q); for( int k=0; k<64; k++ ) q[k]=eff_step(is_fast(idct), Q[k], k); frac=idct==IDCT_THOR; noisy=is_fast(idct); eps=half=frac?0.02f:0.001f; for( float& p : pv ) p=2500; }
+  void half_open() { if( frac ) half=-0.02f; }   // upper interval bounds are exclusive (1/16 steps, no colour conversion)
 
   // number of samples outside of their intervals under the exact decoder model
   int check( const Obs& o, const s16* c ) const {
@@ -60,13 +52,8 @@ struct Solver {
     return e;
   }
 
-  static s16 rq( float v, int k ) {
-    return s16(iclamp(int(lrintf(v)), k?-1023:-1024, 1023));
-  }                                                                                            // keeps DC differences within 11 bits, as baseline needs
-
-  void round_all( const float* d, s16* c ) const {
-    for( int k=0; k<64; k++ ) c[k]=rq(d[k]/q[k], k);
-  }
+  static s16 rq( float v, int k ) { return s16(iclamp(int(lrintf(v)), k?-1023:-1024, 1023)); }   // keeps DC differences within 11 bits, as baseline needs
+  void round_all( const float* d, s16* c ) const { for( int k=0; k<64; k++ ) c[k]=rq(d[k]/q[k], k); }
 
   // direct rounding, with feedback of the model's deviation from an ideal IDCT and of soft samples
   int direct( const Obs& o, s16* c, int iters=6 ) const {
@@ -87,13 +74,8 @@ struct Solver {
   }
 
   typedef float V8 __attribute__((vector_size(32)));
-  static V8 ld( const float* p ) {
-    V8 v; memcpy(&v, p, 32); return v;
-  }
-
-  static float hsum( V8 v ) {
-    float a[8]; memcpy(a, &v, 32); return ((a[0]+a[4])+(a[2]+a[6]))+((a[1]+a[5])+(a[3]+a[7]));
-  }
+  static V8 ld( const float* p ) { V8 v; memcpy(&v, p, 32); return v; }
+  static float hsum( V8 v ) { float a[8]; memcpy(a, &v, 32); return ((a[0]+a[4])+(a[2]+a[6]))+((a[1]+a[5])+(a[3]+a[7])); }
 
   // sum of squared interval violations of r + a*B
   static float viol( const float* r, const float* b, float a, const float* lo, const float* hi, int n ) {

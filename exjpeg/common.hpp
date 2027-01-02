@@ -25,17 +25,10 @@ typedef uint64_t u64;
 typedef std::vector<byte> Bytes;
 
 struct Error : std::runtime_error { using std::runtime_error::runtime_error; };
-[[noreturn]] inline void fail( const std::string& s ) {
-  throw Error(s);
-}
+[[noreturn]] inline void fail( const std::string& s ) { throw Error(s); }
 
-inline int iclamp( int x, int a, int b ) {
-  return x<a ? a : x>b ? b : x;
-}
-
-inline int cdiv( int a, int b ) {
-  return (a+b-1)/b;
-}
+inline int iclamp( int x, int a, int b ) { return x<a ? a : x>b ? b : x; }
+inline int cdiv( int a, int b ) { return (a+b-1)/b; }
 
 extern int g_threads, g_verbose;
 

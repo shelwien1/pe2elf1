@@ -8,25 +8,12 @@ struct Bmp {
   Bytes pad;                              // row padding, empty when all-zero
   Bytes alpha;                            // 4th byte of 32-bit pixels
   Bytes px; int nc=0;                     // top-down samples, RGB order or 8-bit gray/index
-  size_t stride() const {
-    return (size_t(W)*bpp/8+3)&~size_t(3);
-  }
+  size_t stride() const { return (size_t(W)*bpp/8+3)&~size_t(3); }
 
-  static int g16( const byte* p ) {
-    return p[0]|p[1]<<8;
-  }
-
-  static u32 g32( const byte* p ) {
-    return u32(p[0])|u32(p[1])<<8|u32(p[2])<<16|u32(p[3])<<24;
-  }
-
-  static void p16( byte* p, u32 v ) {
-    p[0]=byte(v); p[1]=byte(v>>8);
-  }
-
-  static void p32( byte* p, u32 v ) {
-    p16(p, v); p16(p+2, v>>16);
-  }
+  static int g16( const byte* p ) { return p[0]|p[1]<<8; }
+  static u32 g32( const byte* p ) { return u32(p[0])|u32(p[1])<<8|u32(p[2])<<16|u32(p[3])<<24; }
+  static void p16( byte* p, u32 v ) { p[0]=byte(v); p[1]=byte(v>>8); }
+  static void p32( byte* p, u32 v ) { p16(p, v); p16(p+2, v>>16); }
 
   // most likely header for the given geometry; used as a predictor only
   Bytes default_prefix( size_t len, size_t total ) const {
@@ -38,9 +25,7 @@ struct Bmp {
     h.resize(len); return h;
   }
 
-  size_t total() const {
-    return prefix.size()+stride()*H+suffix.size();
-  }
+  size_t total() const { return prefix.size()+stride()*H+suffix.size(); }
 
   void parse( const Bytes& f ) {
     size_t n=f.size();

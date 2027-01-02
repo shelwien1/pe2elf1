@@ -17,19 +17,11 @@ static const char* const ups_name[UPS_N]  = { "replicate", "fancy", "dct-scaled"
 static const char* const col_name[COL_N]  = { "gray", "rgb", "ycc", "ycc-ijg9", "ycc-stb", "ycc-thor", "ycc-sws-simd", "ycc-sws-full", "ycc-sws-c", "ycc-sws-bicubic", "ycc-sws-half" };
 
 // samples of IDCT_THOR keep 4 fractional bits up to the final colour conversion
-inline int idct_frac( int idct ) {
-  return idct==IDCT_THOR ? 4 : 0;
-}
-
+inline int idct_frac( int idct ) { return idct==IDCT_THOR ? 4 : 0; }
 // fractional bits of the upsampled chroma
-inline int chroma_frac( int color ) {
-  return color==COL_THOR ? 4 : color==COL_FFX ? 9 : color==COL_FFH ? 3 : 0;
-}
-
+inline int chroma_frac( int color ) { return color==COL_THOR ? 4 : color==COL_FFX ? 9 : color==COL_FFH ? 3 : 0; }
 // colour models which come with one specific IDCT; -1 = any
-inline int color_idct( int color ) {
-  return color==COL_THOR ? int(IDCT_THOR) : color==COL_FFX||color==COL_FFH ? int(IDCT_FF) : -1;
-}
+inline int color_idct( int color ) { return color==COL_THOR ? int(IDCT_THOR) : color==COL_FFX||color==COL_FFH ? int(IDCT_FF) : -1; }
 
 struct Params {
   int W, H;               // JPEG image size
@@ -38,86 +30,32 @@ struct Params {
   int idct, ups, color;
   u16 q[3][64];          // quant tables, natural (row-major) order
   int px, py, pw, ph;       // place inside of a larger image (pw=0: none), for filters which depend on the absolute position
-  int fw() const {
-    return pw ? pw : W;
-  }
-
-  int fh() const {
-    return ph ? ph : H;
-  }
-
+  int fw() const { return pw ? pw : W; }
+  int fh() const { return ph ? ph : H; }
   // swscale's generic scaler (not used for 4:2:x with even height) leaves the last 2 lines to its C code
-  bool tail( int y ) const {
-    return (color==COL_FFH||(color==COL_FFS&&(fh()&1)))&&y+py>=fh()-2;
-  }
-
-  int cw( int c ) const {
-    return c ? cdiv(W, hs) : W;
-  }                                                           // component size in samples
-
-  int ch( int c ) const {
-    return c ? cdiv(H, vs) : H;
-  }
-
-  int mcux() const {
-    return cdiv(W, 8*(nc>1?hs:1));
-  }
-
-  int mcuy() const {
-    return cdiv(H, 8*(nc>1?vs:1));
-  }
-
-  int bw( int c ) const {
-    return mcux()*((c||nc==1) ? 1 : hs);
-  }                                                                  // size in blocks, MCU-padded
-
-  int bh( int c ) const {
-    return mcuy()*((c||nc==1) ? 1 : vs);
-  }
-
+  bool tail( int y ) const { return (color==COL_FFH||(color==COL_FFS&&(fh()&1)))&&y+py>=fh()-2; }
+  int cw( int c ) const { return c ? cdiv(W, hs) : W; }        // component size in samples
+  int ch( int c ) const { return c ? cdiv(H, vs) : H; }
+  int mcux() const { return cdiv(W, 8*(nc>1?hs:1)); }
+  int mcuy() const { return cdiv(H, 8*(nc>1?vs:1)); }
+  int bw( int c ) const { return mcux()*((c||nc==1) ? 1 : hs); }     // size in blocks, MCU-padded
+  int bh( int c ) const { return mcuy()*((c||nc==1) ? 1 : vs); }
   // size of the IDCT output block (16 for chroma of IJG v7+ "DCT scaling" upsampling)
-  int ibw( int c ) const {
-    return (c&&ups==UPS_DCT&&hs>1) ? 16 : 8;
-  }
-
-  int ibh( int c ) const {
-    return (c&&ups==UPS_DCT&&vs>1) ? 16 : 8;
-  }
-
+  int ibw( int c ) const { return (c&&ups==UPS_DCT&&hs>1) ? 16 : 8; }
+  int ibh( int c ) const { return (c&&ups==UPS_DCT&&vs>1) ? 16 : 8; }
   // remaining replication factors after the IDCT stage
-  int rh() const {
-    return ups==UPS_DCT&&hs>1 ? hs/2 : hs;
-  }
-
-  int rv() const {
-    return ups==UPS_DCT&&vs>1 ? vs/2 : vs;
-  }
+  int rh() const { return ups==UPS_DCT&&hs>1 ? hs/2 : hs; }
+  int rv() const { return ups==UPS_DCT&&vs>1 ? vs/2 : vs; }
 };
 
-struct Coefs { int bw=0, bh=0; std::vector<s16> d; s16* at( int x, int y ) {
-                 return &d[(size_t(y)*bw+x)*64];
-               }
-
-               const s16* at( int x, int y ) const {
-                 return &d[(size_t(y)*bw+x)*64];
-               }
-
-               void init( int w, int h ) {
-                 bw=w; bh=h; d.assign(size_t(w)*h*64, 0);
-               }
+struct Coefs { int bw=0, bh=0; std::vector<s16> d; s16* at( int x, int y ) { return &d[(size_t(y)*bw+x)*64]; }
+               const s16* at( int x, int y ) const { return &d[(size_t(y)*bw+x)*64]; }
+               void init( int w, int h ) { bw=w; bh=h; d.assign(size_t(w)*h*64, 0); }
 };
 
-struct Plane { int w=0, h=0; std::vector<int> d; void init( int W, int H, int v=0 ) {
-                 w=W; h=H; d.assign(size_t(W)*H, v);
-               }
-
-               int* row( int y ) {
-                 return &d[size_t(y)*w];
-               }
-
-               const int* row( int y ) const {
-                 return &d[size_t(y)*w];
-               }
+struct Plane { int w=0, h=0; std::vector<int> d; void init( int W, int H, int v=0 ) { w=W; h=H; d.assign(size_t(W)*H, v); }
+               int* row( int y ) { return &d[size_t(y)*w]; }
+               const int* row( int y ) const { return &d[size_t(y)*w]; }
 };
 
 // ---- 1-D kernels -----------------------------------------------------------------------------
@@ -217,13 +155,8 @@ inline void ffs8( const int* s, int d, int* o, int bias ) {
 }
 
 // quantizer step as seen by the transform: the integer AAN variants round the scaled step to 1/4
-inline float eff_step( bool fast, int q, int k ) {
-  if( !fast ) return float(q); int m=(q*aan14[k]+(1<<11))>>12; return m ? float(m)*4096.0f/float(aan14[k]) : 1e6f;
-}
-
-inline bool is_fast( int idct ) {
-  return idct==IDCT_FAST||idct==IDCT_FAST9;
-}
+inline float eff_step( bool fast, int q, int k ) { if( !fast ) return float(q); int m=(q*aan14[k]+(1<<11))>>12; return m ? float(m)*4096.0f/float(aan14[k]) : 1e6f; }
+inline bool is_fast( int idct ) { return idct==IDCT_FAST||idct==IDCT_FAST9; }
 
 // per-table precomputed multipliers
 struct DQ {
@@ -240,21 +173,10 @@ struct DQ {
 };
 
 // output conversion: int = the decoder's result, float = the value z with round(z)==result (in sample units)
-inline void fin( int& o, int v, int s ) {
-  o=v>>s;
-}
-
-inline void fin( float& o, int v, int s ) {
-  o=(float(v)+0.5f)*(1.0f/float(1<<s))-0.5f;
-}
-
-inline void fint( int& o, int v ) {
-  o=v>>12;
-}
-
-inline void fint( float& o, int v ) {
-  o=float(v>>12)*(1.0f/16);
-}
+inline void fin( int& o, int v, int s ) { o=v>>s; }
+inline void fin( float& o, int v, int s ) { o=(float(v)+0.5f)*(1.0f/float(1<<s))-0.5f; }
+inline void fint( int& o, int v ) { o=v>>12; }
+inline void fint( float& o, int v ) { o=float(v>>12)*(1.0f/16); }
 
 // IDCT of one block -> unclamped samples (level-shifted to 0..255, int output of THOR: <<4).
 // bw,bh: output size (8 or 16 per direction)
@@ -388,26 +310,11 @@ struct SwsUp {
     px=P.px; py=P.py; cx=px/P.hs; cy=py/P.vs; cw=P.cw(1); ch=P.ch(1); mode=half?(P.color==COL_FFH?3:0):9; end=H-2;
   }
 
-  const Taps& tx( int x ) const {
-    return h[half?(x+px)>>1:x+px];
-  }
-
-  const Taps& ty( int y ) const {
-    return v[y+py];
-  }
-
-  int sx( int i ) const {
-    return iclamp(i-cx, 0, cw-1);
-  }                                                       // (only windows need the clamping)
-
-  int sy( int i ) const {
-    return iclamp(i-cy, 0, ch-1);
-  }
-
-  int hor( const int* s, const Taps& t ) const {
-    int a=0; for( int j=0; j<t.n; j++ ) a+=t.c[j]*s[sx(t.pos+j)]; return std::min(a>>7, 32767);
-  }
-
+  const Taps& tx( int x ) const { return h[half?(x+px)>>1:x+px]; }
+  const Taps& ty( int y ) const { return v[y+py]; }
+  int sx( int i ) const { return iclamp(i-cx, 0, cw-1); }   // (only windows need the clamping)
+  int sy( int i ) const { return iclamp(i-cy, 0, ch-1); }
+  int hor( const int* s, const Taps& t ) const { int a=0; for( int j=0; j<t.n; j++ ) a+=t.c[j]*s[sx(t.pos+j)]; return std::min(a>>7, 32767); }
   template<class F> int ver( const Taps& t, int y, F&& f ) const {   // f(j) = row j of the filter
     if( mode==3&&y+py<end ) { if( t.n==1 ) return f(0)>>4; int a=4; for( int j=0; j<t.n; j++ ) a+=(t.c[j]*f(j))>>16; return a; }
     int a = mode==9 ? 1 <<9 : 1<<18; for( int j=0; j<t.n; j++ ) a+=t.c[j]*f(j);
