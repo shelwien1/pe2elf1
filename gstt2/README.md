@@ -1740,7 +1740,6 @@ one's number to it and says so.
 | `team.inc` | compression by several devices and the host: the search divided, a race for each network's training |
 | `relaunch.inc` | after a device failure: failures by segment, going on in a new process |
 | `common.inc` | basics |
-| `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
 | `cu.bat` | Windows: an archive decoded with `bk_code` from NVIDIA's driver, nvcc and clang (`GSTT2_CL_EXT`) |
 | `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
 | `ENCODER_PLAN.md` | a plan for an encoder written anew around this decoder, for speed |
