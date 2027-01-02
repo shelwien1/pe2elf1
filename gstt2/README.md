@@ -1448,6 +1448,7 @@ the epochs that are printed or may stop the training:
 | `net_mask` | for each lane, the rows of EP (its steps' symbols, from `SYM`) and of VP (its valid bytes' nodes) that the window added to: `MSK`, a work-item a lane. In `net_fwdbwd` the same bits (local atomics) cost it 30% on a V100, from 168 registers to 186 and 3 work-groups a compute unit to 2 |
 | `net_wgrad` | gradients of the embedding, output nodes, biases and G, from per-lane partial sums. Of the embedding's and the nodes' partial sums only the rows that `MSK` names are read and cleared (a lane's window touches its 32 symbols' rows of 257 and its bytes' nodes); the others hold +0, which is what is added for them, so the sums are unchanged: enwik8's 29 segments read 244 MB a launch before |
 | `net_wgemm` | gradients of the matrices: a tiled product over the step's (step, lane) pairs, 32 pairs a pass, a work-group of 16 × 16 for 64 rows × 32 columns (10 tiles a slot for h64 e32; with 80 tiles of 16 × 16 the pairs' loads were most of its 810 µs for 24 slots on a 3090). The tiles sit in local memory as float4 rows with the pairs within them, so a load takes 4 pairs (as `vload4` from a float row it took 4 loads, with 2-way bank conflicts): 13.8 KB a work-group (by 64 pairs within a column: 24.6 KB, so a V100 held 3 a compute unit, enwik8's 290 work-groups ran in two rounds and each pair came in its own load). Each output's sum runs as before: the same archives |
+| `net_wgemm` (with `net_fbmma`) | the same on the tensor cores: a slot's jobs by shared operand, each operand loaded once (*On the tensor cores*, below) |
 | `net_update` | the rate term, AdamW and the weight average, per weight |
 | `net_step` | the step gradients summed per group, and their Adam update |
 | `net_eval` | once a slot ends: its data cost at the last weights and at their average (each quantized by `net_quant`), forward through every window over all its lanes at once. The host's pass over the segment did this in Finish: about 1.2 s a segment of 4 MB on the i9-12900KF (28 s of enwik8's 434 s). Book1, wcc386 and a batch of two on Intel's OpenCL and PoCL gave the host's estimates to the byte and the same archives |
@@ -1543,6 +1544,43 @@ the epochs that are printed or may stop the training:
   order or in the parts' sums show up 100 times as large. The real one
   assembles for sm_86 (clang, ptxas); on a device whose driver does not
   build it, `net_fwdbwd` runs. `-v` says which, and its registers.
+- **The matrices' gradients on the tensor cores (`net_wgemm` with
+  `net_fbmma`).** With `net_fbmma`, `net_wgemm` runs on the tensor cores
+  too: dW[r][c] = Σ A[k][r]·B[k][c] over the window's (step, lane) pairs k
+  as `mma.m16n8k16` in bf16, summed in float. On the 3090 the float kernel
+  took 263 µs a window for enwik8's 29 segments (22.1 s of the 99.7 s of
+  training), yet its products are only 84 MFLOP a segment. It is its loads:
+  2.8 MB of activations a segment, read 2.8 times over by its 10 tiles of
+  64 × 32, with a barrier every 32 pairs and nothing loaded ahead. So a
+  segment's work is split by the operand the matrices share: Z, R and C,
+  each the gate's errors by [x | its input from h] (x the rows of E that
+  SYM names, h before the step, for C r·h), its X and H matrices at once
+  (64 rows × 96 columns for h64 e32), and O, h after the step by ADY. Each
+  operand comes from global memory once: 4 work-groups a segment, 116 for
+  29. A work-group of 8 warps has a tile of 64 rows by up to 96 columns,
+  warp w rows 16·(w&3).. and half of the columns (w>>2). Each stage of 32
+  pairs goes into local memory as bf16 in words of a row's k and k+1 (so a
+  fragment is a word), the rows' words 8 banks apart (a warp's loads of a
+  fragment hit 32 banks), in two buffers, one barrier a stage: the next
+  stage is loaded into registers while the tensor cores take this one.
+  `net_fbmma` writes the errors and r·h, which `net_wgemm` alone reads, as
+  such words: the bf16 that wgemm rounds them to (the stand-in's are the
+  floats' bf16 to the bit), half their bytes, so 1.8 MB a segment is left to
+  read. clang's PTX for sm_86 needs 126 registers and no spills; above 128
+  a compute unit holds one work-group of 256 instead of two, so it is capped
+  at 128 where NVIDIA's compiler gives more (`-v` says its registers). Its
+  sums are of bf16, as `net_fbmma`'s products are. Through the stand-in the
+  gradients are the host's products of the same bf16 in double to within
+  5·10⁻⁷ of Σ|a·b| (of the floats: 0.04 to 0.2%), h 32 to 256, e 16 to 64,
+  3, 60 or 64 lanes, both windows; so is the code of the real fragments,
+  with an emulated `mma`. Planted errors in the order of a fragment's words
+  or of a pair, in the columns' split and in an operand's place show up as
+  0.16 to 2.5. Through the stand-in on Intel's
+  OpenCL: book1 192,899 bytes (the float `net_wgemm` 192,853, `net_fwdbwd`
+  192,858), wcc386 209,998 (209,966, 210,267), both decoded. Not yet timed
+  on a GPU: by its loads (53 MB a window for 29 segments at the 3090's
+  936 GB/s) and its `mma` (56 µs for a compute unit with two work-groups)
+  it should take well under half of the float kernel's 263 µs.
 - **On a CPU's device (`net_cpu.inc`)** the kernels above are slow: a
   work-item a row of the matrices, with a barrier after every product. There
   `net_cwin` does the forward and backward pass instead, a work-item for each

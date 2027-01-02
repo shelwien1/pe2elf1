@@ -647,12 +647,20 @@ struct OclDev {
   // With GSTT2_CL_CACHE the PTX and its build log (the registers) go there
   // too, as tag-maxnregN
   cl_program Capped(cl_program p, const char* kernel, int cap, const char* opts, const char*& why, const std::string& tag = std::string()) {
+    return Capped(p, {{kernel, cap}}, opts, why, tag);
+  }
+  // several kernels, each to its cap (tag-maxnregN-M..., in their order)
+  cl_program Capped(cl_program p, const std::vector<std::pair<std::string, int>>& caps, const char* opts, const char*& why, const std::string& tag = std::string()) {
     why = "no binary";
-    if( !ok || !p || !p_clCreateProgramWithBinary ) return 0;
+    if( !ok || !p || !p_clCreateProgramWithBinary || caps.empty() ) return 0;
     std::string s = Binary(p);
     if( s.empty() ) return 0;
     why = "the binary is not PTX";
-    if( !PtxCap(s, kernel, cap) ) return 0;
+    std::string cn;
+    for( const auto& c : caps ) {
+      if( !PtxCap(s, c.first, c.second) ) return 0;
+      cn += (cn.empty() ? "" : "-")+std::to_string(c.second);
+    }
     why = "the PTX does not build";
     auto it = progs.find(s);
     if( it!=progs.end() ) return it->second;
@@ -660,7 +668,7 @@ struct OclDev {
     cl_program x = FromBinary(s, opts);
     build_s += wall()-t0;
     if( x && !cache.empty() ) {
-      const std::string t = (tag.empty() ? std::string("prog") : tag)+"-maxnreg"+std::to_string(cap), f = CacheName(s, t);
+      const std::string t = (tag.empty() ? std::string("prog") : tag)+"-maxnreg"+cn, f = CacheName(s, t);
       if( !Exists(f+".txt") ) Save(x, f, opts, t);
     }
     return progs[s] = x;

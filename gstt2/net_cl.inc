@@ -21,7 +21,8 @@
 //            on NVIDIA's tensor cores net_fbmma (bf16 mma, the same work)
 //   wgrad    the partial sums added up, one work-item per weight, and the
 //            matrices' gradients, a tiled product over the window's steps
-//            and lanes (wgemm); all in a fixed order
+//            and lanes (wgemm; with fbmma on the tensor cores too); all in
+//            a fixed order
 //   update   the rate term and Adam, per weight; the weight average
 //   step     the steps' gradients summed per group and their Adam update
 // and once a slot ends, eval: its data cost at the last weights and at their
@@ -239,8 +240,10 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
 // read at every step, stay in L2 (GSTT2_CL_STCS=1; no faster on a V100)
 #if defined(ASM) && defined(STCS)
 #define STS(p, v) ASM volatile("st.global.cs.f32 [%0], %1;" :: "l"(p), "f"(v) : "memory")
+#define STS2(p, a, b) ASM volatile("st.global.cs.v2.u32 [%0], {%1, %2};" :: "l"(p), "r"(a), "r"(b) : "memory")
 #else
 #define STS(p, v) (*(p) = (v))
+#define STS2(p, a, b) (*(__global uint2*)(p) = (uint2)((a), (b)))
 #endif
 #ifdef FBPROF
 // GSTT2_CL_FBPROF=1 (NVIDIA): the clock as work-item 0 sees it, by phase of
@@ -701,9 +704,12 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
         const float c = 2.0f*sigm(2.0f*clamp(ac, -8.0f, 8.0f))-1.0f;
         h[i] = (1.0f-z[i])*h[i]+z[i]*c;
         const int al = ACT(t, g0+ln)*H+row;
-        STS(AH+al+NLP*H, h[i]); STS(AZ+al, z[i]); STS(AR+al, rr[i]); STS(AC+al, c); STS(ARH+al, rh[i]); AMK[al] = (uchar)mk[i];
+        STS(AH+al+NLP*H, h[i]); STS(AZ+al, z[i]); STS(AR+al, rr[i]); STS(AC+al, c); AMK[al] = (uchar)mk[i];
         hf[ln][row] = h[i];
       }
+      // r*h, which wgemm alone reads: bf16, a word of lanes 2qq and 2qq+1
+      // (its k and k+1) for each row
+      STS2((__global uint*)ARH+(ACT(t, g0)/2+qq)*H+R0, bf2(rh[0], rh[1]), bf2(rh[2], rh[3]));
       ALL(p, 2) hsw[2*qq+p][R0/2] = bf2(h[p], h[2+p]);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -876,12 +882,16 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
       ALL(i, 4) {
         const int ln = 2*qq+(i&1), al = a1+ln*H+R0+(i>>1);
         dh[i] = dhn[i]*(1.0f-z1[i])+drh[i]*rr1[i]+(uz[i]+ur[i]);
-        STS(ADZ+al, dz[i]); STS(ADR+al, dr[i]); STS(ADC+al, dc[i]);
         const float dg = dgb[ln][t];
         bz[i] += dz[i]; br[i] += dr[i]; bc[i] += dc[i]; bg[i] += dg*h[i];
         h[i] = hp1[i];
       }
       if( R0==0 ) ALL(p, 2) bgb[p] += dgb[2*qq+p][t];
+      // the errors, for wgemm alone: as r*h
+      const int ap = a1/2+qq*H+R0;
+      STS2((__global uint*)ADZ+ap, bf2(dz[0], dz[1]), bf2(dz[2], dz[3]));
+      STS2((__global uint*)ADR+ap, bf2(dr[0], dr[1]), bf2(dr[2], dr[3]));
+      STS2((__global uint*)ADC+ap, bf2(dc[0], dc[1]), bf2(dc[2], dc[3]));
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(11)
@@ -1070,6 +1080,121 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
   G[i] = s;
 }
 
+#ifdef MMA
+// the matrices' gradients on the tensor cores: dW[r][c] = sum over the
+// window's (step, lane) pairs k of A[k][r]*B[k][c] as mma.m16n8k16 in bf16,
+// summed in float (fbmma's products took the same bf16).  A slot's jobs:
+// Z R C, the gate's errors by [x | its input from h] (h before the step; C:
+// r*h), its X and H matrices at once; O, h after the step by ADY.  A
+// work-group, 8 warps, has a tile of 64 rows (warp w: 16, by w&3) by up to
+// 96 columns (w>>2: half of them), so each operand comes once from global
+// memory (the float kernel's tiles of 64 x 32 read a slot's 2.8 times over).
+// 32 k a stage in local memory, a word the bf16 of k and k+1 of a row (row
+// k-pairs 8 banks apart: a fragment's loads hit 32 banks); the next stage is
+// loaded into registers while the tensor cores take this one.  fbmma writes
+// the errors and r*h so (wgemm alone reads them); h, x and ADY are floats
+#define WR 64                           // a tile's rows, columns (at most), k a stage
+#define WC 96
+#define WK 32
+#define WSA (WR+8)                      // a k-pair's words in local memory
+#define WSB (WC+8)
+#define NRT ((H+WR-1)/WR)               // tiles of rows; of columns of [x | h], of O's
+#define NXH ((E+H+WC-1)/WC)
+#define NEO ((E+WC-1)/WC)
+#define NBB (WC/16)                     // a warp's blocks of 8 columns, at most
+#define WNB ((WK/2)*(WC/4))             // B's words of 4 columns a stage (A's: 256)
+inline uint4 bfp4(float4 a, float4 b) { return (uint4)(bf2(a.x, b.x), bf2(a.y, b.y), bf2(a.z, b.z), bf2(a.w, b.w)); }
+__kernel __attribute__((reqd_work_group_size(256, 1, 1)))
+void net_wgemm(__global const float* Q, __global const int* SYM,
+               __global const float* AH, __global const float* ARH, __global const float* ADY, __global const float* ADZ, __global const float* ADR, __global const float* ADC,
+               __global float* G, __global const uint* LAY, SP sp) {
+  __local uint4 la4[2][WK/2][WSA/4], lb4[2][WK/2][WSB/4];
+  __local uint* la = (__local uint*)la4;
+  __local uint* lb = (__local uint*)lb4;
+  const int tid = get_local_id(0), wp = tid>>5, g = (tid&31)>>2, qq = tid&3, sl = get_group_id(2);
+  if( !SPI(on) ) return;
+  const Lay L = lay_of(LAY, sl);
+  const int TT = (int)min((uint)T, LAY[sl*LS+3]-SPI(w)*T);
+  const size_t wb = (size_t)sl*NPS, ab = (size_t)sl*T*NLP;
+  Q += wb; G += wb; SYM += ab; AH += (size_t)sl*(T+1)*NLP*H; ADY += ab*E;
+  int j = get_group_id(0), m, rt, ct;
+  if( j<3*NRT*NXH ) { m = j/(NRT*NXH); j -= m*NRT*NXH; rt = j/NXH; ct = j%NXH; }
+  else { j -= 3*NRT*NXH; m = 3; rt = j/NEO; ct = j%NEO; }
+  const int a0 = rt*WR, c0 = ct*WC, nr = min(WR, H-a0), nc = min(WC, (m<3 ? E+H : E)-c0);
+  // A: the gate's errors (k-pairs) or h after the step; B: x, h before it,
+  // r*h (k-pairs) or ADY
+  __global const uint* Ap = (__global const uint*)(m==0 ? ADZ : m==1 ? ADR : ADC)+ab*H;
+  __global const uint* Bp = (__global const uint*)ARH+ab*H;
+  __global const float* Ah = AH+NLP*H;
+  const int K = TT*NLP;                 // a multiple of 16
+  // this work-item's part of a stage: A's k-pair ka, rows ra..ra+3; B's
+  // (items tid, tid+256) k-pair kb, columns cb..cb+3.  pa, pb: floats of k
+  // and k+1 (or, pk, the words as loaded)
+  const int ka = tid>>4, ra = (tid&15)*4;
+  float4 pa0, pa1, pb0[2], pb1[2];
+  int pk[2];
+#define WLOAD(k0) { \
+    const int k_ = (k0)+2*ka; \
+    const bool v_ = a0+ra<H && k_<K; \
+    if( m<3 ) pa0 = v_ ? as_float4(*(__global const uint4*)(Ap+(size_t)(k_/2)*H+a0+ra)) : (float4)0.0f; \
+    else { pa0 = v_ ? *(__global const float4*)(Ah+(size_t)k_*H+a0+ra) : (float4)0.0f; pa1 = v_ ? *(__global const float4*)(Ah+(size_t)(k_+1)*H+a0+ra) : (float4)0.0f; } \
+    ALL(i_, 2) { \
+      const int it_ = tid+256*i_, kb_ = it_/(WC/4), cb_ = (it_%(WC/4))*4, c_ = c0+cb_, k2_ = (k0)+2*kb_; \
+      const bool w_ = it_<WNB && cb_<nc && k2_<K; \
+      pk[i_] = m==2 && c_>=E; \
+      if( !w_ ) { pb0[i_] = (float4)0.0f; pb1[i_] = (float4)0.0f; } \
+      else if( m==3 ) { pb0[i_] = *(__global const float4*)(ADY+(size_t)k2_*E+c_); pb1[i_] = *(__global const float4*)(ADY+(size_t)(k2_+1)*E+c_); } \
+      else if( c_<E ) { const int s0_ = SYM[k2_], s1_ = SYM[k2_+1]; pb0[i_] = *(__global const float4*)(Q+s0_*E+c_); pb1[i_] = *(__global const float4*)(Q+s1_*E+c_); } \
+      else if( m==2 ) pb0[i_] = as_float4(*(__global const uint4*)(Bp+(size_t)(k2_/2)*H+c_-E)); \
+      else { pb0[i_] = *(__global const float4*)(AH+(size_t)k2_*H+c_-E); pb1[i_] = *(__global const float4*)(AH+(size_t)(k2_+1)*H+c_-E); } \
+    } \
+  }
+#define WSTORE(bf) { \
+    la4[bf][ka][ra/4] = m<3 ? as_uint4(pa0) : bfp4(pa0, pa1); \
+    ALL(i_, 2) { \
+      const int it_ = tid+256*i_; \
+      if( it_<WNB ) lb4[bf][it_/(WC/4)][it_%(WC/4)] = pk[i_] ? as_uint4(pb0[i_]) : bfp4(pb0[i_], pb1[i_]); \
+    } \
+  }
+#define LA(bf, kp, r) la[((bf)*(WK/2)+(kp))*WSA+(r)]
+#define LB(bf, kp, c) lb[((bf)*(WK/2)+(kp))*WSB+(c)]
+  // its rows a0+rb.., its blocks of 8 columns nb0..nb1-1
+  const int rb = (wp&3)*16, nbt = nc/8, nh = (nbt+1)/2, nb0 = (wp>>2)*nh, nb1 = min(nbt, nb0+nh);
+  const bool act = rb<nr;
+  float acc[NBB][4];
+  ALL(i, NBB) ALL(k, 4) acc[i][k] = 0.0f;
+  WLOAD(0)
+  WSTORE(0)
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const int ns = (K+WK-1)/WK;
+  for( int s = 0; s<ns; s++ ) {
+    const int bf = s&1;
+    if( s+1<ns ) WLOAD((s+1)*WK)
+    if( act ) ALL(kk, WK/16) {
+#if MMA==1
+      const int kp = kk*8+qq;
+      const uint4 a = (uint4)(LA(bf, kp, rb+g), LA(bf, kp, rb+g+8), LA(bf, kp+4, rb+g), LA(bf, kp+4, rb+g+8));
+      ALL(jj, NBB) if( nb0+jj<nb1 ) { const int c_ = (nb0+jj)*8+g; MMAB(acc[jj], a, LB(bf, kp, c_), LB(bf, kp+4, c_)); }
+#else
+      // (the stand-in: each sum in the inputs' order, as fbmma's)
+      ALL(jj, NBB) if( nb0+jj<nb1 ) ALL(i, 4) {
+        const int r_ = rb+g+(i>>1)*8, c_ = (nb0+jj)*8+2*qq+(i&1);
+        float s_ = 0;
+        for( int k_ = 0; k_<16; k_++ ) s_ += BFV(LA(bf, kk*8+k_/2, r_), k_&1)*BFV(LB(bf, kk*8+k_/2, c_), k_&1);
+        acc[jj][i] += s_;
+      }
+#endif
+    }
+    if( s+1<ns ) WSTORE(bf^1)
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  const int ox = m==0 ? L.ZX : m==1 ? L.RX : L.CX, oh = m==0 ? L.ZH : m==1 ? L.RH : L.CH;
+  if( act ) ALL(jj, NBB) if( nb0+jj<nb1 ) ALL(i, 4) {
+    const int r = a0+rb+g+(i>>1)*8, c = c0+(nb0+jj)*8+2*qq+(i&1);
+    G[m==3 ? L.O+c*H+r : c<E ? ox+r*E+c : oh+r*H+c-E] = acc[jj][i];
+  }
+}
+#else
 // the matrices' gradients: dW[r][c] = sum over the window's (step, lane)
 // pairs k of DL[k][r]*IN[k][c], 32 pairs at a time through local memory
 // (padding lanes hold zeros).  A work-group of 16 x 16 takes a tile of 64
@@ -1148,6 +1273,7 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
     if( a<H && b<bw ) G[m==6 ? o+b*H+a : o+a*bw+b] = (v.x+v.y)+(v.z+v.w);
   }
 }
+#endif
 
 #endif
 
@@ -1431,19 +1557,26 @@ struct NetClBatch {
     }
     // NVIDIA: fwdbwd's registers from the compiler's log; GSTT2_CL_FBREGS=N
     // caps them (.maxnreg in the PTX; 0: no cap).  net_fbmma's: 168 by
-    // default, 3 work-groups a compute unit (enough for 29 segments on a 3090)
+    // default, 3 work-groups a compute unit (enough for 29 segments on a 3090).
+    // The tensor cores' wgemm: 128, 2 work-groups of 256 (29 segments' 116)
     const char* fb = mma ? "net_fbmma" : "net_fwdbwd";
     const char* fe = getenv("GSTT2_CL_FBREGS");
-    int rg = pr && D.nvopt ? OclDev::Regs(D.Log(pr), fb) : 0, cap = 0;
-    if( pr && D.nvopt && (cap = fe ? atoi(fe) : mma==1 ? 168 : 0)>0 && (fe || !rg || rg>cap) ) {
+    const std::string lg = pr && D.nvopt ? D.Log(pr) : std::string();
+    int rg = OclDev::Regs(lg, fb), rw = mma==1 ? OclDev::Regs(lg, "net_wgemm") : 0, cap = 0, capw = 0;
+    std::vector<std::pair<std::string, int>> caps;
+    if( pr && D.nvopt && (cap = fe ? atoi(fe) : mma==1 ? 168 : 0)>0 && (fe || !rg || rg>cap) ) caps.push_back({fb, cap});
+    else cap = 0;
+    if( pr && D.nvopt && mma==1 && (!rw || rw>128) ) caps.push_back({"net_wgemm", capw = 128});
+    if( !caps.empty() ) {
       const char* why = "";
-      if( cl_program x = D.Capped(pr, fb, cap, "-cl-nv-verbose", why, "net") ) { pr = x; rg = OclDev::Regs(D.Log(x), fb); }
-      else { if( fe ) say("gstt2: opencl: GSTT2_CL_FBREGS: %s\n", why); cap = 0; }
-    } else cap = 0;
+      if( cl_program x = D.Capped(pr, caps, "-cl-nv-verbose", why, "net") ) { pr = x; rg = OclDev::Regs(D.Log(x), fb); rw = mma==1 ? OclDev::Regs(D.Log(x), "net_wgemm") : 0; }
+      else { if( fe ) say("gstt2: opencl: GSTT2_CL_FBREGS: %s\n", why); cap = 0; capw = 0; }
+    }
     if( o.verbose && !Ts.empty() ) {
       say("opencl: %d segment(s) trained at once, %d lane(s) a work-group in %d group(s)", S, LB, LP);
-      if( mma ) say(", fwdbwd on %s", mma==1 ? "the tensor cores (bf16 mma)" : "the mma stand-in");
+      if( mma ) say(", fwdbwd and wgemm on %s", mma==1 ? "the tensor cores (bf16 mma)" : "the mma stand-in");
       if( rg ) say(", %s %d registers%s", mma ? "fbmma" : "fwdbwd", rg, cap ? " (capped)" : "");
+      if( rw ) say(", wgemm %d%s", rw, capw ? " (capped)" : "");
       say("\n");
     }
     return pr;
@@ -1597,8 +1730,9 @@ struct NetClBatch {
   bool Train(double t0) {
     const NetOpt& o0 = Ts[0]->o;
     const size_t np = size_t(NPS), h = size_t(o0.h), Sz = size_t(S);
-    const size_t nA = (h+63)/64, nBE = (size_t(o0.e)+31)/32, nBH = (h+31)/32;
+    const size_t nA = (h+63)/64, nBE = (size_t(o0.e)+31)/32, nBH = (h+31)/32, ee = size_t(o0.e);
     const size_t ntiles = 4*nA*nBE+3*nA*nBH;                    // net_wgemm's: ZX RX CX and O, ZH RH CH
+    const size_t njobs = 3*((h+63)/64)*((ee+h+95)/96)+((h+63)/64)*((ee+95)/96);   // the tensor cores': Z R C, O
     qword units = 0;                                            // slot-steps done
     std::vector<float> loss;
     Pace pace;
@@ -1645,7 +1779,8 @@ struct NetClBatch {
                 EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
         D.Run3(kmk, "mask", size_t(NLP), Sz, 1, 0, 1, 1, {Dd, TID, SYM, MSK, LAY, PA});
         D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
-        D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
+        if( mma ) D.Run3(kgm, "wgemm", njobs*256, 1, Sz, 256, 1, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
+        else D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
       }
       const float ema = o0.ema, wd = o0.wd;
       units += qword(on);
