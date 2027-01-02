@@ -20,6 +20,8 @@ software ignores.
 `c` always decodes its own result and compares it with the input before it writes anything. `d` checks a CRC32 of
 the restored BMP. Both print the sizes, the decoder model and the number of differing samples; `d -v` adds the
 BMP and JPEG properties, coefficient statistics, quantization tables and the size of the differences.
+The quality is the one of the IJG standard tables (`cjpeg -quality`), for luma (Y) and chroma (Cb, Cr). `~98` means a
+custom table, and 98 is the standard quality with the most similar steps. `any`: no coefficient depends on the table.
 Exit codes: 0 = ok, 1 = error, 2 = the input doesn't look like a decoded JPEG, nothing written.
 
 Build with `make` (g++ or clang, C++17). The default is AVX2 code; `make CXXFLAGS=-O2` works everywhere, and the

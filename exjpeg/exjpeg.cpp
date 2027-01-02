@@ -117,13 +117,12 @@ static Restored restore(const Bytes &jpg, const Bytes *dif) {
   return R;
 }
 
-// one line about the decoder; quality: 0 = custom table, -1 = unknown since nothing depends on it
+// one line about the decoder; ql, qc as in quality_text
 static void print_model(const Params &P, int ql, int qc, int ox, int oy) {
-  auto q = [](int v) { return v > 0 ? std::to_string(v) : std::string(v < 0 ? "any" : "custom"); };
   const bool ycc = P.nc == 3 && P.color != COL_RGB;
-  printf("  %s, quality %s", col_name[P.color], q(ql).c_str());
-  if(ycc)
-    printf("/%s", q(qc).c_str());
+  printf("  %s, quality %s", col_name[P.color], quality_text(P, ql, qc).c_str());
+  if(ql == 0 || (ycc && qc == 0))
+    printf(" (~ = custom table, nearest standard quality)");
   printf(", idct %s", idct_name[P.idct]);
   if(ycc)
     printf(", chroma %dx%d%s%s", P.hs, P.vs, P.hs * P.vs > 1 ? " " : "", P.hs * P.vs > 1 ? ups_name[P.ups] : "");
@@ -196,8 +195,8 @@ static void print_info(const Restored &R, const Diff &D, size_t jpg, bool sep) {
   }
   printf("  quantization:");
   for(int k = 0; k < nt; k++) {
-    int q = std_quality(P.q[t[k]], rgb ? 0 : t[k]);
-    printf("%s %s %s", k ? ";" : "", name[k].c_str(), q ? ("quality " + std::to_string(q)).c_str() : "custom");
+    const int c = rgb ? 0 : t[k], q = std_quality(P.q[t[k]], c);
+    printf("%s %s %s %d", k ? ";" : "", name[k].c_str(), q ? "quality" : "custom, nearest to quality", q ? q : near_quality(P.q[t[k]], c));
   }
   printf("\n");
   for(int y = 0; y < 8; y++) {

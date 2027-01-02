@@ -108,6 +108,28 @@ inline int std_quality(const u16 *q, int comp) {
   return 0;
 }
 
+// quality of the most similar standard table: the steps have the smallest average ratio to it
+inline int near_quality(const u16 *q, int comp) {
+  int best = 100;
+  double bd = 1e30;
+  for(int ql = 100; ql > 0; ql--) {
+    u16 t[64];
+    std_table(comp > 0 ? std_chroma : std_luma, ql, true, t);
+    double d = 0;
+    for(int k = 0; k < 64; k++)
+      d += std::abs(std::log(double(q[k]) / t[k]));
+    if(d < bd)
+      bd = d, best = ql;
+  }
+  return best;
+}
+
+// "90 luma / ~98 chroma"; ql, qc: quality, 0 = custom table (~ the nearest standard one), -1 = any, nothing depends on it
+inline std::string quality_text(const Params &P, int ql, int qc) {
+  auto one = [&](int c, int q) { return q > 0 ? std::to_string(q) : q < 0 ? std::string("any") : "~" + std::to_string(near_quality(P.q[c], c)); };
+  return P.nc == 3 && P.color != COL_RGB ? one(0, ql) + " luma / " + one(1, qc) + " chroma" : one(0, ql);
+}
+
 struct Analyzer {
   int W0, H0, nc;
   const byte *px; // BMP samples

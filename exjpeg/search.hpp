@@ -23,7 +23,7 @@ class Search {
   bool whole = true;
   Analyzer D;
 
-  void log(const char *what, const Hyp &h, const Found &f) const { D.log("== %s: %s %dx%d %s, offset %d,%d, idct %s, quality %d/%d: %zu bytes, %.4f%% of the samples wrong\n", what, col_name[h.color], h.hs, h.vs, ups_name[h.ups], h.ox, h.oy, idct_name[f.a->P.idct], f.a->quality[0], f.a->quality[1], f.cost, f.err * 100); }
+  void log(const char *what, const Hyp &h, const Found &f) const { D.log("== %s: %s %dx%d %s, offset %d,%d, idct %s, quality %s: %zu bytes, %.4f%% of the samples wrong\n", what, col_name[h.color], h.hs, h.vs, ups_name[h.ups], h.ox, h.oy, idct_name[f.a->P.idct], quality_text(f.a->P, f.a->quality[0], f.a->quality[1]).c_str(), f.cost, f.err * 100); }
 
   // solve with fixed parameters, on the window or on the whole image
   Found attempt(const Hyp &h, bool full, int eff, bool size, const Analyzer *hint = nullptr) const {
