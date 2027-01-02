@@ -563,7 +563,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // The decompressor reads its own version alone: an older archive needs the
 // pjpg that wrote it (from version 100 to 151 each read those before it,
 // from 100 on).
-const u8 kVersion = 157;
+const u8 kVersion = 158;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
