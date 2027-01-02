@@ -9,12 +9,10 @@
 // value is 0 or more.
 
 #define PJ_FAMS(X) X(nz) X(ne) X(sd) X(bin) X(ctl)
-#define PJ_VFAMS(X) X(ac) X(ed) X(dc) X(ls) X(ah) X(eh) X(dh)
-// of them, those mapped as the run starts; the other sets (version 15),
-// mapped when a plane first runs its trial (jmodel.inc's code_planes); and
-// the lossless one, mapped when the first lossless image starts (code_ll)
+#define PJ_VFAMS(X) X(ac) X(ed) X(dc) X(ls)
+// of them, those mapped as the run starts; and the lossless one, mapped
+// when the first lossless image starts (code_ll)
 #define PJ_VMAIN(X) X(ac) X(ed) X(dc)
-#define PJ_VALT(X) X(ah) X(eh) X(dh)
 #define PJ_VLL(X) X(ls)
 
 // decision nodes per context: the counts' binary trees (6 bits, 3 bits; the
@@ -127,15 +125,6 @@ PJ_FAMS(H_STRUCT)
 H_STRUCT(ac) H_STRUCT(ed) H_STRUCT(dc) H_STRUCT(ls)
 #undef H_STRUCT
 #undef H_FIELD
-//   ah, eh, dh: ac's, ed's and dc's other context sets, komla-jpeg -3's
-//   (version 15: a large plane takes the set that codes its first rows in
-//   fewer bits, JModel::code_planes() and vpair()), with their variables
-#define H_ah_VARS H_ac_VARS
-#define H_eh_VARS H_ed_VARS
-#define H_dh_VARS H_dc_VARS
-typedef H_ac_v H_ah_v;
-typedef H_ed_v H_eh_v;
-typedef H_dc_v H_dh_v;
 
 #ifndef LL_START
 #define LL_START 7

@@ -459,19 +459,8 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
   a.verbose = verbose;
   a.size = in.n;
   a.own_read = RunOut::own_read, a.own_ctx = ro;
-  Buf<u8> vco, ib;  // (the trials' choices, PjCoro::vc_out(); an input in pieces: as much of it as is given at a time, gathered)
-  vco.Init(), ib.Init();
-  a.vco = &vco;
-  // (the choices at an archive's end, not given the coroutine as its input)
-  u64 end = in.n;
-  if (!C::ENC && end > 6) {
-    const u8* h = in.view(0, 6, ib);
-    if (!memcmp(h, kMagic, 4) && h[4] == kVersion && (h[5] & kLevelVc)) {
-      const size_t k = (size_t)C::vc_tail([&](u64 i) { return *in.view(in.n - 1 - i, 1, ib); }, end - 6);
-      if (k) h = in.view(end -= k, k, ib);
-      for (size_t i = k; i--;) vco.push_back(h[i]);
-    }
-  }
+  Buf<u8> ib;  // (an input in pieces: as much of it as is given at a time, gathered)
+  ib.Init();
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
@@ -483,7 +472,7 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
   uint r = drive(
       *c,
       [&]() {
-        const size_t l = (size_t)Min<u64>(end - pos, kFeed);
+        const size_t l = (size_t)Min<u64>(in.n - pos, kFeed);
         if (!l) c->f_quit = 1;
         c->addinp((u8*)in.view(pos, l, ib), (uint)l);
         pos += l;
@@ -502,18 +491,6 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
       });
   if (st) st->depth = Max(st->depth, (u64)c->depth);
   if (crc) *crc = c->crc;
-  // compressing, the trials' choices after the archive's stream, in reverse,
-  // kLevelVc in its level byte (PjCoro::vc_out())
-  if (const size_t k = vco.size())
-    if (C::ENC && ro && r == kYieldEnd && !lost && ro->sp->hn == 6) {
-      for (size_t i = 0; i < k / 2; i++) {
-        const u8 t = vco[i];
-        vco[i] = vco[k - 1 - i], vco[k - 1 - i] = t;
-      }
-      if (!ro->put(vco.p, k)) lost = mem_short_ = true;
-      ro->sp->head[5] |= kLevelVc;
-    }
-  vco.Quit();
   if (a.prog) {
     const u64 o = ro ? ro->n : 0, n = in.n;
     a.prog->at(n, C::ENC ? o : n, C::ENC ? n : o);
@@ -2064,8 +2041,8 @@ static bool arc_at(const PjSrc& s, u64 a, u64 n, int k, u64& left) {
     s.each(a + 6, n - 10, [&](const u8* q, size_t m) { x = c.upd(x, q, m); });
     return x == (u32)get_le(p, n - 4, 4);
   }
-  // (a run's: its level byte less the bands' and trials' flags, coro.inc)
-  const int lev = l & ~(kLevelBands | kLevelVc);
+  // (a run's: its level byte less the bands' flag, coro.inc)
+  const int lev = l & ~kLevelBands;
   return lev == Lv3::id || lev == (Lv3::id | kLevelRaw);
 }
 

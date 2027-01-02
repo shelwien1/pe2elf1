@@ -82,7 +82,6 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // and how, PjCoro::walk_write(); kCtlLlA, kCtlLlL, version 82: the lossless image a lossless
 // image continues below, whether it continues the one before to its left, JModel::code_ll_group();
 // kCtlVh, version 83: whether a plane's values take its exact values' histograms, JModel::code_planes();
-// kCtlVo, version 85: whether a plane's values take komla-jpeg -3's contexts from its first row, JModel::code_planes();
 // kCtlVm, version 86: whether a plane's blocks take the match model, JModel::code_planes();
 // kCtlVi, kCtlVx, version 88: whether a plane's blocks take offsets, its lines' pitch, and its characters', JModel::code_planes();
 // kCtlSosT, version 97: a jpegli scan header's tables, PjCoro::code_blob(); kCtlDif, kCtlFirst,
@@ -102,7 +101,7 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlLlMap, kCtlLlMapG, kCtlRefG, kCtlRefL, kCtlRefS, kCtlKss, kCtlChunk, kCtlRefT, kCtlEp, kCtlRs, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlLlMap, kCtlLlMapG, kCtlRefG, kCtlRefL, kCtlRefS, kCtlKss, kCtlChunk, kCtlRefT, kCtlEp, kCtlRs, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps; kPartRef, version 110: the JPEG part
@@ -229,7 +228,6 @@ struct Model : tc_rc<f_DEC> {
   // a part's stream of its own (rewire(); JModel's luma and chroma states)
   tc_rc<f_DEC>* rco_;
   bool vhuge_;  // vhuge() done
-  u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
   bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
@@ -270,7 +268,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rawm_ = false;
+    vhuge_ = false, primed_ = rawm_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -392,8 +390,7 @@ struct Model : tc_rc<f_DEC> {
   }
   // (version 154) the families that code coefficients as start() made them:
   // nz and ne, and ac, ed and dc, in place where they can be (jv_fam::
-  // again()), else mapped anew; the other value set's tables given back,
-  // for valt_map() (JModel::state_new())
+  // again()), else mapped anew (JModel::state_new())
   void restart() {
 #define H_RST(F)                                              \
   f_##F.Quit(), f_##F.Init();                                 \
@@ -414,17 +411,7 @@ struct Model : tc_rc<f_DEC> {
   }
     PJ_VMAIN(H_VRST)
 #undef H_VRST
-#define H_VBACK(F) \
-  if (t_##F) v_##F.Quit(), LV::F::quit(t_##F), tc_untable(t_##F), t_##F = nullptr, v_##F.Init();
-    PJ_VALT(H_VBACK)
-#undef H_VBACK
-    vhuge_ = false, vtook_ = 0;
-  }
-  // the other value sets' tables, mapped (once) as a plane first runs its
-  // trial: an archive of small images never takes their memory
-  void valt_map() {
-    if (t_ah) return;
-    PJ_VALT(H_VMAP)
+    vhuge_ = false;
   }
   // the lossless family's table, mixers and APMs, mapped (once) as the first
   // lossless image starts: an archive of JPEG images never takes their
@@ -439,10 +426,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_HUGE
   }
   // the value families' tables on 2 MB pages from here on (tc_huge()), their
-  // rows where their contexts put them (jv_fam::unpack()); the other set's
-  // (ah, eh, dh) only those a plane takes (vtake()): a trial that keeps ac,
-  // ed and dc reaches few of their pages, which as 2 MB ones were all made
-  // (a 48 MP photograph's peak 271 MB, now 183)
+  // rows where their contexts put them (jv_fam::unpack())
   void vhuge() {
     if (vhuge_) return;
     vhuge_ = true;
@@ -450,22 +434,6 @@ struct Model : tc_rc<f_DEC> {
     PJ_VMAIN(H_HUGE)
     PJ_VLL(H_HUGE)  // (ls's where mapped already; else vll_map())
 #undef H_HUGE
-    const u8 k = vtook_;
-    vtook_ = 0;
-    for (int f = 0; f < 3; f++)
-      if (k >> f & 1) vtake(f);
-  }
-  // a plane codes family f (0 ac, 1 ed, 2 dc) in the other set, or learns
-  // it there over all of its blocks (a sequence's frame): that set's table
-  // on 2 MB pages, those made in the trial collapsed, and its rows where
-  // their contexts put them, where vhuge()
-  void vtake(int f) {
-    if (vtook_ >> f & 1) return;
-    vtook_ |= (u8)(1 << f);
-    if (!vhuge_) return;
-    if (f == 0) v_ah.unpack(), tc_huge_now(t_ah);
-    if (f == 1) v_eh.unpack(), tc_huge_now(t_eh);
-    if (f == 2) v_dh.unpack(), tc_huge_now(t_dh);
   }
   INLINE void stage(int s) { rco_->tc_stage = s; }
   // (version 77) the families' coder from here on r (the families mapped

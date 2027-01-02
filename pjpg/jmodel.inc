@@ -897,11 +897,6 @@ struct JMtTab {
     free(t), t = n, cap = c;
   }
 };
-// (version 117) a state's trials' choices, n of them at p (JModel::vcl_)
-struct JVcList {
-  const u8* p;
-  u32 n;
-};
 template <int f_DEC, class LV>
 struct JModel : Model<f_DEC, LV> {
   static constexpr int ENC = f_DEC == 0;
@@ -979,27 +974,6 @@ struct JModel : Model<f_DEC, LV> {
   i64 gcfl[4][4];
   u64 nblocks;  // blocks coded (the mixers' rate)
   int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
-  // the set each value family takes in this plane (version 15, vpair(): 0
-  // ac, ed, dc; 1 its other set, ah, eh, dh), and of each, bit k, whether
-  // the set it does not take runs too (the plane's trial, a sequence's
-  // frame: version 117, decompressing a trial, only where it codes later)
-  int vs_[3];
-  u8 vt_;
-  // (version 117) the trials' choices (code_plane(); the archive's, after
-  // its first six bytes: PjCoro::vc_out(), vc_in()). Compressing, this
-  // state's trials' entries in order (vcp_, vcn_ of them, room for vcr_):
-  // bits 0 to 2 the sets the trial took (vs_), 3 whether its index keeps
-  // them (vdec_), 4 to 6 whether each family's other set codes after it in
-  // this state (vc_need(): the entries before vcu_[k]). Decompressing, this
-  // state's (vcq_, vcn_ of them, vci_ read), and the lists of the states it
-  // makes (vcl_: its chroma state's, then the second band's and that one's
-  // chroma state's, then (version 125) its Cr state's, then (version 137)
-  // its third and fourth bands'))
-  u8* vcp_;
-  const u8* vcq_;
-  u32 vcn_, vcr_, vci_;
-  u32 vcu_[3];
-  JVcList vcl_[6];
   // (version 123) the noise of the constraint across the block's corner
   // (jc_init()) as a multiple of the blends' variances, 2^-16, by plane
   // class
@@ -1014,12 +988,6 @@ struct JModel : Model<f_DEC, LV> {
   // second, each forgetting twice as much at a solve (fits_dec() less 1: as
   // many samples remembered as before)
   static constexpr u64 kFs132 = (u64)1 << 13;
-  // each plane index's sets, as its first trial chose them (-1: none yet);
-  // later planes of that index take them without a trial (one after the
-  // first would be unfair: the other set has learnt only the first trial's
-  // rows, so on an image that repeats them it would seem far better and then
-  // code the rest unlearnt; of a damaged file with an image twice, 1 % lost)
-  signed char vdec_[4][3];
   // version 154: whether the state starts again from the trained start at
   // its next part (state_open()); the blocks of the parts coded since it
   // last did (code_planes()); and, compressing (rs_pick()), those of them
@@ -1029,10 +997,8 @@ struct JModel : Model<f_DEC, LV> {
   u64 rsn_, rsc_, rsp_;
   int rsw_, rsh_;
   i32 rsq_[64];
-  // version 17: each plane index's planes of a sequence coded in both sets
-  // (at most kVsN), and whether the part takes the kept part's blocks as
-  // context (tmp_open(): the frame after the one before)
-  int vsq_[4];
+  // version 17: whether the part takes the kept part's blocks as context
+  // (tmp_open(): the frame after the one before)
   bool tcon_;
   bool tm_sq;  // the kept part's quantization this part's (version 49: else its pixels requantized)
   // version 49: the kept part's pixels through a tone curve (tn_on), each
@@ -1235,10 +1201,6 @@ struct JModel : Model<f_DEC, LV> {
   // of them are known
   i32 vlq_[4][64];
   u8 vlr_;
-  // (version 85) this part's planes' flags: whether each one's values take
-  // komla-jpeg -3's contexts (ah, eh and dh) from its first row, with no
-  // trial (code_planes(), vo_share())
-  bool vof_[4];
   // (version 86) the match model: this part's planes' flags, whether each
   // one's blocks take it (code_planes(), vo_share()); for the coded plane,
   // where its flag is on, its tables (mt_open()): of each block's
@@ -1521,7 +1483,7 @@ struct JModel : Model<f_DEC, LV> {
   u64 img_cb_;     // (version 125) its first chroma's
   bool split_;     // and whether it is split (split_planes())
   // version 77: the chroma planes' state, a JModel of its own (cw_new():
-  // its families, fits, errors and trials), made at the first part with
+  // its families, fits and errors), made at the first part with
   // more than one plane; cw_is_ in it
   JModel* cw_;
   bool cw_is_;
@@ -1534,7 +1496,7 @@ struct JModel : Model<f_DEC, LV> {
   Gate gs_;
   Thread thr_;
   bool thr_on_;
-  int cw_prec_, cw_keep_, cw_err_;
+  int cw_err_;
   char cw_why_[256];
   // (version 125) a split part's planes after its first chroma (Cr's): coded
   // by cr_, a third state (cr_new(): made at the first such part), in a
@@ -1582,7 +1544,7 @@ struct JModel : Model<f_DEC, LV> {
   bool bthr_on_;
   int bhalt_;
   const int* halt_;
-  int bw_prec_, bw_keep_, bw_err_;
+  int bw_err_;
   char bw_why_[256];
   // the run's progress (pjpg.cpp's progress line; null none), in this
   // state and the others it makes: each row of blocks (or samples) added;
@@ -1677,11 +1639,6 @@ struct JModel : Model<f_DEC, LV> {
     memset(vhf_, 0, sizeof vhf_);
     errs_init();
     capb = 0;
-    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
-    vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0;
-    for (int k = 0; k < 3; k++) vcu_[k] = 0;
-    for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
-    vdec_init();
     rs_ = false, rsn_ = rsc_ = rsp_ = 0, rsw_ = rsh_ = 0;
     memset(rsq_, 0, sizeof rsq_);
     tcon_ = false;
@@ -1699,11 +1656,11 @@ struct JModel : Model<f_DEC, LV> {
     le = nullptr, le_n = le_at = 0, le_bytes = 0;
     img_total_ = img_luma_ = img_cb_ = 0, split_ = false, cw_ = nullptr, cw_is_ = false;
     cr_ = crs_ = nullptr, cbg_ = nullptr, crt_on_ = false;
-    lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
+    lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, vm0_ = 0, lb_next_ = nullptr, cw_crt_ = 0;
     pg_ = nullptr, pg_own_ = false, pgo_ = 0;
-    bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
+    bw_err_ = 0, bw_why_[0] = 0;
     ek_init();
     pp_on_ = false, pp_buf_ = nullptr, pp_err_ = 0, pp_why_[0] = 0, pp_st_ = 0, pq_xf_ = 0, pq_mb_ = 0, pq_ = {};
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
@@ -1726,7 +1683,6 @@ struct JModel : Model<f_DEC, LV> {
     memset(gcfl, 0, sizeof gcfl);
     nblocks = 0;
   }
-  void vdec_init() { memset(vdec_, -1, sizeof vdec_), memset(vsq_, 0, sizeof vsq_); }
   void tm_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n, fits_dec(0));
     for (int i = 0; i < 2 * 2 * 8; i++) {
@@ -1858,7 +1814,6 @@ struct JModel : Model<f_DEC, LV> {
       tc_unmap(lrc_, sizeof(tc_rc<f_DEC>));
       lrc_ = nullptr;
     }
-    mem_free(vcp_), vcp_ = nullptr;
     M::Quit();
   }
   // version 77: the chroma planes' state (cw_), started as this one was
@@ -1877,7 +1832,6 @@ struct JModel : Model<f_DEC, LV> {
     cw_->tc_verbose = this->tc_verbose;
     cw_->pg_ = pg_;
     cw_->start(this->primed_);
-    cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1894,7 +1848,6 @@ struct JModel : Model<f_DEC, LV> {
     cr_->tc_verbose = this->tc_verbose;
     cr_->pg_ = pg_;
     cr_->start(this->primed_);
-    cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -1921,9 +1874,9 @@ struct JModel : Model<f_DEC, LV> {
         r->cbg_ = &m->crg_;
         m->crt_on_ = m->crt_.start(cr_run, r, (sz)8 << 20, !m->cw_crt_);
         if (!m->crt_on_) r->cbg_ = nullptr, m->crg_.close();
-        m->code_plane(m->cw_prec_, 1, m->cw_keep_);
+        m->code_plane(1);
       } else
-        for (int c = 1; c < m->npl; c++) m->code_plane(m->cw_prec_, c, m->cw_keep_);
+        for (int c = 1; c < m->npl; c++) m->code_plane(c);
       err_pop(t);
     } else {
       m->cw_err_ = 1;
@@ -1950,7 +1903,7 @@ struct JModel : Model<f_DEC, LV> {
     ErrTrap t;
     if (!setjmp(t.jb)) {
       err_push(t);
-      for (int c = 2; c < m->npl; c++) m->code_plane(m->cw_prec_, c, m->cw_keep_);
+      for (int c = 2; c < m->npl; c++) m->code_plane(c);
       err_pop(t);
     } else {
       m->cw_err_ = 1;
@@ -1987,7 +1940,6 @@ struct JModel : Model<f_DEC, LV> {
     // made at its first such part)
     if (p.tm_on && !tm_on) tm_init();
     memcpy(vhf_, p.vhf_, sizeof vhf_);
-    memcpy(vof_, p.vof_, sizeof vof_);
     memcpy(vmf_, p.vmf_, sizeof vmf_), memcpy(mtsh_, p.mtsh_, sizeof mtsh_);
     memcpy(epf_, p.epf_, sizeof epf_);
     memcpy(mtif_, p.mtif_, sizeof mtif_), memcpy(mtix_, p.mtix_, sizeof mtix_);
@@ -2072,7 +2024,7 @@ struct JModel : Model<f_DEC, LV> {
   // text, a chart; a photograph's none). A block of fewer values is no
   // sign: those repeat by chance (of a smooth grey ramp's blocks of one
   // value or more, 27 %; of its blocks of eight or more, none)
-  static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250, kVmShare = 1, kVmDeep = 64;
+  static const i64 kVoNz = 8, kVoMinN = 256, kVmShare = 1, kVmDeep = 64;
   static const int kMtDeep = 16;
   static const sz kVoCap = (sz)1 << 20;
   static INLINE bool vo_dense(const short* s) {
@@ -2224,7 +2176,7 @@ struct JModel : Model<f_DEC, LV> {
     free(mtev_), mtev_ = nullptr, mtevn_ = 0;
     free(mtwm_), mtwm_ = nullptr, mtpm_ = 0;
     free(kbr_), kbr_ = nullptr;
-    this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
+    this->v_ac.mon = this->v_ed.mon = this->v_dc.mon = false;
   }
   void mt_open(int c) {
     mt_close();
@@ -2237,8 +2189,7 @@ struct JModel : Model<f_DEC, LV> {
     // more too (the rows learn too little in a smaller one: Kodak's at
     // quality 50 0.13 % to 0.18 % larger, 1024x1024 at quality 95 to 99 up
     // to 0.12 %; photographs of 8 megapixels 0.007 % to 0.04 % smaller)
-    this->v_ac.mvh = this->v_ah.mvh = this->v_ed.mvh = this->v_eh.mvh = this->v_dc.mvh = this->v_dh.mvh =
-        !mtsh_[c] || nb >= ((sz)1 << 15);
+    this->v_ac.mvh = this->v_ed.mvh = this->v_dc.mvh = !mtsh_[c] || nb >= ((sz)1 << 15);
     mth_ = (u32*)calloc(nb ? nb : 1, sizeof(u32));
     mthit_ = (u8*)calloc(nb ? nb : 1, 1);
     if (!mth_ || !mthit_) err_raise("out of memory: the match model's tables");
@@ -2332,8 +2283,7 @@ struct JModel : Model<f_DEC, LV> {
   INLINE u16* px_at(u32 hv) const { return pxt_ + (sz)(hv & pxm_) * (kPxLine / sizeof(u16)); }
   static INLINE u16 px_chk(u32 hv) { return (u16)(hv >> 16 | 1); }
   // a value's line (k its family pair: 0 the AC values, 1 the edges' ...,
-  // 2 the DC's none), given to the family that codes it (vs_[k]: the other
-  // set, learning it while the plane's trial is on, takes none)
+  // 2 the DC's none), given to the family that codes it
   // (version 144) an edge's count's (tc_fam's pxl, px_in()), in a slot of
   // the line of an edge value's (px_hash(1)): the symbol after a prefix is
   // an edge's count or a value, and the line is fetched already (mt_sym()).
@@ -2363,15 +2313,12 @@ struct JModel : Model<f_DEC, LV> {
   INLINE void px_row(F& f, u32 r) const {
     f.pxl = pxr_ + (sz)r * 128, f.pxd = 1, f.pxr15 = kPxR145;
   }
-  template <class FA, class FH>
-  INLINE void px_line(FA& a, FH& h, int k) const {
-    a.pxl = h.pxl = nullptr;
+  template <class F>
+  INLINE void px_line(F& f, int k) const {
+    f.pxl = nullptr;
     if (!pxt_ || k > 1) return;
     const u32 hv = px_hash(k);
-    if (vs_[k])
-      h.pxl = px_at(hv), h.pxc = px_chk(hv);
-    else
-      a.pxl = px_at(hv), a.pxc = px_chk(hv);
+    f.pxl = px_at(hv), f.pxc = px_chk(hv);
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
@@ -2473,14 +2420,10 @@ struct JModel : Model<f_DEC, LV> {
   // the match's state, jv_fam's mb: how the candidate was found, its misses
   // (0, 1, 2 or more) and its run (0 to 4 or more)
   INLINE int mt_state() const { return mtk_ * 15 + (mtmiss_ < 2 ? mtmiss_ : 2) * 5 + (mtrun_ < 4 ? mtrun_ : 4); }
-  template <class FA, class FH>
-  INLINE void mt_on(FA& a, FH& h, i32 cv) {
-    const bool on = mtc_;
-    a.mon = h.mon = on;
-    if (on) {
-      const int b = mt_state();
-      a.mcv = h.mcv = cv, a.mb = h.mb = b;
-    }
+  template <class F>
+  INLINE void mt_on(F& f, i32 cv) {
+    f.mon = mtc_;
+    if (f.mon) f.mcv = cv, f.mb = mt_state();
   }
   // the count flags: their contexts (the 7x7 count's by how the candidate
   // was found, the row's run of blocks that were their candidate's, and
@@ -3528,7 +3471,6 @@ struct JModel : Model<f_DEC, LV> {
       }
   }
   void img_clear() {
-    planes_end();
     npl = 0;
     for (int c = 0; c < 4; c++) pl[c] = JPlane{}, kp[c] = nullptr, scl[c].Init(), mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr;
     kp_nc = 0, kp_mode = 0, kp_tr = false, kph_on_ = false, sc_on = ks_on = false, lm_v = nullptr, lm_on = lm_pk = false, tcon_ = false;
@@ -3538,18 +3480,12 @@ struct JModel : Model<f_DEC, LV> {
   // version 154: the state as it started, from the trained start: an image
   // that is none of those before it learns less from what they taught the
   // state than it loses by it. What the kept part's use as context has
-  // learnt (the fits', tls to tdls, and its curves') stays; the value sets
-  // the components' first trials chose too, where they chose no other than
-  // ac, ed and dc (else each tries again: the other set's tables are gone)
+  // learnt (the fits', tls to tdls, and its curves') stays
   void state_new() {
     rs_ = false;
     if (!fits_on) return;
     this->restart(), capb = 0;
     errs_init();
-    bool other = false;
-    for (int c = 0; c < 4; c++)
-      for (int k = 0; k < 3; k++) other |= vdec_[c][k] > 0;
-    if (other) vdec_init();
     vlr_ = 0, memset(vhq_, 0, sizeof vhq_);
     if (npl) vh_open();
     fits_init();
@@ -3628,10 +3564,7 @@ struct JModel : Model<f_DEC, LV> {
   // archives 0.014 % smaller)
   void state_caps(u64 total) {
     const int b = cap_bits(total);
-    if (b > capb) {
-      capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
-      this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
-    }
+    if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
     if (total >= kHugeMin) this->vhuge();
   }
   template <class JI>
@@ -5931,77 +5864,22 @@ struct JModel : Model<f_DEC, LV> {
   // a plane of the part (code_planes()): coded by this state (version 77:
   // a split part's luma plane by this one, its chroma planes by cw_, each
   // row after the luma rows it reads, gate_)
-  void code_plane(int prec, int c, int keep) {
+  void code_plane(int c) {
     JPlane& P = pl[c];
     ep_cur_ = c < 4 && epf_[c];
     memset(P.dpt, 0, ((sz)P.w + 1) * 2 * sizeof *P.dpt);
-    // (version 15) the archive's first plane of each index with kVtMin
-    // blocks or more (version 16: and quantized finely, vfine()): its
-    // first eighth of rows (kVtMax blocks at most) coded by ac, ed and dc,
-    // which ah, eh and dh learn too (dry), the bits each would take
-    // counted over the second half of those rows; then
-    // each value family as the one of its two that took fewer, in this
-    // plane and the later ones of its index (komla-jpeg -3's contexts,
-    // finer, win on some images: a smooth photo at quality 99 4 % smaller;
-    // a smaller plane, a thumbnail's, takes ac, ed and dc, whose coarser
-    // contexts learn faster)
-    // (version 17) a plane of a sequence's frame (one that takes the frame
-    // before as context, and whose next one takes it: Motion JPEG's frames,
-    // a burst's photographs, a DICOM file's), among the first kVsN of its
-    // index: coded in its index's sets as last chosen (or ac, ed and dc),
-    // which the other ones learn too (dry), the bits each would take
-    // counted over the whole plane; then each value family as the one that
-    // took fewer, in the sequence's next frames, of any size or
-    // quantization (komla-jpeg -3's finer contexts learn slower: of a
-    // clip, the frame first tried takes ac, ed and dc, and a later one
-    // often the other: a clip of 30 frames 4.6 % smaller, a DICOM file of
-    // 120 colour frames 1.7 %)
-    const bool sq = keep == 1 && tcon_ && c < 4 && vsq_[c] < kVsN,
-               big = (u64)P.w * (u64)P.h >= kVtMin && vfine(P, prec),
-               known = c < 4 && vdec_[c][0] >= 0 && (big || (tcon_ && vsq_[c] > 0));
     vhon_ = c < 4 && vhf_[c];
     if (vhon_ && !vh_) vh_make();
-    if (!vhon_) this->v_ac.hf = this->v_ah.hf = this->v_ed.hf = this->v_eh.hf = this->v_dc.hf = this->v_dh.hf = nullptr;
-    int tr = big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
-    if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
-    if (tr == 1) tr = 2;
+    if (!vhon_) this->v_ac.hf = this->v_ed.hf = this->v_dc.hf = nullptr;
     mt_open(c);
-    for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
-    // (version 85) a plane whose flag is on: ah, eh and dh from its first
-    // row, no trial (code_planes())
-    if (c < 4 && vof_[c]) {
-      tr = 0;
-      for (int k = 0; k < 3; k++) vs_[k] = 1;
-      this->valt_map();
-    }
-    // (version 117) a trial's entry: compressing, made now and filled at
-    // its end (vcp_); decompressing, read now (vcq_), its other sets run
-    // only where they code later in this state, its choice as it says
-    u32 ve = 0, vi = 0;
-    const bool vrd = !ENC && tr;
-    if (tr && ENC) vi = vc_push();
-    if (vrd) {
-      if (vci_ >= vcn_) err_raise("corrupt stream: a trial without its choice");
-      ve = vcq_[vci_++];
-      if (ve > 127 || (ve & 7 & ~(ve >> 4))) err_raise("corrupt stream: a trial's choice %u", ve);
-    }
-    vt_ = (u8)(sq ? 7 : !tr ? 0 : vrd ? ve >> 4 : 7);
-    if (vt_) this->valt_map();
-    for (int k = 0; k < 3; k++)
-      if (vs_[k] || sq) this->vtake(k), vc_use(k);
     // (version 151) the values by closed forms; and, where no histogram,
     // match model or prefix counters (which only a plane with a match model
     // has) take the mixers' last four inputs, the edge values and the DCs
     // with their predictions in them
     zon_ = !vhon_ && !mth_;
-    this->v_ed.forms(zon_), this->v_eh.forms(zon_);
-    this->v_dc.forms(zon_), this->v_dh.forms(zon_);
-    this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
-    this->v_ah.dry = (vt_ & 1) && !vs_[0], this->v_eh.dry = (vt_ & 2) && !vs_[1], this->v_dh.dry = (vt_ & 4) && !vs_[2];
-    if (sq) vmeter(true);
+    this->v_ed.forms(zon_), this->v_dc.forms(zon_);
     // (compressing) the decisions coded by a thread of their own, where one
-    // is left (pp_start()), until the plane's end, the trial's counts read
-    // after the decisions before them are coded (pp_drain())
+    // is left (pp_start()), until the plane's end
     ErrTrap pt;
     u64 pgg = 0;  // (the progress line's: pg_guess())
     if (ENC && pg_) pgo_ = pg_out();
@@ -6016,32 +5894,6 @@ struct JModel : Model<f_DEC, LV> {
     }
     for (int by = 0; by < P.h; by++) {
       if (halt_ && __atomic_load_n(halt_, __ATOMIC_ACQUIRE)) err_raise("stopped");
-      if (tr && by == tr / 2 && !vrd) {
-        if (pp) pp_drain();
-        vmeter(true);
-      }
-      if (tr && by == tr) {
-        if (pp) pp_drain();
-        bool kept;
-        if (vrd) {
-          for (int k = 0; k < 3; k++) vs_[k] = ve >> k & 1;
-          kept = ve >> 3 & 1;
-        } else {
-          vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
-          vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
-          vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
-          // (kept unless nothing was metered: an image cut in the trial)
-          kept = (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost) != 0;
-          if (ENC) vcp_[vi] = (u8)(vs_[0] | vs_[1] << 1 | vs_[2] << 2 | (int)kept << 3);
-        }
-        for (int k = 0; k < 3; k++)
-          if (vs_[k]) this->vtake(k), vc_use(k);
-        if (kept)
-          for (int k = 0; k < 3; k++) vdec_[c][k] = (signed char)vs_[k];
-        vmeter(false);
-        vt_ = 0;
-        this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
-      }
       if (nblocks >= kFs132 && els[0].sdv == 1) {
         for (auto& f : els) f.sdv = 8, f.dec = fits_dec(1) - 1;
         for (auto& f : ls) f.sdv = 2, f.dec = fits_dec(0) - 1;
@@ -6073,18 +5925,6 @@ struct JModel : Model<f_DEC, LV> {
     if (pp) err_pop(pt), pp_stop(false);
     if (ENC && pg_) pg_row(0, 0);
     mt_close();
-    if (sq) {
-      if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
-        vdec_[c][0] = (signed char)vpick(this->v_ah.cost, this->v_ac.cost);
-        vdec_[c][1] = (signed char)vpick(this->v_eh.cost, this->v_ed.cost);
-        vdec_[c][2] = (signed char)vpick(this->v_dh.cost, this->v_dc.cost);
-      }
-      vsq_[c]++;
-      vmeter(false);
-      vt_ = 0;
-      this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
-      this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
-    }
   }
   template <class JI>
   void code_planes(const JI& ji, short** coef) {
@@ -6161,22 +6001,7 @@ struct JModel : Model<f_DEC, LV> {
         vhf_[c] = t;
       }
     }
-    // version 85: each plane's flag (kCtlVo), whether its values take ah,
-    // eh and dh, komla-jpeg -3's finer contexts, from its first row, with
-    // no trial (code_plane()). The compressor's: a plane of kVoMinN blocks
-    // of kVoNz nonzero AC values or more, of which kVoShare thousandths or
-    // more are one before them again (vo_share()). The trial picks ac, ed
-    // and dc for such a plane (its first rows, few glyphs yet, often show
-    // none again, and the finer contexts learn slower), but they learn what
-    // is drawn again: a screenshot of text at quality 75 14 % smaller, a
-    // terminal's at 4:4:4 5.1 %, a chart 8.7 %, mma.jpg 0.14 %; the other
-    // planes of 478 files the same within 3 bytes. (On for a share of 100
-    // thousandths: mma.jpg's chroma too, 220 bytes fewer, but a screenshot
-    // of code, 136, 0.7 % larger. Every plane's on: of the 478 files, 0.38 %
-    // larger, small images to 7.7 %. On for 250 thousandths of the blocks
-    // of one nonzero AC value or more: a smooth grey ramp 0.26 % larger, a
-    // raw file's previews 3.9 KB.)
-    // version 86: then each plane's flag (kCtlVm), whether its blocks take
+    // version 86: each plane's flag (kCtlVm), whether its blocks take
     // the match model (mt_open()). The compressor's: a plane of kVoMinN
     // blocks of kVoNz nonzero AC values or more, of which a thousandth or
     // more are one before them again (a share of 1, vo_share()). A
@@ -6194,19 +6019,7 @@ struct JModel : Model<f_DEC, LV> {
     // at 4/5; at 4/5 but where the candidate's count is 0 too, mma.jpg
     // 0.18 % smaller, the text 0.13 % and the DICOM file's 0.29 % larger)
     i64 vs[4] = {}, vn[4] = {};
-    for (int c = 0; c < 4; c++) {
-      vof_[c] = false;
-      if (c < npl && !same) {
-        i64 v = 0;
-        if (ENC) {
-          vs[c] = sc.s[2 * c + 1], vn[c] = sc.n[2 * c + 1];
-          v = vn[c] >= kVoMinN && vs[c] >= kVoShare;
-        }
-        const i64 t = this->ctl(kCtlVo, v);
-        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's context set flag %lld", (long long)t);
-        vof_[c] = t;
-      }
-    }
+    for (int c = 0; ENC && c < npl && c < 4 && !same; c++) vs[c] = sc.s[2 * c + 1], vn[c] = sc.n[2 * c + 1];
     // version 140: the flag 2 where the plane is shallow, its prefixes
     // looked for and put up to kMtDeep symbols alone (mt_sym(), mt_post()).
     // The compressor's: a plane of fewer than kVmDeep thousandths (a
@@ -6312,22 +6125,21 @@ struct JModel : Model<f_DEC, LV> {
     const bool bd = !same && band_rows(ji, br);
     const bool lb = bd && (split_ || npl == 1);
     if (bd && !lb)
-      band_planes(ji.prec, keep, br);
+      band_planes(br);
     else if (lb || (split_ && !same))
-      split_planes(ji.prec, keep, lb ? (npl > 1 ? ji.vs[0] : 1) : 0);
+      split_planes(lb ? (npl > 1 ? ji.vs[0] : 1) : 0);
     else {
       pg_own_ = true;
-      for (int c = 0; c < npl && !same; c++) code_plane(ji.prec, c, keep);
+      for (int c = 0; c < npl && !same; c++) code_plane(c);
       pg_own_ = false;
     }
-    planes_end();
     if (ji.stitch && !same) edge_push(npl && pl[0].lft);
     if (keep) tmp_keep(keep);
     tmp_close();
     planes_close();
   }
   // (version 77) a split part's planes: the luma by this state, through
-  // lrc_, the chroma by cw_ (its own families, fits, errors and trials),
+  // lrc_, the chroma by cw_ (its own families, fits and errors),
   // through its own coder, in a thread (none left of thr_free's, as with
   // -t 1, or none could be made: after the luma), each row of blocks after
   // the luma rows it reads (gate_). The two coders' streams are in memory,
@@ -6351,7 +6163,7 @@ struct JModel : Model<f_DEC, LV> {
   // 0.19 %, two 0.32 %; 2^14 blocks: 43 smaller images up to 3 % larger)
   static const u64 kSplitMin = 8192, kSplitMinB = 2048;
   u64 split_min() const { return bands_ ? kSplitMinB : kSplitMin; }
-  void split_planes(int prec, int keep, int bv = 0) {
+  void split_planes(int bv = 0) {
     // (version 137) a gray part's luma in bands too: no chroma states
     const bool ch = npl > 1;
     if (ch && !cw_) cw_new();
@@ -6437,12 +6249,12 @@ struct JModel : Model<f_DEC, LV> {
     if (ch) {
       cw_->state_open(R ? img_cb_ : img_total_ - img_luma_);
       cw_->img_from(*this);
-      cw_->cw_prec_ = prec, cw_->cw_keep_ = keep, cw_->cw_err_ = 0, cw_->crs_ = R;
+      cw_->cw_err_ = 0, cw_->crs_ = R;
     }
     if (R) {
       R->state_open(img_total_ - img_luma_ - img_cb_);
       R->img_from(*this);
-      R->cw_prec_ = prec, R->cw_keep_ = keep, R->cw_err_ = 0, R->crs_ = nullptr;
+      R->cw_err_ = 0, R->crs_ = nullptr;
     }
     for (int i = 0; i < nb; i++) {
       // (the chroma states' luma the whole plane, taken above; this state's
@@ -6463,7 +6275,7 @@ struct JModel : Model<f_DEC, LV> {
       bset = i + 1;
       b->img_total_ = b->img_luma_ = (u64)p.w * (u64)p.h, b->img_cb_ = 0, b->split_ = false;
       b->state_open(b->img_luma_);
-      b->bw_prec_ = prec, b->bw_keep_ = keep, b->bw_err_ = 0;
+      b->bw_err_ = 0;
     }
     if (nb) {
       JPlane& q = pl[0];
@@ -6539,7 +6351,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int g = 0; g < ng; g++)
       for (int u = q_max(head[g], 1); u < head[g + 1]; u++) B[u - 1]->lb_next_ = u + 1 < head[g + 1] ? B[u] : nullptr;
     for (int g = 1; g < ng; g++) bon[head[g] - 1] = B[head[g] - 1]->bthr_.start(lb_run, B[head[g] - 1], (sz)8 << 20, false, true);
-    code_plane(prec, 0, keep);
+    code_plane(0);
     // (this state's group's bands here, then those of a group whose thread
     // is not on, in order, before the chroma's rows that read them; the
     // chroma here, without gates, after all of them)
@@ -6754,7 +6566,7 @@ struct JModel : Model<f_DEC, LV> {
       ErrTrap t;
       if (!setjmp(t.jb)) {
         err_push(t);
-        m->code_plane(m->bw_prec_, 0, m->bw_keep_);
+        m->code_plane(0);
         err_pop(t);
       } else {
         m->bw_err_ = 1;
@@ -6841,30 +6653,26 @@ struct JModel : Model<f_DEC, LV> {
     return true;
   }
   // the second band's state (bw_), started as this one was
-  void bw_new() {
-    bw_ = bw_make("the second band's model", vcl_[1]);
-    bw_->vcl_[0] = vcl_[2];
-  }
-  // a band's state, started as this one was, its trials' choices l's
-  JModel* bw_make(const char* what, const JVcList& l) {
+  void bw_new() { bw_ = bw_make("the second band's model"); }
+  // a band's state, started as this one was
+  JModel* bw_make(const char* what) {
     JModel* b = (JModel*)tc_map(sizeof(JModel), what);
     b->Init();
     b->bw_is_ = true;
     b->tc_verbose = this->tc_verbose;
     b->pg_ = pg_;
     b->start(this->primed_);
-    b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n;
     return b;
   }
   // (version 137) the state of the luma's band i + 2 (split_planes()):
-  // bw_, then bx_[0] and [1] (their trials' choices vcl_[4] and [5])
+  // bw_, then bx_[0] and [1]
   JModel* lb_state(int i) {
     if (!i) {
       if (!bw_) bw_new();
       return bw_;
     }
     JModel*& b = bx_[i - 1];
-    if (!b) b = bw_make(i == 1 ? "the third band's model" : "the fourth band's model", vcl_[3 + i]);
+    if (!b) b = bw_make(i == 1 ? "the third band's model" : "the fourth band's model");
     return b;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
@@ -6891,9 +6699,8 @@ struct JModel : Model<f_DEC, LV> {
   // chroma by its chroma state, in a thread (or after the luma, as
   // split_planes()); else each here
   void band_code() {
-    const int prec = bw_prec_, keep = bw_keep_;
     if (!split_) {
-      for (int c = 0; c < npl; c++) code_plane(prec, c, keep);
+      for (int c = 0; c < npl; c++) code_plane(c);
       return;
     }
     ErrTrap t;
@@ -6911,7 +6718,7 @@ struct JModel : Model<f_DEC, LV> {
     gate_ = cw_->gate_ = &gs_;
     thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);
     if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
-    code_plane(prec, 0, keep);
+    code_plane(0);
     err_pop(t);
     if (thr_on_) {
       thr_.join();
@@ -6936,7 +6743,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     return nullptr;
   }
-  void band_planes(int prec, int keep, const int* r) {
+  void band_planes(const int* r) {
     if (!bw_) bw_new();
     JModel* const B = bw_;
     JModel* const S[2] = {this, B};
@@ -6999,7 +6806,7 @@ struct JModel : Model<f_DEC, LV> {
         JModel* const W = S[b]->cw_;
         W->state_open(S[b]->img_total_ - S[b]->img_luma_);
         W->img_from(*S[b]);
-        W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0, W->crs_ = nullptr;
+        W->cw_err_ = 0, W->crs_ = nullptr;
       }
     if (!ENC) {
       const u64 pb = this->n_in;
@@ -7035,7 +6842,7 @@ struct JModel : Model<f_DEC, LV> {
     __atomic_store_n(&bhalt_, 0, __ATOMIC_RELEASE);
     B->halt_ = &bhalt_;
     if (sp) B->cw_->halt_ = &bhalt_;
-    B->bw_prec_ = prec, B->bw_keep_ = keep, B->bw_err_ = 0;
+    B->bw_err_ = 0;
     bon = bthr_.start(band_run, B, (sz)8 << 20);
     thr_on_ = false;
     if (sp) {
@@ -7045,9 +6852,9 @@ struct JModel : Model<f_DEC, LV> {
       if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
     }
     if (sp)
-      code_plane(prec, 0, keep);
+      code_plane(0);
     else
-      for (int c = 0; c < npl; c++) code_plane(prec, c, keep);
+      for (int c = 0; c < npl; c++) code_plane(c);
     err_pop(t);
     if (thr_on_) {
       thr_.join();
@@ -7099,141 +6906,29 @@ struct JModel : Model<f_DEC, LV> {
     for (int i = 0; i < ns; i++)
       for (int s = 0; s < 32; s++) this->tc_bits[s] += rs[i]->tc_bits[s], this->tc_syms[s] += rs[i]->tc_syms[s];
   }
-  // the sets' trial and meters off after a part's planes
-  void planes_end() {
-    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
-    memset(kbf_, 0, sizeof kbf_);
-    this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
-    this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
-    vmeter(false);
-  }
-  static const u64 kVtMin = 4096;
   // version 51's predictions and contexts (JPlane::l51) in an image of this
   // many blocks or more: in fewer their errors and contexts have too few
   // blocks to learn from (the corpus's images of 72 to 160 blocks 1 to 3
   // bytes larger with them)
   static const u64 kL51Min = 512;
-  // the trial's blocks at most (rounded up to whole rows): on the 56
-  // photographs as small as with none, a smooth photograph of 20 MP at
-  // quality 99 0.2 % smaller (its other set taken sooner), and the trial
-  // of a large image shorter
-  static const u64 kVtMax = 16384;
-  // a sequence's planes of an index coded in both sets (on 7 sequences 4:
-  // 1.09 % smaller, 6: 1.10 %, 8: 1.10 %, 12: 1.15 %; each such frame takes
-  // about twice its time)
-  static const int kVsN = 6;
   // an image of this many blocks or more: the value tables on 2 MB pages
   // (Model::vhuge(); one of fewer reaches too few of their rows, and would
   // take a page of 2 MB where it took one of 4 KB)
   static const u64 kHugeMin = (u64)1 << 17;
-  // the other set if it took fewer bits by more than 1/256 (on 56
-  // photographs a margin of 0 took the other set where it then lost, of 2
-  // or 4 left it where it would win)
-  static bool vpick(u64 h, u64 a) { return h * 256 < a * 255; }
-  // version 16: whether a plane is quantized finely enough to try the other
-  // set (as the trial and the sets it chose): its 63 AC steps (at 8 bits of
-  // precision) summing to at most kVtQ, a quality of about 90 or more by the
-  // IJG luma table. A plane quantized coarser takes ac, ed and dc: there the
-  // trials chose by the noise of their few rows (on 94 files, 1,381 bytes
-  // smaller, and the other set's memory and the trial's time saved)
-  static const u64 kVtQ = 800;
-  static bool vfine(const JPlane& P, int prec) {
-    u64 s = 0;
-    for (int k = 1; k < 64; k++) s += (u64)(u32)P.q[k];
-    if (prec > 8) s >>= prec - 8;
-    return s <= kVtQ;
+  // a value of family f (its contexts' variables D), k its number (0 the
+  // AC values, 1 the edges', 2 the DC's); vcode_x() by its contexts made
+  // ahead (X, f.make_x()'s)
+  template <class F, class V>
+  INLINE i32 vcode(F& f, int k, const V& D, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    px_line(f, k);
+    f.make_select(D);
+    return f.value(v, mz, p8, s8, mu8, err);
   }
-  // (version 117) compressing: a trial's entry (its choice 0 until its
-  // end), its index
-  u32 vc_push() {
-    if (vcn_ == vcr_) vcr_ = vcr_ ? 2 * vcr_ : 8, vcp_ = (u8*)mem_realloc(vcp_, vcr_);
-    vcp_[vcn_] = 0;
-    return vcn_++;
-  }
-  // compressing: family k's other set codes from here on in this state (or
-  // runs in a sequence's frame, whose choice its bits make): each trial's
-  // so far, where it ran, it must have learnt (vc_need())
-  void vc_use(int k) {
-    if (ENC) vcu_[k] = vcn_;
-  }
-  // compressing, at the run's end: each entry's bits 4 to 6
-  void vc_need() {
-    for (u32 i = 0; i < vcn_; i++)
-      for (int k = 0; k < 3; k++)
-        if (i < vcu_[k]) vcp_[i] |= (u8)(16 << k);
-  }
-  // the six value families' meters on (their costs from 0) or off
-  void vmeter(bool on) {
-    this->v_ac.meter = this->v_ed.meter = this->v_dc.meter = on;
-    this->v_ah.meter = this->v_eh.meter = this->v_dh.meter = on;
-    this->v_ac.cost = this->v_ed.cost = this->v_dc.cost = 0;
-    this->v_ah.cost = this->v_eh.cost = this->v_dh.cost = 0;
-  }
-  // a value of family a, or of h, its other set, if this plane took it
-  // (vs_[k]); while the plane's trial is on, the other one learns it too
-  template <class FA, class FH, class V>
-  INLINE i32 vpair(FA& a, FH& h, int k, const V& D, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
-    px_line(a, h, k);
-    if (vs_[k]) {
-      h.make_select(D);
-      v = h.value(v, mz, p8, s8, mu8, err);
-      if (vt_ >> k & 1) {
-        a.make_select(D);
-        a.value(v, mz, p8, s8, mu8, err);
-      }
-      return v;
-    }
-    a.make_select(D);
-    v = a.value(v, mz, p8, s8, mu8, err);
-    if (vt_ >> k & 1) {
-      h.make_select(D);
-      h.value(v, mz, p8, s8, mu8, err);
-    }
-    return v;
-  }
-
-  // vpair()'s contexts made ahead (of a value to come): X[0] the family's
-  // that codes it, X[1] the other's (while the plane's trial is on); vpre()
-  // their rows on their way into the cache, vpair_x() the value coded
-  template <class FA, class FH, class V>
-  INLINE void vmake(const FA& a, const FH& h, int k, const V& D, jvx* X) const {
-    if (vs_[k]) {
-      h.make_x(D, X[0]);
-      if (vt_ >> k & 1) a.make_x(D, X[1]);
-    } else {
-      a.make_x(D, X[0]);
-      if (vt_ >> k & 1) h.make_x(D, X[1]);
-    }
-  }
-  template <class FA, class FH>
-  INLINE void vpre(const FA& a, const FH& h, int k, const jvx* X) const {
-    if (vs_[k]) {
-      h.pre(X[0]);
-      if (vt_ >> k & 1) a.pre(X[1]);
-    } else {
-      a.pre(X[0]);
-      if (vt_ >> k & 1) h.pre(X[1]);
-    }
-  }
-  template <class FA, class FH, class V>
-  INLINE i32 vpair_x(FA& a, FH& h, int k, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
-    px_line(a, h, k);
-    if (vs_[k]) {
-      h.select_x(D, X[0]);
-      v = h.value(v, mz, p8, s8, mu8, err);
-      if (vt_ >> k & 1) {
-        a.select_x(D, X[1]);
-        a.value(v, mz, p8, s8, mu8, err);
-      }
-      return v;
-    }
-    a.select_x(D, X[0]);
-    v = a.value(v, mz, p8, s8, mu8, err);
-    if (vt_ >> k & 1) {
-      h.select_x(D, X[1]);
-      h.value(v, mz, p8, s8, mu8, err);
-    }
-    return v;
+  template <class F, class V>
+  INLINE i32 vcode_x(F& f, int k, const V& D, const jvx& X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    px_line(f, k);
+    f.select_x(D, X);
+    return f.value(v, mz, p8, s8, mu8, err);
   }
 
   // (version 134) The 7x7 count (6 bits) first decides whether it is T =
@@ -7386,13 +7081,12 @@ struct JModel : Model<f_DEC, LV> {
   // (and a DC's prediction), the value added to it once coded (PX_ADDB:
   // jh_addb()'s), the match model on or off (PX_MON: on, mcv and mb)
   enum { PX_HF = 1, PX_ADD = 2, PX_ADDB = 4, PX_MT = 8, PX_MON = 16 };
-  // (a value's: sel's bit 0 vs_[k], bit 1 the trial's (two jvx after it,
-  // else one), bit 2 whether it may be zero, bit 3 whether it takes the
+  // (a value's: sel's bit 2 whether it may be zero, bit 3 whether it takes the
   // prefix counters, whose hash (px_hash()) pxa | pxb << 16; bit 6 whether
   // its predictions (jzx) follow the rest)
   struct PpHead {
     u32 len;
-    u8 t, sel;  // kind; the sets
+    u8 t, sel;  // kind; what follows it
     u16 pxa;
     i32 v, p8, s8, mu8, err;
     u8 xf, mb;  // a value's extras (PX_*), the match's state (jv_fam's mb)
@@ -7440,12 +7134,6 @@ struct JModel : Model<f_DEC, LV> {
     if (this->rco_->spill) this->rco_->spill_off(abort || pp_err_);
     if (!abort && pp_err_) err_raise_s(pp_why_);
   }
-  // every record so far coded (the families and the coder this thread's
-  // until the next)
-  void pp_drain() {
-    pr_.give();
-    if (!pr_.room.wait(pr_.wr)) pp_fail();
-  }
   [[noreturn]] void pp_fail() {
     pp_stop(true);
     err_raise_s(pp_err_ ? pp_why_ : "internal: the coding thread stopped");
@@ -7474,16 +7162,15 @@ struct JModel : Model<f_DEC, LV> {
     f.make(d, X);
     memcpy(p + sizeof h, &X, sizeof X);
   }
-  // a value's (vpair()'s, k its family pair): its contexts made here (X:
-  // made already)
-  template <class FA, class FH, class V>
-  INLINE void pp_value(const FA& a, const FH& h, int k, int t, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
-    const int nx = (vt_ >> k & 1) ? 2 : 1;
+  // a value's (vcode()'s, k its family's number): its contexts made here
+  // (X: made already)
+  template <class F, class V>
+  INLINE void pp_value(const F& f, int k, int t, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
     const bool zz = zon_ && k;  // (the predictions, after the extras)
-    const u32 xo = (u32)(sizeof(PpHead) + nx * sizeof(jvx)), zo = xo + (pq_xf_ ? (u32)sizeof(PpExt) : 0), n = (u32)(zo + (zz ? sizeof(jzx) : 0) + 7) & ~7u;
+    const u32 xo = (u32)(sizeof(PpHead) + sizeof(jvx)), zo = xo + (pq_xf_ ? (u32)sizeof(PpExt) : 0), n = (u32)(zo + (zz ? sizeof(jzx) : 0) + 7) & ~7u;
     u8* p = pp_put(n);
     PpHead e = {};
-    e.len = n, e.t = (u8)t, e.sel = (u8)(vs_[k] | (vt_ >> k & 1) << 1 | (u32)mz << 2 | (u32)zz << 6);
+    e.len = n, e.t = (u8)t, e.sel = (u8)((u32)mz << 2 | (u32)zz << 6);
     e.v = v, e.p8 = p8, e.s8 = s8, e.mu8 = mu8, e.err = err;
     e.xf = pq_xf_, e.mb = pq_mb_;
     if (pxt_ && k < 2) {
@@ -7492,11 +7179,11 @@ struct JModel : Model<f_DEC, LV> {
     }
     memcpy(p, &e, sizeof e);
     if (X)
-      memcpy(p + sizeof e, X, nx * sizeof(jvx));
+      memcpy(p + sizeof e, X, sizeof(jvx));
     else {
-      jvx Y[2];
-      vmake(a, h, k, D, Y);
-      memcpy(p + sizeof e, Y, nx * sizeof(jvx));
+      jvx Y;
+      f.make_x(D, Y);
+      memcpy(p + sizeof e, &Y, sizeof Y);
     }
     if (pq_xf_) memcpy(p + xo, &pq_, sizeof pq_), pq_xf_ = 0;
     if (zz) memcpy(p + zo, &zq_, sizeof zq_);
@@ -7544,7 +7231,6 @@ struct JModel : Model<f_DEC, LV> {
   // the rows' rates, at each row (code_plane())
   void row_rates(u64 nb) {
     this->v_ac.boost(nb, tcon_), this->v_ed.boost(nb, tcon_), this->v_dc.boost(nb, tcon_);
-    this->v_ah.boost(nb, tcon_), this->v_eh.boost(nb, tcon_), this->v_dh.boost(nb, tcon_);
     this->f_nz.rise(nb, tcon_), this->f_ne.rise(nb, tcon_), this->f_sd.rise(nb, tcon_), this->f_ctl.rise(nb, tcon_);
   }
   static void* pp_run(void* a) {
@@ -7553,16 +7239,16 @@ struct JModel : Model<f_DEC, LV> {
   }
   // (the thread) each record coded as code_block() would have, its stage
   // (the -v counts) as it would have set it
-  template <class FA, class FH>
-  static INLINE void pp_xon(FA& a, FH& h, const PpHead& e, const PpExt& x, bool dc) {
+  template <class F>
+  static INLINE void pp_xon(F& f, const PpHead& e, const PpExt& x, bool dc) {
     if (e.xf & PX_HF) {
-      a.hf = h.hf = x.hf;
-      if (dc) a.hpc = h.hpc = x.hpc;
+      f.hf = x.hf;
+      if (dc) f.hpc = x.hpc;
     }
     if (e.xf & PX_MT) {
       const bool on = e.xf & PX_MON;
-      a.mon = h.mon = on;
-      if (on) a.mcv = h.mcv = x.mcv, a.mb = h.mb = e.mb;
+      f.mon = on;
+      if (on) f.mcv = x.mcv, f.mb = e.mb;
     }
   }
   static INLINE void pp_xadd(const PpHead& e, const PpExt& x) {
@@ -7573,38 +7259,24 @@ struct JModel : Model<f_DEC, LV> {
       jh_add(x.hf, x.hbin);
   }
   // a value: its extras first, its histogram's addition after
-  template <class FA, class FH>
-  INLINE void pp_vrec(FA& a, FH& h, int st, const PpHead& e, const u8* x, bool dc) {
-    alignas(16) jvx X[2];
-    const int nx = e.sel & 2 ? 2 : 1;
-    memcpy(X, x, nx * sizeof(jvx));
+  template <class F>
+  INLINE void pp_vrec(F& f, int st, const PpHead& e, const u8* x, bool dc) {
+    alignas(16) jvx X;
+    memcpy(&X, x, sizeof X);
     PpExt q = {};
-    if (e.xf) memcpy(&q, x + nx * sizeof(jvx), sizeof q), pp_xon(a, h, e, q, dc);
+    if (e.xf) memcpy(&q, x + sizeof X, sizeof q), pp_xon(f, e, q, dc);
     jzx z;
-    if (e.sel & 64) memcpy(&z, x + nx * sizeof(jvx) + (e.xf ? sizeof q : 0), sizeof z), a.zx = h.zx = &z;
-    this->stage(st), pp_vcode(a, h, e, X), this->rco_->tc_syms[st]++;
-    pp_xadd(e, q);
-  }
-  template <class FA, class FH>
-  INLINE void pp_vcode(FA& a, FH& h, const PpHead& e, const jvx* X) {
-    a.pxl = h.pxl = nullptr;
+    if (e.sel & 64) memcpy(&z, x + sizeof X + (e.xf ? sizeof q : 0), sizeof z), f.zx = &z;
+    f.pxl = nullptr;
     if (e.sel & 8) {
       const u32 hv = (u32)e.pxa | (u32)e.pxb << 16;
-      if (e.sel & 1)
-        h.pxl = px_at(hv), h.pxc = px_chk(hv);
-      else
-        a.pxl = px_at(hv), a.pxc = px_chk(hv);
+      f.pxl = px_at(hv), f.pxc = px_chk(hv);
     }
-    const bool mz = e.sel & 4;
-    if (e.sel & 1) {
-      h.select(X[0]);
-      h.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
-      if (e.sel & 2) a.select(X[1]), a.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
-    } else {
-      a.select(X[0]);
-      a.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
-      if (e.sel & 2) h.select(X[1]), h.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
-    }
+    this->stage(st);
+    f.select(X);
+    f.value(e.v, e.sel & 4, e.p8, e.s8, e.mu8, e.err);
+    this->rco_->tc_syms[st]++;
+    pp_xadd(e, q);
   }
   template <class F>
   INLINE void pp_ccode(F& f, int nbits, int st, const PpHead& e, const u8* x) {
@@ -7639,9 +7311,9 @@ struct JModel : Model<f_DEC, LV> {
       switch (e.t) {
         case PP_NZ: pp_ccode(this->f_nz, 6, STG_NZ, e, x); break;
         case PP_NE: pp_ccode(this->f_ne, 3, STG_NE, e, x); break;
-        case PP_AC: pp_vrec(this->v_ac, this->v_ah, STG_AC, e, x, false); break;
-        case PP_ED: pp_vrec(this->v_ed, this->v_eh, STG_ED, e, x, false); break;
-        case PP_DC: pp_vrec(this->v_dc, this->v_dh, STG_DC, e, x, true); break;
+        case PP_AC: pp_vrec(this->v_ac, STG_AC, e, x, false); break;
+        case PP_ED: pp_vrec(this->v_ed, STG_ED, e, x, false); break;
+        case PP_DC: pp_vrec(this->v_dc, STG_DC, e, x, true); break;
         case PP_ROW: row_rates((u64)(u32)e.v | (u64)(u32)e.p8 << 32); break;
         case PP_BIT: {  // (mt_bit()'s)
           const u32 f = (u32)e.v;
@@ -7971,12 +7643,11 @@ struct JModel : Model<f_DEC, LV> {
     // a value's context, from the block's state before it (left, rem, act,
     // run, last_nz, hs, vs, bsa, bsx; this block's values before it in cur
     // and T):
-    // its fit's prediction and errors, its variables and the families'
-    // contexts (vmake())
+    // its fit's prediction and errors, its variables and contexts
     struct AcCtx {
       i32 pls, lsm, lsx, lse, pd8;
       H_ac_v D;
-      jvx X[2];
+      jvx X;
     };
     auto actx = [&](int j, u32 left, u32 rem, u32 act, u32 run, u32 last_nz, u32 hs, u32 vs, i64 bsa, i64 bsx, AcCtx& o) __attribute__((always_inline)) {
       const int n = jz.inter[j];
@@ -8045,7 +7716,7 @@ struct JModel : Model<f_DEC, LV> {
       // cross-component prediction)
       o.pd8 = !luma ? px : pls;
       o.pls = pls, o.lsm = lsm, o.lsx = lsx, o.lse = lse;
-      vmake(this->v_ac, this->v_ah, 0, D, o.X);
+      this->v_ac.make_x(D, o.X);
     };
     // Compressing, each value's successor's context is made before the
     // value is coded, from the block's state after it (the value is cur's),
@@ -8078,19 +7749,19 @@ struct JModel : Model<f_DEC, LV> {
         const u32 sh = (n & 7) > (n >> 3) ? q_abs(sv) : 0, sw = (n & 7) < (n >> 3) ? q_abs(sv) : 0;
         actx(j + 1, sleft, rem - 1, sv ? act + q_abs(sv) : act, sv ? 0 : run + 1, sv ? q_abs(sv) : last_nz, hs + sh, vs + sw, sa, sx,
              ctx[cx ^ 1]);
-        if (!(ENC && pp_on_)) vpre(this->v_ac, this->v_ah, 0, ctx[cx ^ 1].X);
+        if (!(ENC && pp_on_)) this->v_ac.pre(ctx[cx ^ 1].X);
         ahead = true;
       }
       PJ_TR("L %d %d\n", j, pls);
       const int lsi = ucls * 49 + j;
       const bool pq = ENC && pp_on_;
-      if (vhon_ && !pq) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
+      if (vhon_ && !pq) this->v_ac.hf = vh(ci, n);
       i32 mcv = 0;  // (version 86: the candidate's, where the plane takes the match model)
-      if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ac, this->v_ah, mcv);
+      if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ac, mcv);
       if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
       i32 val = mtcp_ ? (i32)cur[n]
-                : pq  ? (pp_value(this->v_ac, this->v_ah, 0, PP_AC, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse), (i32)cur[n])
-                      : vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
+                : pq  ? (pp_value(this->v_ac, 0, PP_AC, c.D, &c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse), (i32)cur[n])
+                      : vcode_x(this->v_ac, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
       if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
       if (pq)
         pp_vdone(mtcp_, STG_AC);
@@ -8350,16 +8021,16 @@ struct JModel : Model<f_DEC, LV> {
         if (zon_) {
           memcpy(zq_.mu, pr[i], sizeof zq_.mu);
           zx_set(eb[edge].er[i], eav, econf, bl[i].e, this->v_ed.psn());
-          if (!(ENC && pp_on_)) this->v_ed.zx = this->v_eh.zx = &zq_;  // (else the coding thread's)
+          if (!(ENC && pp_on_)) this->v_ed.zx = &zq_;  // (else the coding thread's)
         }
         const bool pq = ENC && pp_on_;
-        if (vhon_ && !pq) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
+        if (vhon_ && !pq) this->v_ed.hf = vh(ci, n);
         i32 mcv = 0;
-        if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ed, this->v_eh, mcv);
+        if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ed, mcv);
         if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
         i32 val = mtcp_ ? (i32)cur[n]
-                  : pq  ? (pp_value(this->v_ed, this->v_eh, 1, PP_ED, D, nullptr, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
-                        : vpair(this->v_ed, this->v_eh, 1, D, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev);
+                  : pq  ? (pp_value(this->v_ed, 1, PP_ED, D, nullptr, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
+                        : vcode(this->v_ed, 1, D, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev);
         if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
         if (pq)
           pp_vdone(mtcp_, STG_ED);
@@ -8639,22 +8310,22 @@ struct JModel : Model<f_DEC, LV> {
         for (int j = 0; j < 8; j++) zq_.mu[j] = q_clamp<i32>(dp[j] - 8 * pred_dc, -(1 << 24), 1 << 24);
         for (int j = 0; j < ndp; j++) av[j] = -dav[j];
         zx_set(dce, av, econf, pe.e, this->v_dc.psn());
-        if (!(ENC && pp_on_)) this->v_dc.zx = this->v_dh.zx = &zq_;  // (else the coding thread's)
+        if (!(ENC && pp_on_)) this->v_dc.zx = &zq_;  // (else the coding thread's)
       }
       const bool pq = ENC && pp_on_;
       if (vhon_ && !pq) {
-        this->v_dc.hf = this->v_dh.hf = vd(ci);
-        this->v_dc.hpc = this->v_dh.hpc = pred_dc;
+        this->v_dc.hf = vd(ci);
+        this->v_dc.hpc = pred_dc;
       }
       if (mth_) {
         mt_fin();
         const i32 mcv = mtc_ ? (i32)mtc_[0] - pred_dc : 0;
-        pq ? pp_mt(mcv) : mt_on(this->v_dc, this->v_dh, mcv);
+        pq ? pp_mt(mcv) : mt_on(this->v_dc, mcv);
       }
       if (pq && vhon_) pp_hf(vd(ci), pred_dc, jd_bin(cur[0]), true);
       i32 r = mtcp_ ? (i32)cur[0] - pred_dc
-              : pq  ? (pp_value(this->v_dc, this->v_dh, 2, PP_DC, D, nullptr, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf), (i32)cur[0] - pred_dc)
-                    : vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
+              : pq  ? (pp_value(this->v_dc, 2, PP_DC, D, nullptr, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf), (i32)cur[0] - pred_dc)
+                    : vcode(this->v_dc, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
       if (!pq) this->rco_->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
       if (pq)

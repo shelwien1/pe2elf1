@@ -684,11 +684,6 @@ struct jv_fam {
   // (jd_bin()), not of the magnitudes, and hpc the prediction the value
   // coded is from
   i32 hpc;
-  // a shadow (version 15, Model::vpair()): dry, the values given are learnt
-  // but not coded (decompressing too: the other set decoded them); meter,
-  // the bits each decision would take added to cost (in 1/65536 bits)
-  bool dry, meter;
-  u64 cost;
   // (version 151) zon: the forms of a value's predictions (zx: the value to
   // code's) are x[20..23], in a plane that has none of these inputs' own
   // (x[JV_NH], x[JV_NM], x[JV_NP], x[JV_NQ]). The two uses have weights of
@@ -747,7 +742,6 @@ struct jv_fam {
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0, mdv = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
     pxl = nullptr, pxc = 0, pxd = pxi = 0;
-    dry = meter = false, cost = 0;
     zon = false, zx = nullptr, zw = nullptr;
     rates(false), lrb = C::lrb;
     ptab = patab = nullptr, csn = nullptr;
@@ -883,17 +877,16 @@ struct jv_fam {
       for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM, W[i][k * JV_NIN + JV_NQ] = 0;
   }
   // the trained start (prior.inc), in the four mixers and the final one:
-  // each row its own weights (the main set's);
-  // its rates, and half the boost. (A family without them, the other set's
-  // too: the rates.)
+  // each row its own weights; its rates, and half the boost. (A family
+  // without them, ls: the rates.)
   void prime(PriorRef<i32> p) {
     TC_DUMP(rec('P'));
     if (p.p) prime_w(p);
     rates(true);
   }
   // (version 92) the APMs' trained start (prior.inc's ja_FAM: every row of
-  // the three in order, 33 points each), the main set's; a family without
-  // it keeps the plain start
+  // the three in order, 33 points each); a family without it keeps the
+  // plain start
   static constexpr sz prior_an() { return (apm_rows(0) + apm_rows(1) + apm_rows(2)) * 33; }
   template <class T>
   void prime_apm(PriorRef<T> p) {
@@ -903,8 +896,8 @@ struct jv_fam {
     for (int k = 0; k < 3; q += apm_rows(k++) * 33)
       for (sz i = 0; i < apm_rows(k) * 33; i++) A[k].t[i] = (u16)q[i];
   }
-  // (version 153) the counters' trained start (prior.inc's jc_FAM), the
-  // main set's: cstart.inc's rows are those of the tables of up to kCsRows
+  // (version 153) the counters' trained start (prior.inc's jc_FAM):
+  // cstart.inc's rows are those of the tables of up to kCsRows
   // contexts, then the distance counters'
   static bool cs_tab(int i) { return !C::hc[i] && C::kc[i] <= kCsRows; }
   static sz cs_rows_n() {
@@ -1001,7 +994,6 @@ struct jv_fam {
     }
   }
   NOINLINE void saw(int n, u32 b) {
-    if (dry) return;  // (a plane that the other set codes)
     for (int i = 0; i < 16; i++)
       if (cso[i] >= 0) csn[(cso[i] + (row[i] - tab[i]) + n) * 2 + b]++;
     const i64 d = dc - C::Z(t);
@@ -1240,19 +1232,13 @@ struct jv_fam {
     u32 p = jv_clamp_p(((u32)B0 * p0 + (u32)B1 * pa + (u32)B2 * pc + (u32)B3 * pd + 8) >> 4);
     // the coder takes P(0) in 15 bits
     u32 f = (65536 - p) >> 1;
-    if (!dry) {
-      if (!f_DEC && rc->tc_verbose) {
-        u32 p12 = (65536 - p) >> 4;
-        rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
-      }
-      uint bb = b;
-      rc->rc_Process(f, bb);
-      b = bb;
-    }
-    if (meter) {
+    if (!f_DEC && rc->tc_verbose) {
       u32 p12 = (65536 - p) >> 4;
-      cost += pj_cost12[b ? 4096 - p12 : p12];
+      rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
     }
+    uint bb = b;
+    rc->rc_Process(f, bb);
+    b = bb;
 #ifdef PJPG_AVX2
     if (vg)
       jv_wr16<true>(gbase, roff, row, n, ve0, ve1, vc, b, (u32)C::lim);
@@ -1305,17 +1291,11 @@ struct jv_fam {
   INLINE u32 lbit(u16& p, u32 b) {
     u32 f = q_clamp<u32>(p >> 1, 64, 32704);
     uint bb = b;
-    if (!dry) {
-      if (!f_DEC && rc->tc_verbose) {
-        u32 p12 = f >> 3;
-        rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
-      }
-      rc->rc_Process(f, bb);
-    }
-    if (meter) {
+    if (!f_DEC && rc->tc_verbose) {
       u32 p12 = f >> 3;
-      cost += pj_cost12[bb ? 4096 - p12 : p12];
+      rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
     }
+    rc->rc_Process(f, bb);
     if (bb)
       p = (u16)(p - (p >> 6));
     else
@@ -1527,7 +1507,7 @@ struct jv_fam {
       pinv = (i64)(0xFFFFFFFFu / (u32)s8) + 1;  // (ceil(2^32 / s8), in 32 bits)
       tk[0] = tk[1] = tk[2] = tk[3] = 0, tn = 0;
     }
-    u32 a = ENC || dry ? q_abs(v) : 0;
+    u32 a = ENC ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);
     bool on = PARAM && ps8 != 0;
     // (version 83; a value() for each, with the histogram's input and

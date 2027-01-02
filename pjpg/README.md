@@ -346,6 +346,21 @@ photographs 600,835 instead of 602,808 (−0.33 %), 613 small files 3,776,337 in
 time (2 % more instructions, 5 to 13 % fewer misses of a 2 MB cache). The binary is 0.9 MB
 larger, the start of the new contexts.
 
+Version 157 leaves out the second set of value contexts, komla-jpeg's (versions 15, 16, 17, 85
+and 117: a finely quantized plane's trial of both sets over its first rows, a sequence's frames
+learning both, a plane drawn with repeated blocks taking the second). Since pjpg's own set starts
+trained and was chosen for that start (versions 153 to 156) the second one is better nowhere but
+in sequences, while its trial costs every such plane the learning of both: without it mma.jpg
+takes 1,191,956 bytes instead of 1,193,981, a wallpaper of 1680x1050 and 1 MB 749,749 instead of
+751,245, the 606 images of other packages 57,178,074 instead of 57,190,735, the 26 web photographs
+as published 33,801,668 instead of 33,803,259, and every other set a byte or two a file less.
+Sequences pay: a Motion JPEG clip 0 to 1.2 % more, a DICOM file of 120 colour frames 0.24 %;
+drawn images between 0.65 % less and 0.43 % more. Compressing takes 13 to 17 % less time (mma.jpg
+4.8 s instead of 5.6, a 1 MP photograph 0.50 s instead of 0.60, a web photograph 0.26 instead of
+0.30) and a quarter less memory (235 MB instead of 328, 49 instead of 66, 26 instead of 33);
+decompressing mma.jpg 3 % less time and 222 MB instead of 301. An archive no longer ends with
+trials' choices.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -380,9 +395,10 @@ is coded as bytes with the byte model's tables sized for it (a gray one of 1.09 
 bytes: 8,893,165; komla-jpeg 8,771,008).
 
 pjpg's value contexts were tuned on photographs (`PLAN.md` section 15); on some
-high-quality ones komla-jpeg's own contexts do better. Since version 15 both sets are in the
-model, and the first plane of 4,096 blocks or more (luma, and each chroma plane) takes the
-one that coded its first rows in fewer bits, for itself and the later images' planes of that
+high-quality ones komla-jpeg's own contexts did better, until pjpg's had a trained start and
+were chosen for it (version 157 leaves the other set out). From version 15 to 156 both sets
+were in the model, and the first plane of 4,096 blocks or more (luma, and each chroma plane)
+takes the one that coded its first rows in fewer bits, for itself and the later images' planes of that
 size (smaller ones, thumbnails, take pjpg's; the decoder makes the same choice, and nothing
 is coded for it): a smooth 20 MP
 photograph at quality 99 (3,131,701 bytes) is 1,680,054 bytes, komla-jpeg -3's archive
@@ -449,8 +465,7 @@ smaller, one 4 larger).
 Since version 29 the model does not start from nothing: its mixers start from weights learnt on
 63 photographs (the 27 tuning ones and komla-jpeg's 36 training images; `prior.inc`, written by
 version 29's `./mk.sh prior 16 FILE...`), each row of a new context from its own trained
-weights, so that a photograph's many new contexts start where others' ended (the other set's,
-komla-jpeg's contexts, as before: by slot they lost on sequences of frames), and its fits from
+weights, so that a photograph's many new contexts start where others' ended, and its fits from
 trained weights held in their sums as if seen; its mixers learn more slowly for it at first.
 komla-jpeg's 36 test images take 2,208,368 bytes instead of 2,221,829 (0.61 % smaller, each of
 them), the 19 photographs not used in tuning 630,785 instead of 634,892 (0.65 %; one 63 bytes
@@ -600,7 +615,7 @@ compressor (after version 84, the format the same) also sets the flag where one 
 magnitudes from 2 up show the comb, as a JPEG saved again at quality 93 does at a few places
 alone: four photographs saved again at 93 0.10 to 0.29 % smaller, `mma.jpg` 0.095 %.
 
-Version 85 lets a plane take komla-jpeg's finer contexts from its first row, without the
+Version 85 (to 156) lets a plane take komla-jpeg's finer contexts from its first row, without the
 trial, where its blocks repeat. Text, a terminal, a chart or a window drawn at whole pixels
 has the same glyphs and icons again and again, block for block, and komla-jpeg's contexts
 learn them better; but the trial (version 15) runs over a plane's first rows, where little
@@ -1167,7 +1182,7 @@ before: the picture after "COVERART=" alone 74,819 bytes instead of 112,071. The
 the round-trip sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the
 segmented inputs take the bytes they took before.
 
-Version 117 writes the value-set trials' choices into the archive. Since version 15 a finely
+Version 117 (to 156) writes the value-set trials' choices into the archive. Since version 15 a finely
 quantized plane of 4,096 blocks or more codes its first rows with both sets of value contexts
 and takes, for each of the three value families, the set that coded them in fewer bits; the
 decompressor ran the other set over those rows too, only to make the same choice. Now the
@@ -1760,9 +1775,7 @@ MB for a 146 KB 4:2:2 image of 1 MP (54 and 50 MB), 13 MB for a 1 KB one (15 MB)
 image's two states takes tables of at most half the rows the image's whole would; the second
 state's mixers and fits cost a 1 MP image about 5 MB. A large image's value tables are on 2 MB
 pages, which saves 1 to 8 % of the time, where the system makes them of shared memory (on
-Linux, `shmem_enabled`) or with `-t 1`, which maps them private; the other set's tables only
-once a plane takes it, as a trial that keeps the first set reaches few of their pages (the
-12.6 MP image took 162 and 158 MB, the 48 MP one 271 and 264 MB). The
+Linux, `shmem_enabled`) or with `-t 1`, which maps them private. The
 byte model's tables and the match model's are sized by the bytes the byte model codes, as
 the compressor guesses them (the input less its images' scans' data): before, an image of
 256 KB or more took the largest (a 9.7 MB photograph with 46 KB of headers 286 and 275 MB,
@@ -2343,10 +2356,8 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x9C 0x03                       magic, format version 156, level 3 (0x43 with -r;
-                                       0x20 more with -b: version 101; 0x04 more where
-                                       the archive ends with the trials' choices:
-                                       below; version 117)
+"PJPG" 0x9D 0x03                       magic, format version 157, level 3 (0x43 with -r;
+                                       0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -2463,14 +2474,7 @@ range-coded:
                 coefficients), each block coded whole first whether
                 it is the kept block, and where it is nothing more of
                 it: version 103;
-                the values,
-                after the first rows of the archive's first plane of 4,096
-                blocks or more of
-                each index, with the set of contexts that took fewer bits over
-                them: version 15; only planes quantized finely: version 16;
-                in a sequence's first six frames both sets learning, the next
-                taking the one that coded the last in fewer: version 17; a
-                part of more than one plane whose chroma planes have 8,192
+                a part of more than one plane whose chroma planes have 8,192
                 blocks or more, unless it takes the kept part's blocks as
                 context, by two states of the model, its luma by the run's
                 and its chroma by a second, the same for the run's every
@@ -2681,27 +2685,12 @@ range-coded:
                 decompressor writes the text from them (version 13)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
-choices (version 117)                  where 0x04, the last byte first, so that they are
-                                       read from the archive's end back (before
-                                       version 150 after the six bytes above, in
-                                       order): the number of the run's states that
-                                       have a trial (1 to 4: the run's, its chroma
-                                       state, the second band's, that one's chroma
-                                       state; from version 125 1 to 5, the run's Cr
-                                       state's fifth; from version 137 1 to 7, the
-                                       third and fourth luma bands' sixth and
-                                       seventh); for each, its trials' count (in 7-bit
-                                       groups) and a byte a trial: bits 0 to 2 the set
-                                       each family took (ac, ed, dc; 1 komla-jpeg's),
-                                       3 whether the later planes of its index keep
-                                       them, 4 to 6 whether each family's other set
-                                       codes after it in that state
 
-"PJPG" 0x9C 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x9D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x9C 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x9D 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes, 4 MB at least (since the release after
                                        version 149 64 MB at most), each cut at the first
@@ -2726,7 +2715,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x9C 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x9D 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2738,7 +2727,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x9C 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x9D 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2756,7 +2745,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x9C 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x9D 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2785,7 +2774,7 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x9C 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x9D 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2810,12 +2799,13 @@ choices (version 117)                  where 0x04, the last byte first, so that 
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of version 156 alone: it names another archive's version and stops. An
+`pjpg d` reads archives of version 157 alone: it names another archive's version and stops. An
 older archive is read by the pjpg of an older commit:
 
 | Archive's version | pjpg of commit |
 |---|---|
 | 155 | 52754f2 |
+| 156 | 944d6c5 |
 | 154 | 22da230 |
 | 153 | 25ee748 |
 | 152 | 4a33bdc |

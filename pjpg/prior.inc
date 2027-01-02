@@ -19846,9 +19846,6 @@ alignas(32) constexpr i32 jp_ls[107520] = {
   18060, 3294, 18000, 18000, 18000, -970, 12939, 22740, 24993, -78, 18000, 18000, 18000, -10302, 20600, 19733, 32435,
   -2016, 18000, 18000, 18000,
 };
-constexpr decltype(nullptr) jp_ah = nullptr;
-constexpr decltype(nullptr) jp_eh = nullptr;
-constexpr decltype(nullptr) jp_dh = nullptr;
 alignas(32) constexpr u16 ja_ac[223872] = {
   47, 57, 81, 98, 162, 267, 462, 720, 1179, 1871, 3300, 5804, 9664, 13980, 20105, 26817, 34184, 41869, 48237, 53467,
   57380, 59977, 61821, 62996, 63767, 64297, 64631, 64967, 65132, 65261, 65326, 65365, 65347, 124, 142, 224, 291, 366,
@@ -40142,9 +40139,6 @@ alignas(32) constexpr u16 ja_dc[42240] = {
   47806, 53401, 57632, 60546, 62381, 63577, 64356, 64812, 65097, 65269, 65374, 65438, 65476, 65500, 65514,
 };
 constexpr decltype(nullptr) ja_ls = nullptr;
-constexpr decltype(nullptr) ja_ah = nullptr;
-constexpr decltype(nullptr) ja_eh = nullptr;
-constexpr decltype(nullptr) ja_dh = nullptr;
 alignas(32) constexpr u8 jc_nz[100118] = {
   60, 30, 0, 0, 0, 8, 115, 168, 170, 174, 124, 217, 123, 174, 227, 228, 228, 126, 217, 0, 0, 177, 175, 227, 228, 229,
   229, 229, 229, 229, 229, 229, 127, 217, 0, 0, 0, 0, 177, 228, 228, 228, 228, 229, 229, 229, 230, 229, 229, 229, 230,
@@ -99606,9 +99600,6 @@ alignas(32) constexpr u8 jc_dc[478094] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 constexpr decltype(nullptr) jc_ls = nullptr;
-constexpr decltype(nullptr) jc_ah = nullptr;
-constexpr decltype(nullptr) jc_eh = nullptr;
-constexpr decltype(nullptr) jc_dh = nullptr;
 alignas(32) constexpr i32 jp_fits[4055] = {
   21, 5973, 6050, -9618, -10724, 9152, 10012, -10114, -11645, 12059, 12791, -14635, -14980, 15971, 16367, -11774,
   -13997, -1127, 229, -33, 5193, 26747, 22, 7085, 1804, -9516, -3819, 9386, 3551, -9724, -4213, 10823, 4648, -11684,
