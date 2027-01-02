@@ -395,13 +395,13 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       ALL(b, 8) {
         const int nd = ndb[LN(l)][b];
         vq[b] = nd>=0 ? Q[L.V+nd*E+r] : 0.0f;
-        vp[b] = nd>=0 ? VP[(ln*NN+nd)*E+r] : 0.0f;
+        vp[b] = nd>=0 ? VP[(nd*NLP+ln)*E+r] : 0.0f;
       }
       ALL(b, 8) {
         const int nd = ndb[LN(l)][b];
         if( nd>=0 ) {
           dy += erb[LN(l)][b]*vq[b];
-          VP[(ln*NN+nd)*E+r] = vp[b]+erb[LN(l)][b]*ys[LN(l)][r];
+          VP[(nd*NLP+ln)*E+r] = vp[b]+erb[LN(l)][b]*ys[LN(l)][r];
         }
       }
       STS(ADY+ACT(t, ln)*E+r, dy*my[l]);
@@ -484,8 +484,8 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
         LANET(l) u[l] += qz*VL(j, dzs[LN(l)])+qr*VL(j, drs[LN(l)])+qc*VL(j, dcs[LN(l)]);
       }
       float ep[LBT];                     // (the lanes' sums differ: loaded together)
-      LANET(l) ep[l] = EP[((g0+LN(l))*(A+1)+symb[LN(l)][t])*E+r];
-      LANET(l) EP[((g0+LN(l))*(A+1)+symb[LN(l)][t])*E+r] = ep[l]+VSUM(u[l]);
+      LANET(l) ep[l] = EP[(symb[LN(l)][t]*NLP+g0+LN(l))*E+r];
+      LANET(l) EP[(symb[LN(l)][t]*NLP+g0+LN(l))*E+r] = ep[l]+VSUM(u[l]);
     }
     LANET(l) {
       const int al = a1+LN(l)*H;
@@ -533,6 +533,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
 #define SWE (E/2+4)                     // a lane's words in local memory of an input of E, of H
 #define SWH (H/2+4)
 #define NXP ((LB*E/2+2*H-1)/(2*H))      // a work-item's words of E inputs (lane, word): 1 or 2
+#define TW ((T+31)/32)                  // words of a bit for each step
 #if LB!=8 || LP!=2 || H%16 || E%16 || TH%TE
 #error "net_fbmma: 8 lanes in 2 groups, H and E multiples of 16, H/E whole"
 #endif
@@ -597,7 +598,7 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
             __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
             __global float* ARH, __global uchar* AMK, __global float* ADY, __global float* ADZ, __global float* ADR, __global float* ADC,
             __global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP, __global float* LOSS,
-            __global const uint* LAY, SP sp
+            __global const uint* LAY, SP sp, __global uint* MSK
 #ifdef FBPROF
             , __global ulong* PRF
 #endif
@@ -627,9 +628,9 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   __local uint xsw[2][LB][SWE], hsw[LB][SWH], rhsw[LB][SWH], dysw[2][LB][SWE], dgw[3][LB][SWH];   // dgw: dz dr dc
   __local float hf[LB][H], yp[KS][LB][E], ep[KS][LB][E], gp[LB][4];
   __local float erb[LB][8], sbb[LB][8], lbb[LB][8], dgb[LB][T], gq[H];
-  __local int symb[LB][T];
-  __local short syb[LB][T];
-  __local uchar ndb[LB][T][8];
+  __local ushort symb[LB][T];
+  __local uchar syb[LB][T], ndb[LB][T][8];
+  __local uint nft[LB][8][TW], eft[LB][TW], mvw[LB][8];
   MMA_LOC
   const uint t0 = w*T;
   const int TT = (int)min((uint)T, cs-t0);
@@ -644,12 +645,51 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
     const int l = q/T, t = q-l*T;
     const uint lane = lo+g0+(uint)l, li = lane<nl ? lane*cs : 0, ll = lane<nl ? min(cs, n-li) : 0, u = t0+(uint)t;
     const int s_ = u<ll && u>0 ? IDX[D[li+u-1]] : A, sy = u<ll ? D[li+u] : -1;
-    symb[l][t] = s_; syb[l][t] = (short)sy;
+    symb[l][t] = (ushort)s_; syb[l][t] = (uchar)sy;          // (sy read where it has nodes)
     if( t<TT || t==0 ) SYM[ACT(t, g0+l)] = s_;
     ALL(b, 8) { const int d = sy>=0 ? TID[(sy|256)>>(8-b)] : -1; ndb[l][t][b] = d>=0 ? (uchar)d : (uchar)0xff; }
   }
   for( int q = lid; q<H; q += 2*H ) gq[q] = Q[L.G+q];
+  for( int q = lid; q<LB*8; q += 2*H ) mvw[q>>3][q&7] = 0;
   barrier(CLK_LOCAL_MEM_FENCE);
+  // the rows of the partial sums that a lane's window touches first: VP's
+  // and VBP's (a node: lane l's bit b, 8 work-items a lane; the nodes of a
+  // bit's place are its own) in the steps' order, EP's (a symbol) in the
+  // backward pass's: bits of nft, eft.  There the old value is not loaded
+  // but +0 taken, what wgrad left before: it no longer clears them.  And
+  // MSK, the rows touched, for wgrad (net_mask's)
+  if( lid<8*LB ) {
+    const int l = lid>>3, b = lid&7;
+    uint bs[8], ft[TW];
+    ALL(k, 8) bs[k] = 0;
+    ALL(j, TW) ft[j] = 0;
+    for( int t = 0; t<TT; t++ ) {
+      const int nd = ndb[l][t][b];
+      if( nd!=0xff ) {
+        const uint m_ = 1u<<(nd&31);
+        ALL(k, 8) if( k==(nd>>5) ) { if( !(bs[k]&m_) ) ALL(j, TW) if( j==(t>>5) ) ft[j] |= 1u<<(t&31); bs[k] |= m_; }
+      }
+    }
+    ALL(j, TW) nft[l][b][j] = ft[j];
+    ALL(k, 8) if( bs[k] ) atomic_or(&mvw[l][k], bs[k]);
+  }
+  {
+    const int l = 2*H>=9*LB ? lid-8*LB : lid;
+    if( l>=0 && l<LB ) {
+      uint bs[MV], ft[TW];
+      ALL(k, MV) bs[k] = 0;
+      ALL(j, TW) ft[j] = 0;
+      for( int t = TT-1; t>=0; t-- ) {
+        const int s_ = symb[l][t];
+        const uint m_ = 1u<<(s_&31);
+        ALL(k, MV) if( k==(s_>>5) ) { if( !(bs[k]&m_) ) ALL(j, TW) if( j==(t>>5) ) ft[j] |= 1u<<(t&31); bs[k] |= m_; }
+      }
+      ALL(j, TW) eft[l][j] = ft[j];
+      ALL(k, MV) MSK[((size_t)sl*MW+k)*NLP+g0+l] = bs[k];
+    }
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  for( int q = lid; q<LB*8; q += 2*H ) MSK[((size_t)sl*MW+MV+(q&7))*NLP+g0+(q>>3)] = mvw[q>>3][q&7];
   // step t's input x
 #define PREP(t) ALL(m, NXP) if( xl[m]<LB ) { const int s_ = symb[xl[m]][t]; xsw[(t)&1][xl[m]][xw[m]] = bf2(Q[s_*E+2*xw[m]], Q[s_*E+2*xw[m]+1]); }
   // the nodes: work-item lid < 8*LB node nb of lane nv (nb 0: the lane's sums)
@@ -735,9 +775,10 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
     float vp[NXP][8][2], vb[8];
     ALL(m, NXP) if( xl[m]<LB ) ALL(b, 8) {
       const int nd = ndb[xl[m]][t][b];
-      ALL(j, 2) vp[m][b][j] = nd!=0xff ? VP[((g0+xl[m])*NN+nd)*E+2*xw[m]+j] : 0.0f;
+      const bool ld = nd!=0xff && !((nft[xl[m]][b][t>>5]>>(t&31))&1);
+      ALL(j, 2) vp[m][b][j] = ld ? VP[(nd*NLP+g0+xl[m])*E+2*xw[m]+j] : 0.0f;
     }
-    if( nr && nb==0 ) ALL(b, 8) { const int nd = ndb[nv][t][b]; vb[b] = nd!=0xff ? VBP[(g0+nv)*NN+nd] : 0.0f; }
+    if( nr && nb==0 ) ALL(b, 8) { const int nd = ndb[nv][t][b]; vb[b] = nd!=0xff && !((nft[nv][b][t>>5]>>(t&31))&1) ? VBP[(g0+nv)*NN+nd] : 0.0f; }
     if( nr ) {
       float er = 0, sb = 0, lb = 0;
       const uint at = ni+t0+t;
@@ -776,7 +817,7 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
         const int nd = ndb[xl[m]][t][b];
         if( nd!=0xff ) {
           const float e_ = erb[xl[m]][b];
-          ALL(j, 2) { dy[j] += e_*vq[b][j]; VP[(ln*NN+nd)*E+r0+j] = vp[m][b][j]+e_*clamp(y[j], -8.0f, 8.0f); }
+          ALL(j, 2) { dy[j] += e_*vq[b][j]; VP[(nd*NLP+ln)*E+r0+j] = vp[m][b][j]+e_*clamp(y[j], -8.0f, 8.0f); }
         }
       }
       ALL(j, 2) STS(ADY+ACT(t, ln)*E+r0+j, dy[j]*(y[j]>-8.0f && y[j]<8.0f ? 1.0f : 0.0f));
@@ -818,9 +859,12 @@ void net_fbmma(__global const float* Q, __global const uint4* QM, __global const
   FBT(7)
   // E's gradient: the X matrices' parts of step tt added up, into EP; its
   // old values loaded a step before (EPLD after the last EPST: the same
-  // symbol's)
-#define EPAT(tt) (EP+((g0+xl[m])*(A+1)+symb[xl[m]][tt])*E+2*xw[m])
-#define EPLD(tt) ALL(m, NXP) if( xl[m]<LB ) { __global const float* e_ = EPAT(tt); eo[m][0] = e_[0]; eo[m][1] = e_[1]; }
+  // symbol's), +0 at the symbol's first
+#define EPAT(tt) (EP+(symb[xl[m]][tt]*NLP+g0+xl[m])*E+2*xw[m])
+#define EPLD(tt) ALL(m, NXP) if( xl[m]<LB ) { \
+    if( (eft[xl[m]][(tt)>>5]>>((tt)&31))&1 ) { eo[m][0] = 0.0f; eo[m][1] = 0.0f; } \
+    else { __global const float* e_ = EPAT(tt); eo[m][0] = e_[0]; eo[m][1] = e_[1]; } \
+  }
 #define EPST(tt) ALL(m, NXP) if( xl[m]<LB ) { \
     __global float* e_ = EPAT(tt); \
     float s0_ = 0, s1_ = 0; \
@@ -1037,23 +1081,34 @@ __kernel void net_mask(__global const uchar* D, __global const short* TID, __glo
 #endif
 }
 
-// the gradients of all but the matrices (net_wgemm), one work-item a weight:
-// the sum of the lanes' partial sums, cleared for the next window.  Of EP
-// and VP only the rows that fwdbwd's MSK names are read and cleared: the
-// others hold +0 (cleared, and not added to since), the value read for them
+// the gradients of all but the matrices (net_wgemm), one work-item a weight
+// (the work-items: E's, the biases', then V VB G GB): the sum of the lanes'
+// partial sums.  EP and VP by row, a row's lanes together (a row's sums
+// 8 KB in a row for h64 e32, not 64 of 128 bytes 32 KB apart).  Of EP and VP
+// only the rows that MSK names are read: the others hold +0.  fwdbwd's:
+// each read cleared for the next window (so they hold +0: cleared, and not
+// added to since).  fbmma's: it takes +0 for a row at the window's first
+// touch (and writes MSK, fwdbwd's net_mask), so nothing is cleared, and VBP
+// is read by MSK too
 __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP,
                         __global float* G, __global const uint* LAY, SP sp, __global const uint* MSK) {
-  const int i = get_global_id(0), sl = get_global_id(1);
+  int i = get_global_id(0);
+  const int sl = get_global_id(1);
   if( !SPI(on) ) return;
   const Lay L = lay_of(LAY, sl);
+  if( i>=L.ZX ) { i -= L.ZX; i = i<3*H ? (i<H ? L.ZB : i<2*H ? L.RB : L.CB)+i%H : L.V+i-3*H; }
   if( i>=L.NP ) return;
   EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
   G += (size_t)sl*NPS;
   __global float* p;
   int st, row = -1;                     // a lane's part of the sums; MSK's bit
-  if( i<(L.A+1)*E ) { p = EP+i; st = (L.A+1)*E; row = i/E; }
-  else if( i>=L.V && i<L.V+L.NN*E ) { p = VP+i-L.V; st = L.NN*E; row = MV*32+(i-L.V)/E; }
+  if( i<(L.A+1)*E ) { p = EP+(i/E)*NLP*E+i%E; st = E; row = i/E; }
+  else if( i>=L.V && i<L.V+L.NN*E ) { const int v = i-L.V; p = VP+(v/E)*NLP*E+v%E; st = E; row = MV*32+v/E; }
+#ifdef MMA
+  else if( i>=L.VB && i<L.VB+L.NN ) { p = VBP+i-L.VB; st = L.NN; row = MV*32+i-L.VB; }
+#else
   else if( i>=L.VB && i<L.VB+L.NN ) { p = VBP+i-L.VB; st = L.NN; }
+#endif
   else if( i>=L.GB ) { p = GBP; st = 1; }
   else if( i>=L.G && i<L.G+H ) { p = BP+3*H+i-L.G; st = 4*H; }
   else if( i>=L.ZB && i<L.ZB+H ) { p = BP+i-L.ZB; st = 4*H; }
@@ -1064,7 +1119,9 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
   if( row<0 ) for( int ln = 0; ln<NLP; ln += 8, p += 8*st ) {
     const float a = p[0], b = p[st], c = p[2*st], d = p[3*st], e = p[4*st], f = p[5*st], g = p[6*st], h = p[7*st];
     s += ((a+b)+(c+d))+((e+f)+(g+h));
+#ifndef MMA
     EACH(q, 8) p[q*st] = 0;
+#endif
   }
   else {
     __global const uint* mw = MSK+((size_t)sl*MW+(row>>5))*NLP;
@@ -1074,7 +1131,9 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
       float x[8];
       ALL(q, 8) { on[q] = (mw[ln+q]>>bt)&1; x[q] = on[q] ? p[q*st] : 0.0f; }
       s += ((x[0]+x[1])+(x[2]+x[3]))+((x[4]+x[5])+(x[6]+x[7]));
+#ifndef MMA
       ALL(q, 8) if( on[q] ) p[q*st] = 0;
+#endif
     }
   }
   G[i] = s;
@@ -1733,6 +1792,7 @@ struct NetClBatch {
     const size_t nA = (h+63)/64, nBE = (size_t(o0.e)+31)/32, nBH = (h+31)/32, ee = size_t(o0.e);
     const size_t ntiles = 4*nA*nBE+3*nA*nBH;                    // net_wgemm's: ZX RX CX and O, ZH RH CH
     const size_t njobs = 3*((h+63)/64)*((ee+h+95)/96)+((h+63)/64)*((ee+95)/96);   // the tensor cores': Z R C, O
+    const size_t nwg = 257*ee+4*h+255*ee+256;                  // net_wgrad's: all but the matrices, at most
     qword units = 0;                                            // slot-steps done
     std::vector<float> loss;
     Pace pace;
@@ -1768,17 +1828,23 @@ struct NetClBatch {
       if( qn ) D.Run3(kst, "stats", NT_GRPS*256, Sz, 1, 256, 1, 1, {Q, LSX, STAT, LAY, PA});
       if( FbProf() ) {
         if( !PRF ) PRF = Zeros(14*8);
-        D.Args(kfb, "fwdbwd", 27, {PRF});
+        D.Args(kfb, "fwdbwd", mma ? 28 : 27, {PRF});
       }
       if( cpu ) {
         Windows(sp, 1, "windows");
         D.Run3(kcs, "csum", (np+4095)/4096, Sz, 1, 1, 1, 1, {GG, G, LAY, PA, NLP/16});
       } else {
-        D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
-               {Q, mma ? QM : QF, mma ? LSX : QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
-                EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
-        D.Run3(kmk, "mask", size_t(NLP), Sz, 1, 0, 1, 1, {Dd, TID, SYM, MSK, LAY, PA});
-        D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
+        // (net_fbmma writes MSK itself)
+        if( mma ) D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
+                         {Q, QM, LSX, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
+                          EP, VP, VBP, BP, GBP, LOSS, LAY, PA, MSK});
+        else {
+          D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
+                 {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
+                  EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
+          D.Run3(kmk, "mask", size_t(NLP), Sz, 1, 0, 1, 1, {Dd, TID, SYM, MSK, LAY, PA});
+        }
+        D.Run3(kwg, "wgrad", nwg, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
         if( mma ) D.Run3(kgm, "wgemm", njobs*256, 1, Sz, 256, 1, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
         else D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
       }
