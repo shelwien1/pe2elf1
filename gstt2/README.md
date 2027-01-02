@@ -1444,6 +1444,7 @@ the epochs that are printed or may stop the training:
 | `net_quant` | weights onto their grids, with copies of the matrices laid out for the forward and the backward products |
 | `net_stats` | the code-length model of each group (once quantizing) |
 | `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group holds LB lanes in LP groups, H × LP items: item r·LP+q computes row r for the lanes of group q (q, q+LP, ...), so a weight is loaded once for LB lanes while an item keeps the registers of LB/LP. Weights are loaded four at a time and the products unrolled (by 8 with LP > 1, by 4 with LB > 1), so many loads are in flight on a GPU |
+| `net_fbmma` | on NVIDIA's GPUs of compute capability 8.0 and up: `net_fwdbwd`'s work with its products on the tensor cores (*On the tensor cores*, below) |
 | `net_mask` | for each lane, the rows of EP (its steps' symbols, from `SYM`) and of VP (its valid bytes' nodes) that the window added to: `MSK`, a work-item a lane. In `net_fwdbwd` the same bits (local atomics) cost it 30% on a V100, from 168 registers to 186 and 3 work-groups a compute unit to 2 |
 | `net_wgrad` | gradients of the embedding, output nodes, biases and G, from per-lane partial sums. Of the embedding's and the nodes' partial sums only the rows that `MSK` names are read and cleared (a lane's window touches its 32 symbols' rows of 257 and its bytes' nodes); the others hold +0, which is what is added for them, so the sums are unchanged: enwik8's 29 segments read 244 MB a launch before |
 | `net_wgemm` | gradients of the matrices: a tiled product over the step's (step, lane) pairs, 32 pairs a pass, a work-group of 16 × 16 for 64 rows × 32 columns (10 tiles a slot for h64 e32; with 80 tiles of 16 × 16 the pairs' loads were most of its 810 µs for 24 slots on a 3090). The tiles sit in local memory as float4 rows with the pairs within them, so a load takes 4 pairs (as `vload4` from a float row it took 4 loads, with 2-way bank conflicts): 13.8 KB a work-group (by 64 pairs within a column: 24.6 KB, so a V100 held 3 a compute unit, enwik8's 290 work-groups ran in two rounds and each pair came in its own load). Each output's sum runs as before: the same archives |
@@ -1486,6 +1487,46 @@ the epochs that are printed or may stop the training:
   spills and gains nothing. A lane's sums run in the same order for any LB and LP: those all
   gave the same archive, as did LB 1, 2 and 4 with BV 1 and 4 on Intel's
   OpenCL. `-v` prints the batch's LB and LP.
+- **On the tensor cores (`net_fbmma`).** On NVIDIA's GPUs of compute
+  capability 8.0 and up (an RTX 3090: 8.6) with 8 lanes a work-group in 2
+  groups (as above, once a batch fills the GPU), `net_fbmma` takes
+  `net_fwdbwd`'s place: its products as `mma.sync.m16n8k16` in bf16, summed
+  in float, a warp's instruction 16 rows × 8 lanes × 16 inputs. The
+  work-group is the same, H/16 warps; warp w has rows 16w.. of the products
+  of H rows, and those of E rows (O forward, the X matrices backward) are
+  split by their inputs over H/E warps, the parts added up where they are
+  used. A thread holds the sums of two adjacent rows for two lanes: one word
+  of the next product's input in local memory (the weights' tiles have their
+  rows in the order 0 2 4 … 14 1 3 … 15 for it), and the elementwise work of
+  those four. `net_quant` lays the matrices out as the warps' fragments (QM,
+  forward and transposed: 80 KB a segment for h64 e32). Once quantizing they
+  are the integers on the grid, exact in bf16 up to 256 (the largest seen in
+  tests: 68), and the group's step multiplies the sums forward and the errors
+  backward; before, the latent weights in bf16. bf16 has float's exponent,
+  so nothing needs a scale: with int8 (m16n8k32, twice the rate) the errors
+  would need one per lane and step (a maximum over the rows, one more
+  barrier), and the weights before quantizing are not integers. A warp
+  takes 40 `mma` a step (bf16's rate is fp16's: on a 3090, by
+  `tools/mmabench.cpp`'s peak, one every 31 clocks or so of a
+  sub-partition); forward, 4 barriers a step (`net_fwdbwd` 6: the next
+  step's x goes in with O), backward 3 (4: the errors of O' are in place a step ahead). Each
+  phase's fragments are loaded as it starts, 80 KB a work-group and step
+  from the caches (`net_fwdbwd` loads 160): then clang's PTX for sm_86
+  needs 168 registers without spills, and a compute unit holds 3
+  work-groups (enwik8's 232 on a 3090 in one round). Kept in registers for
+  the window (`GSTT2_CL_MMAREG=1`) they spill at 168 (uncapped: 240, and 226
+  the default way). So its cap is 168 by default (`GSTT2_CL_FBREGS=N` sets it,
+  0: none). Its sums are bf16's, so the model is not `net_fwdbwd`'s to the
+  last bits, nor worse: through the stand-in below on Intel's OpenCL, book1
+  192,853 bytes (`net_fwdbwd` 192,858), wcc386 209,966 (210,267), both
+  decoded. Not yet timed on a GPU. `GSTT2_CL_MMA=0` turns it off; `GSTT2_CL_MMA=2` runs
+  the same through local memory on any device, a test (a CPU's with
+  `GSTT2_CL_CPUK=0 GSTT2_CL_LB=8 GSTT2_CL_LP=2`): every buffer it writes is
+  `net_fwdbwd`'s within bf16's rounding (0.1 to 0.5%, h 32 to 256, e 16 to
+  64, 64, 60 or 3 lanes of the 64), and planted errors in the fragments'
+  order or in the parts' sums show up 100 times as large. The real one
+  assembles for sm_86 (clang, ptxas); on a device whose driver does not
+  build it, `net_fwdbwd` runs. `-v` says which, and its registers.
 - **On a CPU's device (`net_cpu.inc`)** the kernels above are slow: a
   work-item a row of the matrices, with a barrier after every product. There
   `net_cwin` does the forward and backward pass instead, a work-item for each
@@ -1555,8 +1596,9 @@ the epochs that are printed or may stop the training:
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
   lane, without a race (32, 64, 128 or 256; it also lets a CPU device run
   the bank, and with fewer than 32 lanes). `GSTT2_CL_LB` and `GSTT2_CL_LP` set the trainer's lanes per
-  work-group and their groups (above). `GSTT2_CL_FBPROF=1` (NVIDIA) prints `net_fwdbwd`'s
-  clocks a step by phase, from `%clock` (such a build runs 5 to 8% faster: compare
+  work-group and their groups (above), `GSTT2_CL_MMA` and `GSTT2_CL_MMAREG`
+  the tensor cores' kernel (above). `GSTT2_CL_FBPROF=1` (NVIDIA) prints `net_fwdbwd`'s
+  (or `net_fbmma`'s) clocks a step by phase, from `%clock` (such a build runs 5 to 8% faster: compare
   them with each other). `GSTT2_CL_STCS=1` stores its activations evict-first
   (`st.global.cs`; no faster on a V100). `GSTT2_CL_BV` turns on the
   GPU's blocked loads on another device. `GSTT2_CL_REGS` sets NVIDIA's
