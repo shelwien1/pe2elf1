@@ -1709,6 +1709,14 @@ struct JModel : Model<f_DEC, LV> {
     if (this->primed_) fits_prime();
     if (ENC && prior_train && prior_train->learn) fits_told(false);
   }
+  // (their memory given back: as the state ends, or starts again, state_new())
+  void fits_quit() {
+    if (!fits_on) return;
+    for (auto& f : ls) f.Quit();
+    for (auto& f : els) f.Quit();
+    for (auto& f : dls) f.Quit();
+    fits_on = false;
+  }
   // the fits' trained start (prior.inc): each fit's inputs and weights, in
   // the order of ls, els, dls
   void fits_prime() {
@@ -1754,12 +1762,7 @@ struct JModel : Model<f_DEC, LV> {
   }
   void Quit() {
     if (ENC && fits_on && prior_train && prior_train->learn) fits_told(true);
-    if (fits_on) {
-      for (auto& f : ls) f.Quit();
-      for (auto& f : els) f.Quit();
-      for (auto& f : dls) f.Quit();
-      fits_on = false;
-    }
+    fits_quit();
     free(vh_), vh_ = nullptr;
     mt_close(), mt_lfree();
     if (ll_on) {
@@ -3488,6 +3491,7 @@ struct JModel : Model<f_DEC, LV> {
     errs_init();
     vlr_ = 0, memset(vhq_, 0, sizeof vhq_);
     if (npl) vh_open();
+    fits_quit();
     fits_init();
   }
   // (this part's other states', and those of the ones below it: at the next

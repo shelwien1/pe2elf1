@@ -25,11 +25,11 @@
 struct IoFile {
 #ifdef _WIN32
   HANDLE h;
-  // name made (emptied, where there); own: one that was not there, gone with
-  // its handle, whatever ends the run
+  // name made, where nothing of that name is there (no file emptied, no link
+  // followed); own: gone with its handle, whatever ends the run
   bool make(const char* name, bool own) {
     h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE | (own ? DELETE : 0), FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                    own ? CREATE_NEW : CREATE_ALWAYS, own ? FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE : FILE_ATTRIBUTE_NORMAL, nullptr);
+                    CREATE_NEW, own ? FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE : FILE_ATTRIBUTE_NORMAL, nullptr);
     return h != INVALID_HANDLE_VALUE;
   }
   // (a handle not opened for overlapped I/O takes the place all the same,
@@ -71,9 +71,9 @@ struct IoFile {
   }
 #else
   int fd;
-  // (mode: a new file's, less the umask's bits)
+  // (mode: the file's, less the umask's bits)
   bool make(const char* name, bool own, mode_t mode = 0666) {
-    fd = own ? open(name, O_RDWR | O_CREAT | O_EXCL, 0600) : open(name, O_RDWR | O_CREAT | O_TRUNC, mode);
+    fd = open(name, O_RDWR | O_CREAT | O_EXCL, own ? 0600 : mode);
     if (fd >= 0 && own) unlink(name);
     return fd >= 0;
   }

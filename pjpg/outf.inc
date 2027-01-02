@@ -171,7 +171,7 @@ static bool tmp_make(IoFile& f, const char* by) {
 #endif
 }
 
-// The file fn, written first under a name beside it (fn.pjpg-PID), where
+// The file fn, written first under a name beside it (name_tmp()), where
 // bytes are put at any place while the run goes, and then renamed fn, so
 // that fn is either whole or as it was (a full disk, a run stopped). Where
 // fn is not a plain file of one name (a device, a pipe, a symbolic link, a
@@ -210,12 +210,24 @@ struct OutFile {
     Init(), fn = what;
     return tmp_make(f, by);
   }
+  // the k-th name beside fn to be tried: fn.pjpg-PID, then fn.pjpg-PID-k (one
+  // may be left of a run killed, or be another's); false: too long
+  static constexpr int kTmpTry = 100;
+  bool name_tmp(int k) {
+#ifdef _WIN32
+    const unsigned id = (unsigned)GetCurrentProcessId();
+#else
+    const unsigned id = (unsigned)getpid();
+#endif
+    const int n = k ? snprintf(tmp, sizeof tmp, "%s.pjpg-%u-%d", fn, id, k) : snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, id);
+    return (size_t)n < sizeof tmp;
+  }
   // false where fn cannot be written (said by the caller), found out before
   // the run rather than after it
   bool make(const char* name) {
     fn = name;
 #ifdef _WIN32
-    bool direct = (size_t)snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, (unsigned)GetCurrentProcessId()) >= sizeof tmp, dir = false;
+    bool direct = false, dir = false;
     HANDLE h = CreateFileA(fn, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
@@ -231,23 +243,26 @@ struct OutFile {
       there = GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND, direct |= there;
     if (dir || (there && direct && _access(fn, 2))) return false;
 #else
-    bool direct = (size_t)snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, (unsigned)getpid()) >= sizeof tmp;
     struct stat st;
     there = !lstat(fn, &st), mode = there ? st.st_mode & 07777 : 0;
-    direct |= there ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT;
+    const bool direct = there ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT;
     if (there && !stat(fn, &st) && (S_ISDIR(st.st_mode) || (direct && access(fn, W_OK)))) return false;
 #endif
     tmp_guard();
     for (slot = 0; slot < 4 && tmp_name_[slot]; slot++) {}
-    if (!direct && slot < 4) {
-      tmp_name_[slot] = tmp;
+    for (int k = 0; !direct && slot < 4 && k < kTmpTry && name_tmp(k); k++) {
 #ifdef _WIN32
       on = f.make(tmp, false);
+      const bool taken = !on && (GetLastError() == ERROR_FILE_EXISTS || GetLastError() == ERROR_ALREADY_EXISTS);
 #else
       on = f.make(tmp, false, there ? 0600 : 0666);  // (fn's own mode at the end: finish())
+      const bool taken = !on && errno == EEXIST;
 #endif
-      if (on) return true;
-      tmp_name_[slot] = nullptr;
+      if (on) {
+        tmp_name_[slot] = tmp;  // (only now: it is this run's)
+        return true;
+      }
+      if (!taken) break;
     }
     if (!there) {  // (fn itself made, then, and let go again)
       if (!f.make(fn, false)) return false;

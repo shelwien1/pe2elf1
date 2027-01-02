@@ -1919,7 +1919,8 @@ whose size as a JPEG file is not known before it is written. With `-r` RAW's byt
 count. RAM is the memory pjpg holds at that moment, without the pages of an input mapped from
 its file (16 MB or more). A line longer than 79 columns leaves out `pjpg: `, then the size.
 Decompression writes its output only when the archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
-(`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
+(`OUT.pjpg-PID`; where there is something of that name, which is left as it is, `OUT.pjpg-PID-1`
+and so on) and then renamed, so that they are whole or as they were (where they are a
 device, a symbolic link or a file of several names, written to a file without a name and copied
 from there once the run has succeeded). These files are
 made first and written while the run goes, so that the output is not held in memory, and an OUT
